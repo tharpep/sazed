@@ -1,11 +1,14 @@
 """Chat endpoint — main agent interface."""
 
 import logging
+import uuid
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from app.agent.agui import resume_message, to_agui
 from app.agent.loop import run_turn, run_turn_stream, truncate_session_from_user_message
 
 router = APIRouter()
@@ -18,9 +21,16 @@ class UserLocation(BaseModel):
     accuracy: float | None = None
 
 
+class ResumeEntry(BaseModel):
+    interruptId: str
+    status: Literal["resolved", "cancelled"]
+    payload: dict[str, Any] | None = None
+
+
 class ChatRequest(BaseModel):
     session_id: str | None = None
-    message: str
+    message: str = ""
+    resume: list[ResumeEntry] | None = None
     mode: str = "chat"
     timezone: str | None = None
     location: UserLocation | None = None
@@ -47,16 +57,27 @@ async def chat(body: ChatRequest):
 
 
 @router.post("/stream")
-async def chat_stream(body: ChatRequest, request: Request):
-    if not body.message.strip():
+async def chat_stream(
+    body: ChatRequest, request: Request, protocol: Literal["sazed", "agui"] = "sazed"
+):
+    message = body.message
+    if protocol == "agui" and body.resume:
+        if not body.session_id:
+            raise HTTPException(400, "resume needs the session_id of the interrupted run")
+        message = resume_message([r.model_dump() for r in body.resume])
+    if not message.strip():
         raise HTTPException(400, "Message cannot be empty")
 
-    logger.debug(f"POST /chat/stream: session={body.session_id}, message='{body.message[:120]}'")
+    session_id = body.session_id or str(uuid.uuid4())
+    logger.debug(f"POST /chat/stream: session={session_id}, message='{message[:120]}'")
+    events = run_turn_stream(
+        session_id, message, body.mode, body.timezone, body.location,
+        session_type=body.session_type, request=request,
+    )
+    if protocol == "agui":
+        events = to_agui(events, session_id)
     return StreamingResponse(
-        run_turn_stream(
-            body.session_id, body.message, body.mode, body.timezone, body.location,
-            session_type=body.session_type, request=request,
-        ),
+        events,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

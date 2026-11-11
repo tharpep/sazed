@@ -15,6 +15,7 @@ from typing import Any, AsyncIterator
 import asyncpg
 from fastapi import Request
 
+from app.agent.agui import clip
 from app.agent.client import (
     elide_old_tool_results,
     get_client,
@@ -943,7 +944,8 @@ async def run_turn_stream(
 
 
                 for block in regular_blocks:
-                    yield f"event: tool_start\ndata: {json.dumps({'name': block.name})}\n\n"
+                    start = {"name": block.name, "id": block.id, "input": block.input}
+                    yield f"event: tool_start\ndata: {json.dumps(start)}\n\n"
 
                 tool_result_by_id: dict[str, dict[str, Any]] = {
                     bid: {"type": "tool_result", "tool_use_id": bid, "content": msg}
@@ -952,10 +954,11 @@ async def run_turn_stream(
 
                 # Layer A: gate sensitive tools — emit awaiting_confirmation events
                 for block in pending_blocks:
-                    yield f"event: tool_start\ndata: {json.dumps({'name': block.name})}\n\n"
-                    await pool.execute(
+                    start = {"name": block.name, "id": block.id, "input": block.input}
+                    yield f"event: tool_start\ndata: {json.dumps(start)}\n\n"
+                    interrupt_id = await pool.fetchval(
                         "INSERT INTO pending_actions (session_id, tool_name, tool_input)"
-                        " VALUES ($1, $2, $3)",
+                        " VALUES ($1, $2, $3) RETURNING id",
                         sid, block.name, json.dumps(block.input),
                     )
                     logger.info(
@@ -963,6 +966,7 @@ async def run_turn_stream(
                     )
                     evt = json.dumps({
                         "name": block.name, "status": "awaiting_confirmation", "error": None,
+                        "id": block.id, "interrupt_id": str(interrupt_id),
                     })
                     yield f"event: tool_done\ndata: {evt}\n\n"
                     tool_result_by_id[block.id] = {
@@ -982,13 +986,16 @@ async def run_turn_stream(
                         "name": block.name,
                         "status": tool_result.status,
                         "error": tool_result.error,
+                        "id": block.id,
+                        "content": clip(tool_result.content),
                     }
                     yield f"event: tool_done\ndata: {json.dumps(tool_done_evt)}\n\n"
                     # Display and voice have their own layouts; a card would replace the reply.
                     if mode == "chat" and tool_result.status == "success":
                         ui_block = build_ui_block(block.name, block.input, tool_result.content)
                         if ui_block:
-                            yield f"event: ui_block\ndata: {json.dumps(ui_block)}\n\n"
+                            card = {**ui_block, "id": block.id}
+                            yield f"event: ui_block\ndata: {json.dumps(card)}\n\n"
                     tr: dict[str, Any] = {
                         "type": "tool_result",
                         "tool_use_id": block.id,
