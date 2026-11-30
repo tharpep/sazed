@@ -65,6 +65,16 @@ def test_messages_with_and_without_topics():
     assert "(none yet)\n\n<note>" in messages_for("hello", {})[0]["content"]
 
 
+def test_messages_list_projects_that_have_no_topic_yet():
+    content = messages_for("hello", TOPICS, ["homelab", "Finance", "Kelsier"])[0]["content"]
+    assert "New job (1)\nHis projects with no topic yet: Finance, Kelsier\n\n<note>" in content
+
+
+def test_parse_takes_a_project_name_in_its_own_spelling():
+    filing = parse_filing(answer(topic="finance"), TOPICS, ["Finance"])
+    assert (filing.topic, filing.new_topic) == ("Finance", True)
+
+
 def test_messages_cut_the_note_at_2000_characters():
     content = messages_for("a" * 2500, {})[0]["content"]
     assert "a" * 2000 + "\n</note>" in content

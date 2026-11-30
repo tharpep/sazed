@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 from app.notes.client import NotesError
 from app.notes.filer import file_text
 from app.notes.filing import FilerError
+from app.notes.projects import project_topics
 from app.notes.service import file_note, sweep_once
 
 router = APIRouter()
@@ -13,6 +14,7 @@ router = APIRouter()
 class TryBody(BaseModel):
     text: str = Field(min_length=1, max_length=100_000)
     topics: dict[str, int] = Field(default_factory=dict, max_length=200)
+    projects: list[str] | None = Field(default=None, max_length=100)
 
 
 class FileBody(BaseModel):
@@ -41,7 +43,8 @@ async def try_filer(body: TryBody) -> TryOut:
     if not body.text.strip():
         raise HTTPException(400, "text is empty")
     try:
-        filing, usage = await file_text(body.text, body.topics)
+        projects = await project_topics() if body.projects is None else body.projects
+        filing, usage = await file_text(body.text, body.topics, projects)
     except FilerError as exc:
         raise HTTPException(502, f"The filer's answer could not be read: {exc}") from exc
     except anthropic.APIError as exc:

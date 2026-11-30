@@ -8,6 +8,7 @@ from app.config import settings
 from app.notes.client import NotesError, file_under, list_notes, read_note, topics
 from app.notes.filer import file_text, tag_topic
 from app.notes.filing import FilerError
+from app.notes.projects import project_topics
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ async def file_note(path: str, allow_model: bool = True) -> dict:
     names, _ = await topics()
     if not allow_model and tag_topic(note["text"], names) is None:
         raise ModelNeeded(path)
-    filing, usage = await file_text(note["text"], names)
+    filing, usage = await file_text(note["text"], names, await project_topics())
     stored = await file_under(path, filing)
     return {
         "path": stored["path"],

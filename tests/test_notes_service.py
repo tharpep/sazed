@@ -50,8 +50,12 @@ def notes(monkeypatch):
         state["calls"].append(("topics",))
         return dict(TOPICS), 1
 
-    async def fake_file_text(text, names):
+    async def fake_projects():
+        return ["Finance"]
+
+    async def fake_file_text(text, names, projects=()):
         state["calls"].append(("file_text", text))
+        state["projects"] = projects
         if tag_topic(text, names):
             return tag_filing(), None
         if state["model_error"]:
@@ -73,6 +77,7 @@ def notes(monkeypatch):
     monkeypatch.setattr(service, "topics", fake_topics)
     monkeypatch.setattr(service, "file_text", fake_file_text)
     monkeypatch.setattr(service, "file_under", fake_file_under)
+    monkeypatch.setattr(service, "project_topics", fake_projects)
     return state
 
 
@@ -90,9 +95,10 @@ async def test_file_note_with_the_model(notes):
         "kind": "idea",
         "reason": "Names the server.",
         "by_tag": False,
-        "filer": "2",
+        "filer": "4",
         "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
     }
+    assert notes["projects"] == ["Finance"]
 
 
 async def test_file_note_by_tag(notes):
