@@ -12,8 +12,10 @@ Return JSON only, with exactly these keys:
   Different parts of life stay apart: work, the house, health, money, hobbies, family and each
   project are separate topics. Never stretch a topic to cover a neighbouring area, and never use
   a catch-all such as "Life", "Personal", "Misc" or "Other". A topic is broad and lasting (a
-  project, a place, a part of life), one to three words, in sentence case. Never make a topic
-  out of a keyword that happens to be in the note.
+  project, a place, a part of life), one to three words, in sentence case. A topic names the
+  whole project or area, never one machine, device, feature, task or event inside it: a note
+  about one part of a project or area belongs to that project or area, and a new topic for it
+  is named for the whole. Never make a topic out of a keyword that happens to be in the note.
 - "kind": one of "idea", "list", "link", "reference", "todo". An idea is something to build or
   try. A list is several items to get or do. A link is mostly a URL. A todo is one thing to do.
   A reference is a fact to look up later.
