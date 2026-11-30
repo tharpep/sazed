@@ -156,6 +156,7 @@ async def test_untagged_note_calls_haiku_once(calls):
     call = calls[0]
     assert call["model"] == settings.haiku_model
     assert call["max_tokens"] == 300
+    assert call["output_config"] == {"format": filer.ANSWER_FORMAT}
     assert call["system"] == SYSTEM
     assert call["messages"] == messages_for("check the proxmox box", TOPICS)
     assert filing.topic == "Homelab"
