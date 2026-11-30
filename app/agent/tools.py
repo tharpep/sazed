@@ -1694,15 +1694,20 @@ TOOLS: list[ToolDef] = [
     ToolDef(
         name="finance_overview",
         description=(
-            "Get Pryce's money at a glance. Returns every account with its current balance, where that "
-            "figure came from, how old it is and whether it is stale, plus net worth with a weekly series, "
+            "Get Pryce's money at a glance. Returns every account with its current balance, where "
+            "that "
+            "figure came from, how old it is and whether it is stale, plus net worth with a weekly "
+            "series, "
             "what is due in the next N days and this month's money in and out. "
             "Use it to find an account_id and a figure's snapshot_id."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "days": {"type": "integer", "description": "Look-ahead window for dues, in days. Defaults to 30."},
+                "days": {
+                    "type": "integer",
+                    "description": "Look-ahead window for dues, in days. Defaults to 30.",
+                },
             },
         },
         method="GET",
@@ -1719,9 +1724,20 @@ TOOLS: list[ToolDef] = [
         input_schema={
             "type": "object",
             "properties": {
-                "account_id": {"type": "string", "description": "Account ID from finance_overview."},
-                "value": {"type": "number", "description": "The balance. For a card or loan, the amount owed as a positive number."},
-                "as_of": {"type": "string", "description": "Date the balance was true, as YYYY-MM-DD. Defaults to today."},
+                "account_id": {
+                    "type": "string",
+                    "description": "Account ID from finance_overview.",
+                },
+                "value": {
+                    "type": "number",
+                    "description": (
+                        "The balance. For a card or loan, the amount owed as a positive number."
+                    ),
+                },
+                "as_of": {
+                    "type": "string",
+                    "description": "Date the balance was true, as YYYY-MM-DD. Defaults to today.",
+                },
                 "note": {"type": "string", "description": "Optional note."},
             },
             "required": ["account_id", "value"],
@@ -1733,15 +1749,25 @@ TOOLS: list[ToolDef] = [
     ToolDef(
         name="correct_balance",
         description=(
-            "Correct a balance when Pryce says a figure is wrong. It rejects the wrong figure and records the right one. "
+            "Correct a balance when Pryce says a figure is wrong. It rejects the wrong figure and "
+            "records the right one. "
             "The snapshot_id is the account's figure.snapshot_id in finance_overview."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "snapshot_id": {"type": "string", "description": "The wrong figure's snapshot_id."},
-                "value": {"type": "number", "description": "The right balance. For a card or loan, the amount owed as a positive number."},
-                "as_of": {"type": "string", "description": "Date the right balance was true, as YYYY-MM-DD."},
+                "value": {
+                    "type": "number",
+                    "description": (
+                        "The right balance. For a card or loan, the amount owed as a positive "
+                        "number."
+                    ),
+                },
+                "as_of": {
+                    "type": "string",
+                    "description": "Date the right balance was true, as YYYY-MM-DD.",
+                },
                 "note": {"type": "string", "description": "Optional note."},
             },
             "required": ["snapshot_id", "value"],
@@ -1752,7 +1778,9 @@ TOOLS: list[ToolDef] = [
     ),
     ToolDef(
         name="add_account",
-        description="Add a financial account to track. Find existing accounts with finance_overview first.",
+        description=(
+            "Add a financial account to track. Find existing accounts with finance_overview first."
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -1764,11 +1792,23 @@ TOOLS: list[ToolDef] = [
                 },
                 "ending": {"type": "string", "description": "Last digits of the account number."},
                 "institution": {"type": "string", "description": "Bank or provider name."},
-                "owed": {"type": "boolean", "description": "True when the balance is an amount owed, as on a card or loan."},
+                "owed": {
+                    "type": "boolean",
+                    "description": "True when the balance is an amount owed, as on a card or loan.",
+                },
                 "credit_limit": {"type": "number", "description": "Credit limit, for a card."},
-                "statement_close_day": {"type": "integer", "description": "Day of month the statement closes (1-31)."},
-                "statement_due_day": {"type": "integer", "description": "Day of month the payment is due (1-31)."},
-                "feed_cadence_days": {"type": "integer", "description": "How often a fresh balance is expected, in days."},
+                "statement_close_day": {
+                    "type": "integer",
+                    "description": "Day of month the statement closes (1-31).",
+                },
+                "statement_due_day": {
+                    "type": "integer",
+                    "description": "Day of month the payment is due (1-31).",
+                },
+                "feed_cadence_days": {
+                    "type": "integer",
+                    "description": "How often a fresh balance is expected, in days.",
+                },
                 "feed_note": {"type": "string", "description": "How the balance gets recorded."},
             },
             "required": ["name", "group"],
@@ -1782,7 +1822,10 @@ TOOLS: list[ToolDef] = [
         input_schema={
             "type": "object",
             "properties": {
-                "account_id": {"type": "string", "description": "Account ID from finance_overview."},
+                "account_id": {
+                    "type": "string",
+                    "description": "Account ID from finance_overview.",
+                },
                 "name": {"type": "string"},
                 "group": {"type": "string", "enum": ["cash", "investment", "card", "loan"]},
                 "ending": {"type": "string"},
@@ -1793,7 +1836,10 @@ TOOLS: list[ToolDef] = [
                 "statement_due_day": {"type": "integer"},
                 "feed_cadence_days": {"type": "integer"},
                 "feed_note": {"type": "string"},
-                "active": {"type": "boolean", "description": "Set false to stop tracking the account."},
+                "active": {
+                    "type": "boolean",
+                    "description": "Set false to stop tracking the account.",
+                },
             },
             "required": ["account_id"],
         },
@@ -1803,11 +1849,17 @@ TOOLS: list[ToolDef] = [
     ),
     ToolDef(
         name="get_recurring_charges",
-        description="List active recurring charges: subscriptions, bills and loan payments. Pass all=true to include inactive ones.",
+        description=(
+            "List active recurring charges: subscriptions, bills and loan payments. Pass all=true "
+            "to include inactive ones."
+        ),
         input_schema={
             "type": "object",
             "properties": {
-                "all": {"type": "boolean", "description": "Include inactive charges. Defaults to false."},
+                "all": {
+                    "type": "boolean",
+                    "description": "Include inactive charges. Defaults to false.",
+                },
             },
         },
         method="GET",
@@ -1820,22 +1872,45 @@ TOOLS: list[ToolDef] = [
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "Service or bill name."},
-                "amount": {"type": "number", "description": "Charge amount. Use an estimate for variable bills."},
-                "approx": {"type": "boolean", "description": "True when the amount varies and is an estimate."},
+                "amount": {
+                    "type": "number",
+                    "description": "Charge amount. Use an estimate for variable bills.",
+                },
+                "approx": {
+                    "type": "boolean",
+                    "description": "True when the amount varies and is an estimate.",
+                },
                 "cadence": {
                     "type": "string",
                     "enum": ["monthly", "annual", "weekly", "biweekly"],
                     "description": "How often it charges. Defaults to monthly.",
                 },
-                "billing_day": {"type": "integer", "description": "Day of month it charges (1-31). Use for monthly items."},
-                "next_date": {"type": "string", "description": "Next charge date as YYYY-MM-DD. Use for annual, weekly or biweekly items."},
-                "category": {"type": "string", "description": "Category, e.g. 'streaming', 'utilities', 'software'."},
+                "billing_day": {
+                    "type": "integer",
+                    "description": "Day of month it charges (1-31). Use for monthly items.",
+                },
+                "next_date": {
+                    "type": "string",
+                    "description": (
+                        "Next charge date as YYYY-MM-DD. Use for annual, weekly or biweekly items."
+                    ),
+                },
+                "category": {
+                    "type": "string",
+                    "description": "Category, e.g. 'streaming', 'utilities', 'software'.",
+                },
                 "kind": {
                     "type": "string",
                     "enum": ["subscription", "bill", "loan"],
-                    "description": "subscription for optional services, bill for obligations, loan for loan payments.",
+                    "description": (
+                        "subscription for optional services, bill for obligations, "
+                        "loan for loan payments."
+                    ),
                 },
-                "account_id": {"type": "string", "description": "Account it charges, from finance_overview."},
+                "account_id": {
+                    "type": "string",
+                    "description": "Account it charges, from finance_overview.",
+                },
                 "autopay": {"type": "boolean", "description": "True when it pays automatically."},
                 "notes": {"type": "string", "description": "Optional notes."},
             },
@@ -1897,7 +1972,10 @@ TOOLS: list[ToolDef] = [
         input_schema={
             "type": "object",
             "properties": {
-                "source": {"type": "string", "description": "Income source name, e.g. 'Job', 'Freelance'."},
+                "source": {
+                    "type": "string",
+                    "description": "Income source name, e.g. 'Job', 'Freelance'.",
+                },
                 "amount": {"type": "number", "description": "Income amount."},
                 "frequency": {
                     "type": "string",
@@ -1928,12 +2006,16 @@ TOOLS: list[ToolDef] = [
         name="get_upcoming_bills",
         description=(
             "List recurring charges with a known billing date that are due within the next N days "
-            "(default 30), sorted by due date. Only returns items that have billing_day or next_date set."
+            "(default 30), sorted by due date. Only returns items that have billing_day or "
+            "next_date set."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "days": {"type": "integer", "description": "Look-ahead window in days. Defaults to 30."},
+                "days": {
+                    "type": "integer",
+                    "description": "Look-ahead window in days. Defaults to 30.",
+                },
             },
         },
         method="GET",
@@ -1942,7 +2024,8 @@ TOOLS: list[ToolDef] = [
     ToolDef(
         name="get_monthly_summary",
         description=(
-            "Get a computed monthly financial summary: income, recurring charge costs and net estimated, "
+            "Get a computed monthly financial summary: income, recurring charge costs and net "
+            "estimated, "
             "plus full lists of income sources and recurring charges."
         ),
         input_schema={"type": "object", "properties": {}},
@@ -2867,8 +2950,8 @@ TOOL_CATEGORIES: dict[str, list[str]] = {
                  "list_contributors", "compare_refs", "delegate_code_task"],
     "sheets":   ["create_spreadsheet", "get_spreadsheet_info", "read_sheet", "write_sheet",
                  "append_sheet_rows", "clear_sheet_range"],
-    "finance":  ["finance_overview", "add_balance", "correct_balance", "add_account", "update_account",
-                 "get_recurring_charges", "add_recurring_charge", "update_recurring_charge",
+    "finance":  ["finance_overview", "add_balance", "correct_balance", "add_account",
+                 "update_account", "get_recurring_charges", "add_recurring_charge", "update_recurring_charge",
                  "delete_recurring_charge",
                  "get_income", "add_income_source", "delete_income",
                  "get_upcoming_bills", "get_monthly_summary"],

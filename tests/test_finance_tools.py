@@ -1,4 +1,4 @@
-"""Finance tools: the account and recurring charge API replaces the budget and subscription tools."""
+"""Finance tools: the account and recurring charge API replaces the budget tools."""
 
 import json
 
