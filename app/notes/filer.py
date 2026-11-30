@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Sequence
 
 from app.agent.client import get_client, model_params, schedule_llm_log
 from app.agent.json_utils import strip_json_fence
@@ -11,7 +12,7 @@ from app.notes.prompt import SYSTEM
 from app.pricing import estimate_cost_usd
 
 _TAG = re.compile(r"(?<![\w/#&])#([A-Za-z][A-Za-z0-9_-]*)")
-_TOPIC = re.compile(r"[A-Za-z0-9][A-Za-z0-9 &'-]{0,39}")
+TOPIC = re.compile(r"[A-Za-z0-9][A-Za-z0-9 &'-]{0,39}")
 _NOTE_CHARS = 2000
 _REASON_CHARS = 200
 
@@ -32,16 +33,22 @@ def tag_topic(text: str, topics: dict[str, int]) -> tuple[str, str] | None:
     return spaced[0].upper() + spaced[1:], tag
 
 
-def messages_for(text: str, topics: dict[str, int]) -> list[dict]:
+def _new_projects(topics: dict[str, int], projects: Sequence[str]) -> list[str]:
+    taken = {name.casefold() for name in topics}
+    return [p for p in projects if p.casefold() not in taken]
+
+
+def messages_for(text: str, topics: dict[str, int], projects: Sequence[str] = ()) -> list[dict]:
     listed = ", ".join(f"{name} ({count})" for name, count in topics.items()) or "(none yet)"
-    content = (
-        f"Existing topics, with how many notes each holds: {listed}\n\n"
-        f"<note>\n{text[:_NOTE_CHARS]}\n</note>"
-    )
+    content = f"Existing topics, with how many notes each holds: {listed}\n"
+    fresh = _new_projects(topics, projects)
+    if fresh:
+        content += f"His projects with no topic yet: {', '.join(fresh)}\n"
+    content += f"\n<note>\n{text[:_NOTE_CHARS]}\n</note>"
     return [{"role": "user", "content": content}]
 
 
-def parse_filing(answer: str, topics: dict[str, int]) -> Filing:
+def parse_filing(answer: str, topics: dict[str, int], projects: Sequence[str] = ()) -> Filing:
     try:
         data = json.loads(strip_json_fence(answer))
     except ValueError as exc:
@@ -49,10 +56,11 @@ def parse_filing(answer: str, topics: dict[str, int]) -> Filing:
     if not isinstance(data, dict):
         raise FilerError("answer is not a JSON object")
     topic = data.get("topic")
-    if not isinstance(topic, str) or not _TOPIC.fullmatch(topic.strip()):
+    if not isinstance(topic, str) or not TOPIC.fullmatch(topic.strip()):
         raise FilerError("topic is missing or malformed")
     topic = topic.strip()
     existing = next((name for name in topics if name.casefold() == topic.casefold()), None)
+    project = next((p for p in projects if p.casefold() == topic.casefold()), None)
     reason = data.get("reason")
     if not isinstance(reason, str):
         raise FilerError("reason is not a string")
@@ -62,7 +70,7 @@ def parse_filing(answer: str, topics: dict[str, int]) -> Filing:
     kind = data.get("kind")
     kind = kind.lower() if isinstance(kind, str) else None
     return Filing(
-        topic=existing or topic,
+        topic=existing or project or topic,
         new_topic=existing is None,
         kind=kind if kind in KINDS else None,
         reason=reason,
@@ -70,7 +78,9 @@ def parse_filing(answer: str, topics: dict[str, int]) -> Filing:
     )
 
 
-async def file_text(text: str, topics: dict[str, int]) -> tuple[Filing, FilerUsage | None]:
+async def file_text(
+    text: str, topics: dict[str, int], projects: Sequence[str] = ()
+) -> tuple[Filing, FilerUsage | None]:
     text = text.strip()
     if not text:
         raise ValueError("text is empty")
@@ -90,7 +100,7 @@ async def file_text(text: str, topics: dict[str, int]) -> tuple[Filing, FilerUsa
         **model_params(settings.haiku_model),
         max_tokens=300,
         system=SYSTEM,
-        messages=messages_for(text, topics),
+        messages=messages_for(text, topics, projects),
     )
     if settings.llm_cost_tracking:
         schedule_llm_log(None, None, settings.haiku_model, "note_file", resp)
@@ -101,4 +111,4 @@ async def file_text(text: str, topics: dict[str, int]) -> tuple[Filing, FilerUsa
     answer = next((block.text for block in resp.content if block.type == "text"), None)
     if answer is None:
         raise FilerError("the model returned no text")
-    return parse_filing(answer, topics), FilerUsage(input_tokens, output_tokens, cost)
+    return parse_filing(answer, topics, projects), FilerUsage(input_tokens, output_tokens, cost)

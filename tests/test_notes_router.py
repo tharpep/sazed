@@ -28,7 +28,7 @@ def _filing(**kw) -> Filing:
 
 
 def test_model_filing_returns_fields_and_usage(client, monkeypatch):
-    async def fake(text, topics):
+    async def fake(text, topics, projects=()):
         return _filing(), FilerUsage(120, 30, 0.0004)
 
     monkeypatch.setattr(notes, "file_text", fake)
@@ -40,13 +40,13 @@ def test_model_filing_returns_fields_and_usage(client, monkeypatch):
         "kind": "idea",
         "reason": "It is a recipe.",
         "by_tag": False,
-        "filer": "2",
+        "filer": "4",
         "usage": {"input_tokens": 120, "output_tokens": 30, "cost_usd": 0.0004},
     }
 
 
 def test_tag_filing_has_null_usage(client, monkeypatch):
-    async def fake(text, topics):
+    async def fake(text, topics, projects=()):
         return _filing(topic="Gym", kind=None, by_tag=True, new_topic=True), None
 
     monkeypatch.setattr(notes, "file_text", fake)
@@ -59,7 +59,7 @@ def test_tag_filing_has_null_usage(client, monkeypatch):
 def test_topics_are_passed_through(client, monkeypatch):
     seen = {}
 
-    async def fake(text, topics):
+    async def fake(text, topics, projects=()):
         seen["args"] = (text, topics)
         return _filing(), None
 
@@ -68,10 +68,27 @@ def test_topics_are_passed_through(client, monkeypatch):
     assert seen["args"] == ("hello", {"Cooking": 3, "Gym": 1})
 
 
+def test_projects_default_to_the_board_and_can_be_given(client, monkeypatch):
+    seen = []
+
+    async def fake(text, topics, projects=()):
+        seen.append(projects)
+        return _filing(), None
+
+    async def board():
+        return ["Finance", "Homelab services"]
+
+    monkeypatch.setattr(notes, "file_text", fake)
+    monkeypatch.setattr(notes, "project_topics", board)
+    client.post("/filer/try", json={"text": "hello"})
+    client.post("/filer/try", json={"text": "hello", "projects": []})
+    assert seen == [["Finance", "Homelab services"], []]
+
+
 def test_topics_default_to_empty(client, monkeypatch):
     seen = {}
 
-    async def fake(text, topics):
+    async def fake(text, topics, projects=()):
         seen["topics"] = topics
         return _filing(), None
 
@@ -81,7 +98,7 @@ def test_topics_default_to_empty(client, monkeypatch):
 
 
 def test_whitespace_text_is_400(client, monkeypatch):
-    async def fake(text, topics):
+    async def fake(text, topics, projects=()):
         raise AssertionError("file_text must not run")
 
     monkeypatch.setattr(notes, "file_text", fake)
@@ -89,7 +106,7 @@ def test_whitespace_text_is_400(client, monkeypatch):
 
 
 def test_unreadable_answer_is_502(client, monkeypatch):
-    async def fake(text, topics):
+    async def fake(text, topics, projects=()):
         raise FilerError("answer is not JSON")
 
     monkeypatch.setattr(notes, "file_text", fake)
@@ -99,7 +116,7 @@ def test_unreadable_answer_is_502(client, monkeypatch):
 
 
 def test_model_failure_is_502(client, monkeypatch):
-    async def fake(text, topics):
+    async def fake(text, topics, projects=()):
         raise anthropic.APIError(
             "boom", httpx.Request("POST", "https://api.anthropic.com"), body=None
         )
