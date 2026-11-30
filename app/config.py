@@ -167,8 +167,9 @@ class Settings(BaseSettings):
         # Knowledge base — mutates the index the agent itself retrieves from
         "delete_kb_source", "ingest_text", "ingest_url",
         # Finance — precision matters for figures/dates
-        "add_subscription", "update_subscription", "delete_subscription",
-        "set_budget_limit", "delete_budget", "add_income_source", "delete_income",
+        "add_balance", "correct_balance", "add_account", "update_account",
+        "add_recurring_charge", "update_recurring_charge", "delete_recurring_charge",
+        "add_income_source", "delete_income",
         # Journal — precision matters for dates/contributions
         "create_journal_entry", "update_journal_entry", "delete_journal_entry",
         "sync_journal_to_kb",
@@ -181,8 +182,8 @@ class Settings(BaseSettings):
         "delegate_code_task", "resume_job",
         "draft_email", "send_email", "reply_to_email",
         "delete_event", "delete_task", "delete_file",
-        "delete_kb_source", "delete_journal_entry", "delete_subscription",
-        "delete_income", "delete_budget",
+        "delete_kb_source", "delete_journal_entry", "delete_recurring_charge",
+        "delete_income",
         # Homelab power actions: confirmed via pending_actions before Proxmox ever sees them
         "restart_container", "start_container",
         "delete_automation",
