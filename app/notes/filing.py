@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-FILER_VERSION = "4"
+FILER_VERSION = "5"
 KINDS = ("idea", "list", "link", "reference", "todo")
 
 

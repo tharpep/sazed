@@ -15,6 +15,19 @@ _TAG = re.compile(r"(?<![\w/#&])#([A-Za-z][A-Za-z0-9_-]*)")
 TOPIC = re.compile(r"[A-Za-z0-9][A-Za-z0-9 &'-]{0,39}")
 _NOTE_CHARS = 2000
 _REASON_CHARS = 200
+ANSWER_FORMAT = {
+    "type": "json_schema",
+    "schema": {
+        "type": "object",
+        "properties": {
+            "topic": {"type": "string"},
+            "kind": {"type": "string", "enum": list(KINDS)},
+            "reason": {"type": "string"},
+        },
+        "required": ["topic", "kind", "reason"],
+        "additionalProperties": False,
+    },
+}
 
 
 def _squash(name: str) -> str:
@@ -99,6 +112,7 @@ async def file_text(
         model=settings.haiku_model,
         **model_params(settings.haiku_model),
         max_tokens=300,
+        output_config={"format": ANSWER_FORMAT},
         system=SYSTEM,
         messages=messages_for(text, topics, projects),
     )
