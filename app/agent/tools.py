@@ -54,7 +54,7 @@ _CACHEABLE_TOOLS: frozenset[str] = frozenset({
     "list_repos", "get_repo", "list_issues", "get_issue",
     "list_prs", "get_pr", "get_github_file", "list_commits",
     "list_branches", "list_releases", "get_latest_release",
-    "get_subscriptions", "get_budget", "get_income",
+    "finance_overview", "get_recurring_charges", "get_income",
     "get_upcoming_bills", "get_monthly_summary",
     "get_spreadsheet_info", "read_sheet",
     "list_journal_entries", "get_journal_entry", "list_journal_subcategories",
@@ -69,7 +69,7 @@ _CATEGORY_READS: dict[str, frozenset[str]] = {
     "files": frozenset({"list_files", "list_folders", "get_file_info", "read_file"}),
     "sheets": frozenset({"get_spreadsheet_info", "read_sheet"}),
     "finance": frozenset({
-        "get_subscriptions", "get_budget", "get_income",
+        "finance_overview", "get_recurring_charges", "get_income",
         "get_upcoming_bills", "get_monthly_summary",
     }),
     "journal": frozenset({
@@ -109,11 +109,13 @@ _WRITE_CATEGORIES: dict[str, str] = {
     "write_sheet": "sheets",
     "append_sheet_rows": "sheets",
     "clear_sheet_range": "sheets",
-    "add_subscription": "finance",
-    "update_subscription": "finance",
-    "delete_subscription": "finance",
-    "set_budget_limit": "finance",
-    "delete_budget": "finance",
+    "add_balance": "finance",
+    "correct_balance": "finance",
+    "add_account": "finance",
+    "update_account": "finance",
+    "add_recurring_charge": "finance",
+    "update_recurring_charge": "finance",
+    "delete_recurring_charge": "finance",
     "add_income_source": "finance",
     "delete_income": "finance",
     "create_journal_entry": "journal",
@@ -1690,134 +1692,272 @@ TOOLS: list[ToolDef] = [
     # Finance
     # -------------------------------------------------------------------------
     ToolDef(
-        name="get_subscriptions",
-        description="List active subscriptions. Pass all=true to include inactive ones.",
+        name="finance_overview",
+        description=(
+            "Get Pryce's money at a glance. Returns every account with its current balance, where "
+            "that "
+            "figure came from, how old it is and whether it is stale, plus net worth with a weekly "
+            "series, "
+            "what is due in the next N days and this month's money in and out. "
+            "Use it to find an account_id and a figure's snapshot_id."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "days": {
+                    "type": "integer",
+                    "description": "Look-ahead window for dues, in days. Defaults to 30.",
+                },
+            },
+        },
+        method="GET",
+        endpoint="/finance/overview",
+    ),
+    ToolDef(
+        name="add_balance",
+        description=(
+            "Record an account's balance as Pryce says it, for example \"checking is 2,340\". "
+            "Look up the account_id with finance_overview first. "
+            "For a card or loan, value is the amount owed as a positive number. "
+            "as_of defaults to today."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string",
+                    "description": "Account ID from finance_overview.",
+                },
+                "value": {
+                    "type": "number",
+                    "description": (
+                        "The balance. For a card or loan, the amount owed as a positive number."
+                    ),
+                },
+                "as_of": {
+                    "type": "string",
+                    "description": "Date the balance was true, as YYYY-MM-DD. Defaults to today.",
+                },
+                "note": {"type": "string", "description": "Optional note."},
+            },
+            "required": ["account_id", "value"],
+        },
+        method="POST",
+        endpoint="/finance/accounts/{account_id}/snapshots",
+        path_params=["account_id"],
+    ),
+    ToolDef(
+        name="correct_balance",
+        description=(
+            "Correct a balance when Pryce says a figure is wrong. It rejects the wrong figure and "
+            "records the right one. "
+            "The snapshot_id is the account's figure.snapshot_id in finance_overview."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "snapshot_id": {"type": "string", "description": "The wrong figure's snapshot_id."},
+                "value": {
+                    "type": "number",
+                    "description": (
+                        "The right balance. For a card or loan, the amount owed as a positive "
+                        "number."
+                    ),
+                },
+                "as_of": {
+                    "type": "string",
+                    "description": "Date the right balance was true, as YYYY-MM-DD.",
+                },
+                "note": {"type": "string", "description": "Optional note."},
+            },
+            "required": ["snapshot_id", "value"],
+        },
+        method="POST",
+        endpoint="/finance/snapshots/{snapshot_id}/correct",
+        path_params=["snapshot_id"],
+    ),
+    ToolDef(
+        name="add_account",
+        description=(
+            "Add a financial account to track. Find existing accounts with finance_overview first."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Account name."},
+                "group": {
+                    "type": "string",
+                    "enum": ["cash", "investment", "card", "loan"],
+                    "description": "Kind of account.",
+                },
+                "ending": {"type": "string", "description": "Last digits of the account number."},
+                "institution": {"type": "string", "description": "Bank or provider name."},
+                "owed": {
+                    "type": "boolean",
+                    "description": "True when the balance is an amount owed, as on a card or loan.",
+                },
+                "credit_limit": {"type": "number", "description": "Credit limit, for a card."},
+                "statement_close_day": {
+                    "type": "integer",
+                    "description": "Day of month the statement closes (1-31).",
+                },
+                "statement_due_day": {
+                    "type": "integer",
+                    "description": "Day of month the payment is due (1-31).",
+                },
+                "feed_cadence_days": {
+                    "type": "integer",
+                    "description": "How often a fresh balance is expected, in days.",
+                },
+                "feed_note": {"type": "string", "description": "How the balance gets recorded."},
+            },
+            "required": ["name", "group"],
+        },
+        method="POST",
+        endpoint="/finance/accounts",
+    ),
+    ToolDef(
+        name="update_account",
+        description="Update fields on an account. Look up the account_id with finance_overview.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string",
+                    "description": "Account ID from finance_overview.",
+                },
+                "name": {"type": "string"},
+                "group": {"type": "string", "enum": ["cash", "investment", "card", "loan"]},
+                "ending": {"type": "string"},
+                "institution": {"type": "string"},
+                "owed": {"type": "boolean"},
+                "credit_limit": {"type": "number"},
+                "statement_close_day": {"type": "integer"},
+                "statement_due_day": {"type": "integer"},
+                "feed_cadence_days": {"type": "integer"},
+                "feed_note": {"type": "string"},
+                "active": {
+                    "type": "boolean",
+                    "description": "Set false to stop tracking the account.",
+                },
+            },
+            "required": ["account_id"],
+        },
+        method="PATCH",
+        endpoint="/finance/accounts/{account_id}",
+        path_params=["account_id"],
+    ),
+    ToolDef(
+        name="get_recurring_charges",
+        description=(
+            "List active recurring charges: subscriptions, bills and loan payments. Pass all=true "
+            "to include inactive ones."
+        ),
         input_schema={
             "type": "object",
             "properties": {
                 "all": {
                     "type": "boolean",
-                    "description": "Include inactive subscriptions. Defaults to false.",
+                    "description": "Include inactive charges. Defaults to false.",
                 },
             },
         },
         method="GET",
-        endpoint="/finance/subscriptions",
+        endpoint="/finance/charges",
     ),
     ToolDef(
-        name="add_subscription",
-        description="Add a new recurring subscription or bill.",
+        name="add_recurring_charge",
+        description="Add a recurring charge: a subscription, a bill or a loan payment.",
         input_schema={
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "Service or bill name."},
-                "amount": {"type": "number", "description": "Billing amount (use estimate for variable bills)."},
-                "frequency": {
+                "amount": {
+                    "type": "number",
+                    "description": "Charge amount. Use an estimate for variable bills.",
+                },
+                "approx": {
+                    "type": "boolean",
+                    "description": "True when the amount varies and is an estimate.",
+                },
+                "cadence": {
                     "type": "string",
                     "enum": ["monthly", "annual", "weekly", "biweekly"],
-                    "description": "Billing frequency. Defaults to monthly.",
-                },
-                "category": {"type": "string", "description": "Category, e.g. 'streaming', 'utilities', 'software'."},
-                "type": {
-                    "type": "string",
-                    "enum": ["subscription", "bill"],
-                    "description": "subscription for optional services, bill for financial obligations. Defaults to subscription.",
-                },
-                "variable_amount": {
-                    "type": "boolean",
-                    "description": "True if the amount varies month to month (e.g. electricity). Amount is then an estimate.",
+                    "description": "How often it charges. Defaults to monthly.",
                 },
                 "billing_day": {
                     "type": "integer",
-                    "description": "Day of month the charge occurs (1–31). Use for monthly items.",
+                    "description": "Day of month it charges (1-31). Use for monthly items.",
                 },
-                "next_billing_date": {
+                "next_date": {
                     "type": "string",
-                    "description": "Next due/charge date as YYYY-MM-DD. Use for annual, weekly, or biweekly items.",
+                    "description": (
+                        "Next charge date as YYYY-MM-DD. Use for annual, weekly or biweekly items."
+                    ),
                 },
+                "category": {
+                    "type": "string",
+                    "description": "Category, e.g. 'streaming', 'utilities', 'software'.",
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": ["subscription", "bill", "loan"],
+                    "description": (
+                        "subscription for optional services, bill for obligations, "
+                        "loan for loan payments."
+                    ),
+                },
+                "account_id": {
+                    "type": "string",
+                    "description": "Account it charges, from finance_overview.",
+                },
+                "autopay": {"type": "boolean", "description": "True when it pays automatically."},
                 "notes": {"type": "string", "description": "Optional notes."},
             },
-            "required": ["name", "amount", "category"],
+            "required": ["name", "amount"],
         },
         method="POST",
-        endpoint="/finance/subscriptions",
+        endpoint="/finance/charges",
     ),
     ToolDef(
-        name="update_subscription",
-        description="Update fields on an existing subscription or bill.",
+        name="update_recurring_charge",
+        description="Update fields on a recurring charge.",
         input_schema={
             "type": "object",
             "properties": {
-                "subscription_id": {"type": "string", "description": "Subscription UUID."},
+                "charge_id": {"type": "string", "description": "Recurring charge ID."},
                 "name": {"type": "string"},
                 "amount": {"type": "number"},
-                "frequency": {
-                    "type": "string",
-                    "enum": ["monthly", "annual", "weekly", "biweekly"],
-                },
+                "approx": {"type": "boolean"},
+                "cadence": {"type": "string", "enum": ["monthly", "annual", "weekly", "biweekly"]},
+                "billing_day": {"type": "integer", "description": "Day of month (1-31)."},
+                "next_date": {"type": "string", "description": "Next charge date as YYYY-MM-DD."},
                 "category": {"type": "string"},
-                "type": {"type": "string", "enum": ["subscription", "bill"]},
-                "variable_amount": {"type": "boolean"},
-                "billing_day": {"type": "integer", "description": "Day of month (1–31)."},
-                "next_billing_date": {"type": "string", "description": "Next due date as YYYY-MM-DD."},
-                "active": {"type": "boolean", "description": "Set false to deactivate."},
+                "kind": {"type": "string", "enum": ["subscription", "bill", "loan"]},
+                "account_id": {"type": "string"},
+                "autopay": {"type": "boolean"},
                 "notes": {"type": "string"},
+                "active": {"type": "boolean", "description": "Set false to deactivate."},
             },
-            "required": ["subscription_id"],
+            "required": ["charge_id"],
         },
         method="PATCH",
-        endpoint="/finance/subscriptions/{subscription_id}",
-        path_params=["subscription_id"],
+        endpoint="/finance/charges/{charge_id}",
+        path_params=["charge_id"],
     ),
     ToolDef(
-        name="delete_subscription",
-        description="Deactivate (soft-delete) a subscription or bill by ID.",
+        name="delete_recurring_charge",
+        description="Deactivate (soft-delete) a recurring charge by ID.",
         input_schema={
             "type": "object",
             "properties": {
-                "subscription_id": {"type": "string", "description": "Subscription UUID."},
+                "charge_id": {"type": "string", "description": "Recurring charge ID."},
             },
-            "required": ["subscription_id"],
+            "required": ["charge_id"],
         },
         method="DELETE",
-        endpoint="/finance/subscriptions/{subscription_id}",
-        path_params=["subscription_id"],
-    ),
-    ToolDef(
-        name="get_budget",
-        description="List all budget category limits.",
-        input_schema={"type": "object", "properties": {}},
-        method="GET",
-        endpoint="/finance/budget",
-    ),
-    ToolDef(
-        name="set_budget_limit",
-        description="Set or update the monthly spending limit for a budget category.",
-        input_schema={
-            "type": "object",
-            "properties": {
-                "category": {"type": "string", "description": "Budget category name."},
-                "monthly_limit": {"type": "number", "description": "Monthly limit in dollars."},
-            },
-            "required": ["category", "monthly_limit"],
-        },
-        method="PUT",
-        endpoint="/finance/budget/{category}",
-        path_params=["category"],
-    ),
-    ToolDef(
-        name="delete_budget",
-        description="Remove a budget category limit.",
-        input_schema={
-            "type": "object",
-            "properties": {
-                "category": {"type": "string", "description": "Budget category to remove."},
-            },
-            "required": ["category"],
-        },
-        method="DELETE",
-        endpoint="/finance/budget/{category}",
-        path_params=["category"],
+        endpoint="/finance/charges/{charge_id}",
+        path_params=["charge_id"],
     ),
     ToolDef(
         name="get_income",
@@ -1832,7 +1972,10 @@ TOOLS: list[ToolDef] = [
         input_schema={
             "type": "object",
             "properties": {
-                "source": {"type": "string", "description": "Income source name, e.g. 'Job', 'Freelance'."},
+                "source": {
+                    "type": "string",
+                    "description": "Income source name, e.g. 'Job', 'Freelance'.",
+                },
                 "amount": {"type": "number", "description": "Income amount."},
                 "frequency": {
                     "type": "string",
@@ -1862,13 +2005,17 @@ TOOLS: list[ToolDef] = [
     ToolDef(
         name="get_upcoming_bills",
         description=(
-            "List subscriptions and bills with a known billing date that are due within the next N days "
-            "(default 30), sorted by due date. Only returns items that have billing_day or next_billing_date set."
+            "List recurring charges with a known billing date that are due within the next N days "
+            "(default 30), sorted by due date. Only returns items that have billing_day or "
+            "next_date set."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "days": {"type": "integer", "description": "Look-ahead window in days. Defaults to 30."},
+                "days": {
+                    "type": "integer",
+                    "description": "Look-ahead window in days. Defaults to 30.",
+                },
             },
         },
         method="GET",
@@ -1877,8 +2024,9 @@ TOOLS: list[ToolDef] = [
     ToolDef(
         name="get_monthly_summary",
         description=(
-            "Get a computed monthly financial summary: income, subscription/bill costs, net estimated, "
-            "plus full lists of income sources, subscriptions, bills, and budget limits."
+            "Get a computed monthly financial summary: income, recurring charge costs and net "
+            "estimated, "
+            "plus full lists of income sources and recurring charges."
         ),
         input_schema={"type": "object", "properties": {}},
         method="GET",
@@ -2802,8 +2950,9 @@ TOOL_CATEGORIES: dict[str, list[str]] = {
                  "list_contributors", "compare_refs", "delegate_code_task"],
     "sheets":   ["create_spreadsheet", "get_spreadsheet_info", "read_sheet", "write_sheet",
                  "append_sheet_rows", "clear_sheet_range"],
-    "finance":  ["get_subscriptions", "add_subscription", "update_subscription", "delete_subscription",
-                 "get_budget", "set_budget_limit", "delete_budget",
+    "finance":  ["finance_overview", "add_balance", "correct_balance", "add_account",
+                 "update_account", "get_recurring_charges", "add_recurring_charge",
+                 "update_recurring_charge", "delete_recurring_charge",
                  "get_income", "add_income_source", "delete_income",
                  "get_upcoming_bills", "get_monthly_summary"],
     "places":   ["search_places", "get_place_details"],
@@ -2844,7 +2993,7 @@ THINK_TOOLS: frozenset[str] = frozenset({
     "list_releases", "get_latest_release", "get_pr_reviews",
     "get_pr_files", "list_contributors",
     # Read — Finance
-    "get_subscriptions", "get_budget", "get_income",
+    "finance_overview", "get_recurring_charges", "get_income",
     "get_upcoming_bills", "get_monthly_summary",
     # Read — Journal
     "list_journal_entries", "get_journal_entry", "list_journal_subcategories",
@@ -2911,10 +3060,12 @@ _CATEGORY_PATTERNS: dict[str, re.Pattern] = {
     "sheets":   re.compile(
         r'\b(sheet|spreadsheet|excel|google sheets|csv|row|column|cell|table)\b', re.I),
     "finance":  re.compile(
-        r'\b(subscri(ption|be)|budget|income|spend(ing)?|expense|bill(ing|s?)|payment|monthly cost'
+        r'\b(subscri(ption|be)|income|spend(ing)?|expense|bill(ing|s?)|payment|monthly cost'
         r'|how much (do i |am i )?pay|afford|net (income|pay)|salary|paycheck'
         r'|financial|finance|money|cash flow|subscription|netflix|spotify|hulu'
-        r'|due (date|on|this)|when (is|does|do).*charge|upcoming (bill|payment|charge))\b', re.I),
+        r'|due (date|on|this)|when (is|does|do).*charge|upcoming (bill|payment|charge)'
+        r'|balance|net worth|account|checking|savings|401k|credit card|card balance'
+        r'|statement)\b', re.I),
     "journal":  re.compile(
         r'\b(journal|daily log|work log|contribution|what did i do|what i did|standup notes?'
         r'|log.*(entry|today|yesterday|work|contribution)|my entries'

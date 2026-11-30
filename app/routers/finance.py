@@ -1,7 +1,9 @@
 """Finance proxy — forwards /finance/* requests to the api-gateway."""
 
+from urllib.parse import quote
+
 import httpx
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.config import settings
 from app.http_client import get_client
@@ -24,7 +26,11 @@ async def _proxy(method: str, path: str, **kwargs) -> Response:
         raise HTTPException(503, "Gateway URL not configured")
     try:
         resp = await get_client().request(
-            method, _gateway_url(path), headers=_headers(), timeout=_TIMEOUT, **kwargs
+            method,
+            _gateway_url(path),
+            headers={**_headers(), **kwargs.pop("headers", {})},
+            timeout=_TIMEOUT,
+            **kwargs,
         )
     except httpx.TimeoutException:
         raise HTTPException(504, "Gateway timed out")
@@ -38,81 +44,16 @@ async def _proxy(method: str, path: str, **kwargs) -> Response:
     )
 
 
-# ── Subscriptions ──────────────────────────────────────────────────────────
-
-
-@router.get("/subscriptions")
-async def list_subscriptions(include_inactive: bool = Query(default=False, alias="all")):
-    return await _proxy("GET", "/finance/subscriptions", params={"all": include_inactive})
-
-
-@router.post("/subscriptions")
-async def create_subscription(request: Request):
-    return await _proxy("POST", "/finance/subscriptions", json=await request.json())
-
-
-@router.patch("/subscriptions/{sub_id}")
-async def update_subscription(sub_id: str, request: Request):
-    return await _proxy("PATCH", f"/finance/subscriptions/{sub_id}", json=await request.json())
-
-
-@router.delete("/subscriptions/{sub_id}")
-async def delete_subscription(sub_id: str):
-    return await _proxy("DELETE", f"/finance/subscriptions/{sub_id}")
-
-
-# ── Budget ─────────────────────────────────────────────────────────────────
-
-
-@router.get("/budget")
-async def list_budget():
-    return await _proxy("GET", "/finance/budget")
-
-
-@router.put("/budget/{category}")
-async def upsert_budget(category: str, request: Request):
-    return await _proxy("PUT", f"/finance/budget/{category}", json=await request.json())
-
-
-@router.delete("/budget/{category}")
-async def delete_budget(category: str):
-    return await _proxy("DELETE", f"/finance/budget/{category}")
-
-
-# ── Income ─────────────────────────────────────────────────────────────────
-
-
-@router.get("/income")
-async def list_income():
-    return await _proxy("GET", "/finance/income")
-
-
-@router.post("/income")
-async def create_income(request: Request):
-    return await _proxy("POST", "/finance/income", json=await request.json())
-
-
-@router.patch("/income/{income_id}")
-async def update_income(income_id: str, request: Request):
-    return await _proxy("PATCH", f"/finance/income/{income_id}", json=await request.json())
-
-
-@router.delete("/income/{income_id}")
-async def delete_income(income_id: str):
-    return await _proxy("DELETE", f"/finance/income/{income_id}")
-
-
-# ── Upcoming bills ──────────────────────────────────────────────────────────
-
-
-@router.get("/upcoming")
-async def upcoming_bills(days: int = Query(default=30)):
-    return await _proxy("GET", "/finance/upcoming", params={"days": days})
-
-
-# ── Summary ────────────────────────────────────────────────────────────────
-
-
-@router.get("/summary")
-async def monthly_summary():
-    return await _proxy("GET", "/finance/summary")
+@router.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def forward(path: str, request: Request):
+    """Forward any finance request to the gateway unchanged."""
+    if ".." in path.split("/"):
+        raise HTTPException(404, "Not found")
+    kwargs: dict = {"params": request.query_params}
+    body = await request.body()
+    if body:
+        kwargs["content"] = body
+        content_type = request.headers.get("content-type")
+        if content_type:
+            kwargs["headers"] = {"Content-Type": content_type}
+    return await _proxy(request.method, f"/finance/{quote(path, safe='/')}", **kwargs)
