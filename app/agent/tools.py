@@ -2951,8 +2951,8 @@ TOOL_CATEGORIES: dict[str, list[str]] = {
     "sheets":   ["create_spreadsheet", "get_spreadsheet_info", "read_sheet", "write_sheet",
                  "append_sheet_rows", "clear_sheet_range"],
     "finance":  ["finance_overview", "add_balance", "correct_balance", "add_account",
-                 "update_account", "get_recurring_charges", "add_recurring_charge", "update_recurring_charge",
-                 "delete_recurring_charge",
+                 "update_account", "get_recurring_charges", "add_recurring_charge",
+                 "update_recurring_charge", "delete_recurring_charge",
                  "get_income", "add_income_source", "delete_income",
                  "get_upcoming_bills", "get_monthly_summary"],
     "places":   ["search_places", "get_place_details"],
@@ -3064,7 +3064,8 @@ _CATEGORY_PATTERNS: dict[str, re.Pattern] = {
         r'|how much (do i |am i )?pay|afford|net (income|pay)|salary|paycheck'
         r'|financial|finance|money|cash flow|subscription|netflix|spotify|hulu'
         r'|due (date|on|this)|when (is|does|do).*charge|upcoming (bill|payment|charge)'
-        r'|balance|net worth|account|checking|savings|401k|credit card|card balance|statement)\b', re.I),
+        r'|balance|net worth|account|checking|savings|401k|credit card|card balance'
+        r'|statement)\b', re.I),
     "journal":  re.compile(
         r'\b(journal|daily log|work log|contribution|what did i do|what i did|standup notes?'
         r'|log.*(entry|today|yesterday|work|contribution)|my entries'
