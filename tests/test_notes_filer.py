@@ -6,7 +6,7 @@ import pytest
 from app.config import settings
 from app.notes import filer
 from app.notes.filer import file_text, messages_for, parse_filing, tag_topic
-from app.notes.filing import FilerError
+from app.notes.filing import FilerError, NothingToFile
 from app.notes.prompt import SYSTEM
 
 TOPICS = {"Homelab": 3, "New job": 1}
@@ -178,4 +178,19 @@ async def test_answer_with_no_text_block_is_a_filer_error(monkeypatch):
 async def test_empty_text(calls):
     with pytest.raises(ValueError, match="text is empty"):
         await file_text("  \n", TOPICS)
+    assert calls == []
+
+
+async def test_image_lines_are_dropped_before_the_model_reads_the_note(calls):
+    text = "![](/attachments/2026-12/abc12345-1.webp)\ncheck the proxmox box\n"
+    await file_text(text, TOPICS)
+    content = calls[0]["messages"][0]["content"]
+    assert "attachments/" not in content
+    assert "<note>\ncheck the proxmox box\n</note>" in content
+
+
+async def test_an_image_only_note_is_not_filed_and_calls_no_model(calls):
+    text = "![](/attachments/2026-12/abc12345-1.webp)\n  ![x](attachments/2026-12/abc12345-2.jpg)\n"
+    with pytest.raises(NothingToFile, match="text is empty"):
+        await file_text(text, TOPICS)
     assert calls == []

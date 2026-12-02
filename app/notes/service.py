@@ -7,7 +7,7 @@ import anthropic
 from app.config import settings
 from app.notes.client import NotesError, file_under, list_notes, read_note, topics
 from app.notes.filer import file_text, tag_topic
-from app.notes.filing import FilerError
+from app.notes.filing import FilerError, NothingToFile
 from app.notes.projects import project_topics
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ async def sweep_once(limit: int | None = None) -> dict:
                 logger.warning("Notes sweep: the model is down, tagged notes only: %s", exc)
             model_down = True
             waiting += 1
-        except ModelNeeded:
+        except (ModelNeeded, NothingToFile):
             waiting += 1
         except (FilerError, NotesError) as exc:
             logger.warning("Notes sweep: could not file %s: %s", path, exc)

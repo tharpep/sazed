@@ -5,7 +5,7 @@ import pytest
 from app.config import settings
 from app.notes import service
 from app.notes.client import NotesError
-from app.notes.filer import tag_topic
+from app.notes.filer import file_text, tag_topic
 from app.notes.filing import FilerError, FilerUsage, Filing
 
 TOPICS = {"Homelab": 4, "Recipes": 2}
@@ -196,3 +196,14 @@ async def test_sweep_does_not_catch_a_failed_listing(monkeypatch):
 
     with pytest.raises(NotesError):
         await service.sweep_once()
+
+
+async def test_sweep_leaves_an_image_only_note_waiting(notes, monkeypatch):
+    monkeypatch.setattr(service, "file_text", file_text)
+    notes["texts"]["inbox/a.md"] = "![](/attachments/2026-12/abc12345-1.webp)"
+
+    result = await service.sweep_once()
+
+    assert result["filed"] == []
+    assert (result["waiting"], result["failed"], result["model_down"]) == (1, 0, False)
+    assert ("file_under", "inbox/a.md") not in notes["calls"]
