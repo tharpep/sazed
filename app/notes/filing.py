@@ -10,6 +10,10 @@ class FilerError(Exception):
     """The model's answer could not be turned into a filing."""
 
 
+class NothingToFile(ValueError):
+    """The note has no text once its image lines are dropped."""
+
+
 @dataclass(frozen=True)
 class Filing:
     topic: str

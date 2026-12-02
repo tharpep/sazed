@@ -7,11 +7,12 @@ from collections.abc import Sequence
 from app.agent.client import get_client, model_params, schedule_llm_log
 from app.agent.json_utils import strip_json_fence
 from app.config import settings
-from app.notes.filing import KINDS, FilerError, FilerUsage, Filing
+from app.notes.filing import KINDS, FilerError, FilerUsage, Filing, NothingToFile
 from app.notes.prompt import SYSTEM
 from app.pricing import estimate_cost_usd
 
 _TAG = re.compile(r"(?<![\w/#&])#([A-Za-z][A-Za-z0-9_-]*)")
+IMAGE_LINE = re.compile(r"^\s*!\[[^\]]*\]\(/?(attachments/[^)\s]+)\)\s*$")
 TOPIC = re.compile(r"[A-Za-z0-9][A-Za-z0-9 &'-]{0,39}")
 _NOTE_CHARS = 2000
 _REASON_CHARS = 200
@@ -28,6 +29,10 @@ ANSWER_FORMAT = {
         "additionalProperties": False,
     },
 }
+
+
+def without_images(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not IMAGE_LINE.match(line))
 
 
 def _squash(name: str) -> str:
@@ -94,9 +99,10 @@ def parse_filing(answer: str, topics: dict[str, int], projects: Sequence[str] = 
 async def file_text(
     text: str, topics: dict[str, int], projects: Sequence[str] = ()
 ) -> tuple[Filing, FilerUsage | None]:
-    text = text.strip()
+    # An image-only note stays in the inbox until the filer can read images (slice 7b).
+    text = without_images(text).strip()
     if not text:
-        raise ValueError("text is empty")
+        raise NothingToFile("text is empty")
     tagged = tag_topic(text, topics)
     if tagged is not None:
         topic, tag = tagged

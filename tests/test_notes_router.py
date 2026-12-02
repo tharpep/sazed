@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.notes.client import NotesError
-from app.notes.filing import FilerError, FilerUsage, Filing
+from app.notes.filing import FilerError, FilerUsage, Filing, NothingToFile
 from app.routers import notes
 
 
@@ -205,3 +205,12 @@ def test_sweep_returns_the_service_dict(client, monkeypatch):
 @pytest.mark.parametrize("body", [{}, {"path": ""}, {"path": "x" * 301}])
 def test_file_needs_a_path_of_1_to_300_characters(client, body):
     assert client.post("/file", json=body).status_code == 422
+
+
+def test_image_only_text_is_a_400(client, monkeypatch):
+    async def fake(text, topics, projects=()):
+        raise NothingToFile("no text once image lines are dropped")
+
+    monkeypatch.setattr(notes, "file_text", fake)
+    resp = client.post("/filer/try", json={"text": "![](/attachments/2026-12/abcdefgh-1.webp)"})
+    assert resp.status_code == 400
