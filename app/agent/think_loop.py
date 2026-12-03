@@ -17,6 +17,7 @@ from app.agent.client import (
     tool_sig as _tool_sig,
     with_message_cache,
 )
+from app.agent.history import repair_history
 from app.agent.memory import format_for_prompt, load_memory
 from app.agent.session import compress_context
 from app.agent.tools import execute_tool, get_think_tool_schemas
@@ -218,6 +219,7 @@ async def run_think(
     think_prompt = f"{tz_prefix}[Autonomous think triggered — context: {context or 'general'}]"
     messages.append({"role": "user", "content": think_prompt})
     await _save_message(pool, sid, "user", think_prompt)
+    messages = repair_history(messages, sid)
 
     logger.debug(f"think session {session_id}: starting, context={context}")
 
