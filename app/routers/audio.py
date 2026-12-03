@@ -1,6 +1,6 @@
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Literal
 
 import httpx
@@ -101,16 +101,47 @@ async def synthesize_speech(body: SpeechRequest):
 
 # The Display posts 16 kHz mono 16-bit WAV: 32000 bytes per second after the 44-byte header.
 WAV_BYTES_PER_SECOND = 32000
-# Parakeet measured ~0.19 s per second of audio on CT 100; 0.4 leaves about 2x headroom.
-PRIMARY_SECONDS_PER_AUDIO_SECOND = 0.4
+# A timeout must mean "the engine is stuck", not "the host is busy": Parakeet takes ~0.2 s per
+# second of audio idle on CT 100, but a busy host pushed a 16 s clip past 6.4 s. Whisper shares
+# the host, so a timeout that fires while Parakeet is merely slow makes both engines crawl.
+PRIMARY_SECONDS_PER_AUDIO_SECOND = 1.0
+PRIMARY_TIMEOUT_HEADROOM_SECONDS = 3.0
+PRIMARY_TIMEOUT_CAP_SECONDS = 25.0
 
 
 def primary_timeout_seconds(content_length: int) -> float:
     audio_seconds = max(content_length - 44, 0) / WAV_BYTES_PER_SECOND
+    scaled = audio_seconds * PRIMARY_SECONDS_PER_AUDIO_SECOND + PRIMARY_TIMEOUT_HEADROOM_SECONDS
     return max(
-        settings.stt_primary_timeout_floor_seconds,
-        audio_seconds * PRIMARY_SECONDS_PER_AUDIO_SECOND,
+        settings.stt_primary_timeout_floor_seconds, min(scaled, PRIMARY_TIMEOUT_CAP_SECONDS)
     )
+
+
+class PrimaryCooloff:
+    """Skips a primary that timed out until stt_primary_cooloff_seconds have passed."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._until: float | None = None
+
+    def skip(self) -> bool:
+        if self._until is None:
+            return False
+        if self._clock() < self._until:
+            return True
+        self._until = None
+        logger.info("stt primary cool-off over, trying the primary again")
+        return False
+
+    def start(self) -> None:
+        self._until = self._clock() + settings.stt_primary_cooloff_seconds
+        logger.warning(
+            "stt primary timed out, sending speech to whisper for %d s",
+            settings.stt_primary_cooloff_seconds,
+        )
+
+
+primary_cooloff = PrimaryCooloff()
 
 
 def _reply_text(resp: httpx.Response) -> str | None:
@@ -132,9 +163,10 @@ async def transcribe_audio(request: Request):
     client = get_client()
     files = {"file": ("audio.wav", content, content_type)}
 
-    if settings.stt_primary_url:
-        # The primary's timeout follows the clip length so a hung engine costs one utterance a
-        # few seconds, not the client's 30 s; any failure or unusable reply falls to Whisper.
+    if settings.stt_primary_url and not primary_cooloff.skip():
+        # The primary's timeout follows the clip length, capped below the client's 30 s so
+        # Whisper still has time to answer; any failure or unusable reply falls to Whisper.
+        # Only a timeout starts the cool-off: a fast failure costs nothing to retry.
         primary = settings.stt_primary_model or settings.stt_primary_url
         start = time.monotonic()
         try:
@@ -155,6 +187,8 @@ async def transcribe_audio(request: Request):
                 primary,
                 resp.status_code,
             )
+        except httpx.TimeoutException:
+            primary_cooloff.start()
         except httpx.RequestError as exc:
             logger.warning(
                 "stt primary %s failed (%s), falling back to whisper",

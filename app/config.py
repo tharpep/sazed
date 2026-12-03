@@ -23,11 +23,13 @@ class Settings(BaseSettings):
     whisper_stt_prompt: str = "Hey Sazed, Pryce."
     whisper_stt_model: str = "systran/faster-whisper-base.en"
     # Optional first-try speech-to-text engine with the same OpenAI-style API (e.g. Parakeet);
-    # empty means Whisper only. On error or timeout the request falls back to Whisper.
+    # empty means Whisper only. On error or timeout the request falls back to Whisper; a timeout
+    # also skips the primary for stt_primary_cooloff_seconds so a stuck engine costs one wait.
     # Widen the Display's wake match before setting it: Parakeet writes "Sazd" for "Sazed".
     stt_primary_url: str = ""
     stt_primary_model: str = ""
     stt_primary_timeout_floor_seconds: float = 5.0
+    stt_primary_cooloff_seconds: float = 300.0
 
     # Anthropic
     anthropic_api_key: str = ""
