@@ -286,6 +286,33 @@ def test_a_bad_submission_is_refused_and_creates_nothing(db, client, body, words
     assert db.calls == []
 
 
+@pytest.mark.parametrize("caps", [{"api": 1e26, "ui": 1}, {"api": 1e300, "ui": 1}])
+def test_huge_caps_are_refused_not_an_error(db, client, caps):
+    resp = _submit(client, _body(task_caps=caps))
+    assert resp.status_code == 422 and "over the $5.00 budget" in resp.text
+    assert db.calls == []
+
+
+def _with_task(**overrides):
+    return _with_plan(tasks=[PLAN["tasks"][0] | overrides, PLAN["tasks"][1]])
+
+
+@pytest.mark.parametrize("value", [False, 0, [], None])
+@pytest.mark.parametrize(
+    ("make", "words"),
+    [
+        (lambda v: _with_plan(check=v), "the plan's check must be text"),
+        (lambda v: _body(config={"check": v}), "the config's check must be text"),
+        (lambda v: _with_task(check=v), "task api's check must be text"),
+        (lambda v: _with_task(done=v), "task api's done must be text"),
+    ],
+)
+def test_a_check_or_done_that_isnt_text_is_refused(db, client, make, value, words):
+    resp = _submit(client, make(value))
+    assert resp.status_code == 422 and words in resp.text
+    assert db.calls == []
+
+
 @pytest.mark.parametrize("plan", ["a..b", "x.lock", "x.", "a b", "p" * 76])
 def test_a_plan_id_that_cant_form_a_branch_is_refused(db, client, plan):
     resp = _submit(client, _with_plan(id=plan), plan)

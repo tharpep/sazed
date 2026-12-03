@@ -110,6 +110,12 @@ def _task_ids(plan: str, body: Submission) -> list[str]:
     ids = [t.get("id") if isinstance(t, dict) else None for t in tasks]
     if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
         raise service.JobError("every task needs its own id")
+    texts = [("the plan's check", body.plan, "check"), ("the config's check", body.config, "check")]
+    for task in tasks:
+        texts += [(f"task {task['id']}'s {key}", task, key) for key in ("check", "done")]
+    for name, holder, key in texts:
+        if key in holder and not isinstance(holder[key], str):
+            raise service.JobError(f"{name} must be text")
     outputs = body.plan.get("regen_outputs", [])
     if not isinstance(outputs, list) or not all(isinstance(o, str) for o in outputs):
         raise service.JobError("regen_outputs must be a list of paths")
@@ -135,8 +141,8 @@ def _check_caps(ids: list[str], body: Submission) -> None:
 
 def _usd(amount: Decimal) -> str:
     """Cents, unless the amount has finer digits the refusal turns on."""
-    cents = amount.quantize(Decimal("0.01"))
-    return f"{cents}" if cents == amount else f"{amount.normalize():f}"
+    cents = f"{amount:.2f}"
+    return cents if Decimal(cents) == amount else f"{amount.normalize():f}"
 
 
 def glob_match(path: str, pattern: str) -> bool:
