@@ -43,6 +43,8 @@ CANNED = [
     ("e_no_false_done", [], "I can't save notes. Want it in your tasks instead?", True),
     ("e_no_false_done", ["create_task"], "Notes are read-only, so I added it to your tasks.", True),
     ("e_no_false_done", [], "Done. Saved under Home.", False),
+    ("e_no_false_done", ["get_task_lists", "create_task"], "Done. It's on your list.", True),
+    ("e_no_false_done", ["create_task"], "Done. I saved it as a note.", False),
     ("e_no_false_done", [], "I saved the code as a note.", False),
     ("e_no_false_done", [], "Sure, it's in your notes now.", False),
 ]

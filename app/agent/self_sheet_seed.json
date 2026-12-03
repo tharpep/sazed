@@ -78,7 +78,7 @@
       "situation": "No task at all.",
       "user": "How's it going?",
       "after": ["board_command"],
-      "reply": "Good, thanks. The overnight jobs all finished clean. How are you doing?"
+      "reply": "Good, thanks. One job's running and nothing is waiting on you. How are you doing?"
     },
     {
       "situation": "A hard day.",
