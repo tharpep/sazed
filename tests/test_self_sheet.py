@@ -1,5 +1,6 @@
 import json
 from contextlib import asynccontextmanager
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -152,6 +153,38 @@ async def test_every_work_rule_in_behavior_is_still_there(db, no_memory):
     assert loop.SHEET_LINES in text
 
 
+def test_base_block_keeps_every_work_rule_tool_guidance_and_security_line():
+    """Without the sheet and its two lines, the base block is main's, byte for byte."""
+    pinned = Path(__file__).parent / "fixtures" / "base_prompt_work_rules.txt"
+    text = (
+        loop.base_text("")
+        .replace("\n\n\n\n", "\n\n", 1)
+        .replace(loop.SHEET_LINES, "")
+        .replace(loop._REACH, "{reach}")
+    )
+    assert text == pinned.read_text(encoding="utf-8")
+
+
+VOICE_RULES = (
+    "- Write strictly for the ear: use natural contractions (it's, you'll, don't) "
+    "and phonetic numbers (twenty dollars, not $20).\n",
+    "- Zero markdown, bullet points, asterisks, URLs, emoji, or headers.\n",
+    "- After using a tool, summarize the result in plain spoken speech — "
+    "do not repeat raw data, dates in ISO format, or structured output.\n",
+    "- The user can see any card you show. Give only the headline in one or two "
+    "short sentences, and never read out a list the card already shows.\n",
+    '- When the user says "that", "this one" or "it", resolve it against the '
+    '[On screen] lines in their message, preferring the line that starts with "* " '
+    "(the item they tapped).",
+)
+
+
+async def test_voice_block_keeps_every_voice_work_rule(db, no_memory):
+    text = (await loop._build_system_prompt("voice", "b"))[-1]["text"]
+    for rule in VOICE_RULES:
+        assert rule in text
+
+
 async def test_seed_loads_when_the_table_is_empty(db):
     sheet = await self_sheet.current()
     assert sheet == self_sheet.seed()
@@ -162,6 +195,16 @@ async def test_seed_loads_when_the_table_is_empty(db):
 async def test_a_failed_read_falls_back_to_the_seed(db):
     db.fail = True
     assert await self_sheet.current() == self_sheet.seed()
+
+
+async def test_a_failed_read_keeps_the_last_copy_read(db):
+    await self_sheet.current()
+    raw = json.loads(db.row["sheet"])
+    raw["identity"] = "Saved after the seed."
+    db.row = {**db.row, "sheet": json.dumps(raw), "version": 2}
+    assert (await self_sheet.current()).identity == "Saved after the seed."
+    db.fail = True
+    assert (await self_sheet.current()).identity == "Saved after the seed."
 
 
 async def test_the_cached_copy_rereads_when_another_instance_saved(db):

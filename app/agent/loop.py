@@ -15,6 +15,7 @@ from typing import Any, AsyncIterator
 import asyncpg
 from fastapi import Request
 
+from app.agent import self_sheet
 from app.agent.client import (
     CACHE_1H,
     elide_old_tool_results,
@@ -25,7 +26,6 @@ from app.agent.client import (
     with_message_cache,
 )
 from app.agent.memory import format_for_prompt, load_prompt_memory
-from app.agent import self_sheet
 from app.agent.procedures import format_procedures_for_prompt, load_relevant_procedures
 from app.agent.session import compress_context
 from app.agent.tools import (

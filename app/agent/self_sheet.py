@@ -176,12 +176,16 @@ async def _stored() -> SelfSheet:
 
 
 async def current() -> SelfSheet:
-    """The sheet for this turn. A failed read falls back to the seed so a turn never fails on it."""
+    """The sheet for this turn. A failed read uses the last copy read, else the seed, so a turn
+    never fails on it."""
     try:
         return await _stored()
     except Exception:
-        logger.warning("self sheet read failed; using the seed file", exc_info=True)
-        return seed()
+        # The last copy read keeps a saved sheet through a brief outage, and keeps the cached
+        # base block from being rewritten twice (to the seed and back).
+        fallback = "the last copy read" if _cached is not None else "the seed file"
+        logger.warning("self sheet read failed; using %s", fallback, exc_info=True)
+        return _cached[1] if _cached is not None else seed()
 
 
 async def history() -> list[dict[str, Any]]:
