@@ -114,7 +114,10 @@ def _task_ids(plan: str, body: Submission) -> list[str]:
     for task in tasks:
         texts += [(f"task {task['id']}'s {key}", task, key) for key in ("check", "done")]
     for name, holder, key in texts:
-        if key in holder and not isinstance(holder[key], str):
+        # pinned by test_a_null_check_means_no_check: sazed-worker reads check as str | None
+        if key not in holder or (key == "check" and holder[key] is None):
+            continue
+        if not isinstance(holder[key], str):
             raise service.JobError(f"{name} must be text")
     outputs = body.plan.get("regen_outputs", [])
     if not isinstance(outputs, list) or not all(isinstance(o, str) for o in outputs):

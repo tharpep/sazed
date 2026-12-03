@@ -297,13 +297,20 @@ def _with_task(**overrides):
     return _with_plan(tasks=[PLAN["tasks"][0] | overrides, PLAN["tasks"][1]])
 
 
-@pytest.mark.parametrize("value", [False, 0, [], None])
+CHECKS = {
+    "plan": lambda v: _with_plan(check=v),
+    "config": lambda v: _body(config={"check": v}),
+    "task": lambda v: _with_task(check=v),
+}
+
+
+@pytest.mark.parametrize("value", [False, 0, []])
 @pytest.mark.parametrize(
     ("make", "words"),
     [
-        (lambda v: _with_plan(check=v), "the plan's check must be text"),
-        (lambda v: _body(config={"check": v}), "the config's check must be text"),
-        (lambda v: _with_task(check=v), "task api's check must be text"),
+        (CHECKS["plan"], "the plan's check must be text"),
+        (CHECKS["config"], "the config's check must be text"),
+        (CHECKS["task"], "task api's check must be text"),
         (lambda v: _with_task(done=v), "task api's done must be text"),
     ],
 )
@@ -311,6 +318,45 @@ def test_a_check_or_done_that_isnt_text_is_refused(db, client, make, value, word
     resp = _submit(client, make(value))
     assert resp.status_code == 422 and words in resp.text
     assert db.calls == []
+
+
+@pytest.mark.parametrize("where", CHECKS)
+def test_a_null_check_means_no_check(db, client, where):
+    resp = _submit(client, CHECKS[where](None))
+    assert resp.status_code == 201, resp.text
+
+
+def test_a_null_done_is_refused(db, client):
+    resp = _submit(client, _with_task(done=None))
+    assert resp.status_code == 422 and "task api's done must be text" in resp.text
+    assert db.calls == []
+
+
+def test_sazed_workers_submit_body_is_accepted(db, client):
+    """The body sazed-worker's submit.request builds: raw plan, TOML config, None for unset."""
+    plan = {
+        "id": "temps-v1",
+        "check": None,
+        "tasks": [
+            {"id": "api", "goal": "Add it", "done": "", "owns": ["a.py"], "check": None},
+            {"id": "ui", "goal": "Draw it", "owns": ["ui.py"], "depends_on": ["api"]},
+        ],
+    }
+    body = {
+        "plan": plan,
+        "config": {"check": "python -m unittest discover", "defaults": {"budget_usd": 1.5}},
+        "repo": "tharpep/sazed-worker",
+        "base": "main",
+        "budget_usd": 5.0,
+        "task_caps": {"api": 1.5, "ui": 1.5},
+        "timeout_s": 7200,
+        "parallel": 1,
+        "title": "feat: temps",
+        "body": None,
+        "board_card": None,
+    }
+    resp = _submit(client, body)
+    assert resp.status_code == 201, resp.text
 
 
 @pytest.mark.parametrize("plan", ["a..b", "x.lock", "x.", "a b", "p" * 76])
