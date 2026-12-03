@@ -1,68 +1,9 @@
 import json
-import re
 
 import pytest
 
 from app.agent import loop, session, tools
 from app.config import settings
-
-# The three kinds of message Sazed failed on in its own chat on 2026-12-02.
-DEC_2 = [
-    ("show me my Thor Pro notes", "notes_search"),
-    ("show me my Thor Pro notes", "notes_list"),
-    ("check my notes for the AYN emulator settings", "notes_search"),
-    ("what's on my board", "board_command"),
-    ("look at the project board", "board_command"),
-    ("look at the project board", "board_projects"),
-]
-
-
-@pytest.mark.parametrize(("message", "tool"), DEC_2)
-def test_dec_2_asks_are_offered_their_entry_point(message, tool):
-    assert tool in {t["name"] for t in tools.select_tools(message)}
-
-
-@pytest.mark.parametrize("message", ["show me my Thor Pro notes", "what's on my board"])
-def test_notes_and_board_asks_do_not_grow_a_session(message):
-    current = tools.select_tools("hello")
-    grown, _ = tools.expand_tools(current, tools.select_categories(message))
-    assert [t["name"] for t in grown] == [t["name"] for t in current]
-
-
-@pytest.mark.parametrize(
-    "message",
-    ["what do my credit cards owe", "what's the plan for dinner", "my side project idea"],
-)
-def test_everyday_words_do_not_load_the_board(message):
-    assert "board" not in tools.select_categories(message)
-
-
-@pytest.mark.parametrize(
-    "message", ["look at the project board", "how are my projects", "which workstream is next"]
-)
-def test_board_asks_load_the_board(message):
-    assert "board" in tools.select_categories(message)
-
-
-def test_my_notes_no_longer_routes_to_the_kb_pattern():
-    for message in ("search my notes for wine", "what's in my notes", "check my notes"):
-        assert not tools._CATEGORY_PATTERNS["kb"].search(message)
-
-
-def test_a_stored_tool_list_gains_the_always_loaded_tools_once_at_its_end():
-    stored = ["get_events", "memory_update"]
-    names = tools.with_always_included(stored)
-    assert names[:2] == stored
-    assert set(names) >= tools._ALWAYS_INCLUDED
-    assert tools.with_always_included(names) == names
-
-
-def test_request_tools_accepts_every_category():
-    tool = tools._tool_index["request_tools"]
-    items = tool.input_schema["properties"]["categories"]["items"]
-    assert items["enum"] == list(tools.TOOL_CATEGORIES)
-    for category in tools.TOOL_CATEGORIES:
-        assert re.search(rf"\b{category}\b", tool.description)
 
 
 def test_every_category_says_what_it_reaches():

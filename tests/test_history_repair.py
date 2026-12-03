@@ -457,13 +457,9 @@ async def test_setup_turn_repairs_a_stored_orphan_before_the_first_call(monkeypa
     async def system_prompt(mode="chat", user_message=""):
         return []
 
-    async def none(*args, **kwargs):
-        return []
-
     monkeypatch.setattr(loop, "_save_message", AsyncMock())
     monkeypatch.setattr(loop, "_apply_context_window", passthrough)
     monkeypatch.setattr(loop, "_build_system_prompt", system_prompt)
-    monkeypatch.setattr(loop, "_select_tools_resilient", none)
     messages, _, _ = await loop._setup_turn(Rows(), SID, "next", "chat", "UTC", None)
     assert api_errors(messages) == []
     assert messages[-1]["content"][0]["content"] == INTERRUPTED

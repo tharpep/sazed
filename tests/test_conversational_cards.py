@@ -212,16 +212,12 @@ async def test_screen_lines_are_capped_and_stored_in_the_prefix(monkeypatch):
     async def system_prompt(mode="chat", user_message=""):
         return [{"type": "text", "text": "SYSTEM"}]
 
-    async def tools(*args):
-        return []
-
     async def no_title(*args):
         return None
 
     monkeypatch.setattr(loop, "_save_message", save)
     monkeypatch.setattr(loop, "_apply_context_window", passthrough)
     monkeypatch.setattr(loop, "_build_system_prompt", system_prompt)
-    monkeypatch.setattr(loop, "_select_tools_resilient", tools)
     monkeypatch.setattr(loop, "_generate_session_title", no_title)
 
     screen = ["* Jellyfin is down"] + [f"row {i}" for i in range(20)]
