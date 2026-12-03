@@ -46,6 +46,8 @@ def build_ui_block(name: str, tool_input: dict[str, Any], content: str) -> dict[
             props[prop] = result[key]
         else:
             return None
+    for prop, default in rule.get("inputs", {}).items():
+        props[prop] = tool_input.get(prop, default)
     return {"component": rule["component"], "props": props}
 
 
