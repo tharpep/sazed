@@ -39,6 +39,7 @@ from app.agent.tools import (
     with_always_included,
 )
 from app.agent.confirm_card import build_confirm_card
+from app.agent.history import interrupted_result, merge_same_role, repair_history
 from app.agent.ui_blocks import build_ui_block
 from app.config import settings
 from app.db import get_pool
@@ -407,26 +408,14 @@ async def _save_message(pool, session_id: uuid.UUID, role: str, content: Any) ->
     )
 
 
-def _merge_same_role(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Join back-to-back messages from the same role into one.
-
-    A worker job that finishes after its turn ended appends Sazed's note about it as an extra
-    assistant message (app/jobs/service.py session_note), right after Sazed's own reply; the
-    API needs roles to alternate.
-    """
-    def blocks(content: Any) -> list[dict[str, Any]]:
-        return [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
-
-    merged: list[dict[str, Any]] = []
-    for m in messages:
-        if merged and merged[-1]["role"] == m["role"]:
-            merged[-1] = {
-                "role": m["role"],
-                "content": blocks(merged[-1]["content"]) + blocks(m["content"]),
-            }
-        else:
-            merged.append(m)
-    return merged
+async def _close_tool_step(
+    pool, sid: uuid.UUID, tool_blocks: list, result_by_id: dict[str, dict[str, Any]]
+) -> None:
+    """Store a result for every tool_use of a step that stopped before its results were saved."""
+    results = [result_by_id.get(b.id) or interrupted_result(b.id) for b in tool_blocks]
+    # Shielded: a cancelled ASGI scope cancels every later await, and this row is what keeps the
+    # stored history valid for the next turn.
+    await asyncio.shield(_save_message(pool, sid, "user", results))
 
 
 async def _setup_turn(
@@ -447,7 +436,7 @@ async def _setup_turn(
         "SELECT role, content FROM messages WHERE session_id = $1 ORDER BY timestamp",
         sid,
     )
-    messages = _merge_same_role(
+    messages = merge_same_role(
         [{"role": r["role"], "content": json.loads(r["content"])} for r in rows]
     )
     logger.debug(f"session {sid}: loaded {len(messages)} prior messages")
@@ -469,6 +458,7 @@ async def _setup_turn(
     prefixed_message = tz_prefix + _screen_block(screen) + user_message
     messages.append({"role": "user", "content": prefixed_message})
     await _save_message(pool, sid, "user", prefixed_message)
+    messages = repair_history(messages, sid)
     logger.debug(f"session {sid}: user message='{user_message[:120]}'")
 
     system = await _build_system_prompt(mode, user_message)
@@ -746,73 +736,81 @@ async def run_turn(
             tool_blocks = [b for b in response.content if b.type == "tool_use"]
             logger.debug(f"  turn {turn}: tool calls → {[b.name for b in tool_blocks]}")
 
-            expand_results: dict[str, str] = {}
-            pending_blocks = []
-            regular_blocks = []
-            for block in tool_blocks:
-                if block.name == "request_tools":
-                    categories = block.input.get("categories", [])
-                    prev_names = [t["name"] for t in tools]
-                    tools, msg = expand_tools(tools, categories)
-                    new_names = [t["name"] for t in tools]
-                    if new_names != prev_names:
-                        await pool.execute(
-                            "UPDATE sessions SET selected_tools = $1 WHERE id = $2", new_names, sid
-                        )
-                    expand_results[block.id] = msg
-                    logger.debug(f"  turn {turn}: request_tools {categories} → {msg[:80]}")
-                elif block.name == "request_escalation":
-                    escalated = True
-                    expand_results[block.id] = "Switching to enhanced reasoning mode."
-                    logger.debug(f"  turn {turn}: request_escalation → escalating to Opus")
-                elif decide(ToolCall(block.name, interactive)).verdict == "pause":
-                    pending_blocks.append(block)
-                else:
-                    regular_blocks.append(block)
+            result_by_id: dict[str, dict[str, Any]] = {}
+            try:
+                expand_results: dict[str, str] = {}
+                pending_blocks = []
+                regular_blocks = []
+                for block in tool_blocks:
+                    if block.name == "request_tools":
+                        categories = block.input.get("categories", [])
+                        prev_names = [t["name"] for t in tools]
+                        tools, msg = expand_tools(tools, categories)
+                        new_names = [t["name"] for t in tools]
+                        if new_names != prev_names:
+                            await pool.execute(
+                                "UPDATE sessions SET selected_tools = $1 WHERE id = $2",
+                                new_names, sid,
+                            )
+                        expand_results[block.id] = msg
+                        logger.debug(f"  turn {turn}: request_tools {categories} → {msg[:80]}")
+                    elif block.name == "request_escalation":
+                        escalated = True
+                        expand_results[block.id] = "Switching to enhanced reasoning mode."
+                        logger.debug(f"  turn {turn}: request_escalation → escalating to Opus")
+                    elif decide(ToolCall(block.name, interactive)).verdict == "pause":
+                        pending_blocks.append(block)
+                    else:
+                        regular_blocks.append(block)
 
 
-            result_by_id: dict[str, dict[str, Any]] = {
-                bid: {"type": "tool_result", "tool_use_id": bid, "content": msg}
-                for bid, msg in expand_results.items()
-            }
+                result_by_id.update({
+                    bid: {"type": "tool_result", "tool_use_id": bid, "content": msg}
+                    for bid, msg in expand_results.items()
+                })
 
-            # Layer A: gate sensitive tools — insert pending rows, return confirmation prompt
-            for block in pending_blocks:
-                await pool.execute(
-                    "INSERT INTO pending_actions (session_id, tool_name, tool_input)"
-                    " VALUES ($1, $2, $3)",
-                    sid, block.name, json.dumps(block.input),
+                # Layer A: gate sensitive tools — insert pending rows, return confirmation prompt
+                for block in pending_blocks:
+                    await pool.execute(
+                        "INSERT INTO pending_actions (session_id, tool_name, tool_input)"
+                        " VALUES ($1, $2, $3)",
+                        sid, block.name, json.dumps(block.input),
+                    )
+                    logger.info(f"  turn {turn}: gated '{block.name}' — awaiting confirmation")
+                    result_by_id[block.id] = {
+                        "type": "tool_result",
+                        "tool_use_id": block.id,
+                        "content": _CONFIRMATION_PROMPT,
+                    }
+
+                results, stuck_msg = await _execute_regular_tools(
+                    pool, sid, regular_blocks, tool_call_counts, turn
                 )
-                logger.info(f"  turn {turn}: gated '{block.name}' — awaiting confirmation")
-                result_by_id[block.id] = {
-                    "type": "tool_result",
-                    "tool_use_id": block.id,
-                    "content": _CONFIRMATION_PROMPT,
-                }
+                for block, tool_result in results:
+                    tr: dict[str, Any] = {
+                        "type": "tool_result",
+                        "tool_use_id": block.id,
+                        "content": tool_result.content,
+                    }
+                    if tool_result.status == "error":
+                        tr["is_error"] = True
+                    result_by_id[block.id] = tr
 
-            results, stuck_msg = await _execute_regular_tools(
-                pool, sid, regular_blocks, tool_call_counts, turn
-            )
-            if stuck_msg:
-                final_content = [{"type": "text", "text": stuck_msg}]
-                await _save_message(pool, sid, "assistant", final_content)
-                break
+                if stuck_msg:
+                    await _close_tool_step(pool, sid, tool_blocks, result_by_id)
+                    final_content = [{"type": "text", "text": stuck_msg}]
+                    await _save_message(pool, sid, "assistant", final_content)
+                    break
 
-            for block, tool_result in results:
-                tr: dict[str, Any] = {
-                    "type": "tool_result",
-                    "tool_use_id": block.id,
-                    "content": tool_result.content,
-                }
-                if tool_result.status == "error":
-                    tr["is_error"] = True
-                result_by_id[block.id] = tr
+                # Results go back in the same order the model issued its tool_use blocks.
+                tool_results = [result_by_id[b.id] for b in tool_blocks if b.id in result_by_id]
 
-            # Results go back in the same order the model issued its tool_use blocks.
-            tool_results = [result_by_id[b.id] for b in tool_blocks if b.id in result_by_id]
-
-            messages.append({"role": "user", "content": tool_results})
-            await _save_message(pool, sid, "user", tool_results)
+                messages.append({"role": "user", "content": tool_results})
+                await _save_message(pool, sid, "user", tool_results)
+            except BaseException:
+                # Cancelled (client gone, shutdown) or failed after the tool_use was stored.
+                await _close_tool_step(pool, sid, tool_blocks, result_by_id)
+                raise
         else:
             logger.debug(f"  turn {turn}: unexpected stop_reason, bailing out")
             break
@@ -929,6 +927,7 @@ async def run_turn_stream(
 
     pool = get_pool()
     sid = uuid.UUID(session_id)
+    open_step: tuple[list, dict[str, dict[str, Any]]] | None = None
     # Lets job tools post late results back here, and tell Pryce's chats from automations.
     current_session.set(f"{'session' if session_type == 'chat' else session_type}:{session_id}")
     try:
@@ -1034,6 +1033,8 @@ async def run_turn_stream(
             if response.stop_reason == "tool_use":
                 tool_blocks = [b for b in response.content if b.type == "tool_use"]
                 logger.debug(f"  stream turn {turn}: tool calls → {[b.name for b in tool_blocks]}")
+                tool_result_by_id: dict[str, dict[str, Any]] = {}
+                open_step = (tool_blocks, tool_result_by_id)
 
                 expand_results: dict[str, str] = {}
                 pending_blocks = []
@@ -1068,10 +1069,10 @@ async def run_turn_stream(
                 for block in regular_blocks:
                     yield f"event: tool_start\ndata: {json.dumps({'name': block.name})}\n\n"
 
-                tool_result_by_id: dict[str, dict[str, Any]] = {
+                tool_result_by_id.update({
                     bid: {"type": "tool_result", "tool_use_id": bid, "content": msg}
                     for bid, msg in expand_results.items()
-                }
+                })
 
                 # Layer A: gate sensitive tools — emit awaiting_confirmation events
                 for block in pending_blocks:
@@ -1123,6 +1124,8 @@ async def run_turn_stream(
                     tool_result_by_id[block.id] = tr
 
                 if stuck_msg:
+                    await _close_tool_step(pool, sid, tool_blocks, tool_result_by_id)
+                    open_step = None
                     await _save_message(
                         pool, sid, "assistant", [{"type": "text", "text": stuck_msg}]
                     )
@@ -1137,6 +1140,7 @@ async def run_turn_stream(
 
                 messages.append({"role": "user", "content": tool_results})
                 await _save_message(pool, sid, "user", tool_results)
+                open_step = None
             else:
                 logger.debug(f"  stream turn {turn}: unexpected stop_reason, bailing")
                 break
@@ -1201,6 +1205,11 @@ async def run_turn_stream(
             + json.dumps({"message": f"Something went wrong — please try again. ({detail})"})
             + "\n\n"
         )
+    finally:
+        # Reached with a step open only when the turn was cancelled (client gone, barge-in,
+        # shutdown) or failed between storing a tool_use and storing its results.
+        if open_step is not None:
+            await _close_tool_step(pool, sid, *open_step)
 
 
 async def truncate_session_from_user_message(session_id: str, message_index: int) -> None:
