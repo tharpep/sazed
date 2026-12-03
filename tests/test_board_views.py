@@ -441,7 +441,8 @@ def huge(monkeypatch):
         return {"notes": [note] * 50, "total": 5000}
 
     async def read_note(path):
-        return {"path": path, "title": "t" * 5000, "text": "y" * 500_000}
+        text = "😀" * 30_000 if path == "notes/emoji.md" else "y" * 500_000
+        return {"path": path, "title": "t" * 5000, "text": text}
 
     monkeypatch.setattr(board_tools.command, "summary", summary)
     monkeypatch.setattr(board_tools.projects, "list_projects", list_projects)
@@ -472,6 +473,7 @@ def huge(monkeypatch):
         ("notes_list", {}),
         ("notes_search", {"query": "Topic"}),
         ("notes_read", {"path": "notes/a.md"}),
+        ("notes_read", {"path": "notes/emoji.md"}),
         ("notes_list", {"topic": "nothing"}),
     ],
 )

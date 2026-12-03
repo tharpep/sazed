@@ -58,6 +58,12 @@ def _bounded(out: dict[str, Any]) -> dict[str, Any]:
             out["notes"].pop()
         if len(out["notes"]) < total:
             out["notes_omitted"] = total - len(out["notes"])
+    if isinstance(out.get("text"), str):
+        # JSON escaping can turn one character into twelve, so the cut is by encoded size.
+        while len(json.dumps(out)) > RESULT_CHARS and out["text"]:
+            ratio = RESULT_CHARS / len(json.dumps(out))
+            out["text"] = out["text"][: int(len(out["text"]) * ratio * 0.95)]
+            out["truncated"] = f"The note was cut to its first {len(out['text'])} characters."
     return out
 
 
