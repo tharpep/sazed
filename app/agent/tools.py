@@ -252,6 +252,8 @@ TOOLS: list[ToolDef] = [
             "properties": {
                 "days": {
                     "type": "integer",
+                    "minimum": 1,
+                    "maximum": 30,
                     "description": "Number of days to look ahead (1–30). Defaults to 7.",
                 },
             },

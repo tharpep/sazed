@@ -2,7 +2,7 @@
 
 tests/fixtures/card_schemas.json holds the NeedsYouWidget, ProjectsWidget and PullRequestWidget
 entries of sazed-frontend's src/cards/card-schemas.json at origin/main c6c9fae (2026-12-02),
-and CalendarWidget at e5757ad (2026-12-03), the contract the gateway's MCP cards are tested
+and CalendarWidget at cf482ee (2026-12-03), the contract the gateway's MCP cards are tested
 against. Refresh it by copying those four keys.
 """
 

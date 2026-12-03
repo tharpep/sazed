@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from app.agent.ui_blocks import build_ui_block
+from app.agent.ui_blocks import _rules, build_ui_block
 from tests.test_board_views import SCHEMAS, problems
 
 EVENTS = [
@@ -23,7 +23,18 @@ def _content(result):
     return f'<untrusted_data source="get_events">\n{json.dumps(result)}\n</untrusted_data>'
 
 
-@pytest.mark.parametrize(("tool_input", "days"), [({"days": 1}, 1), ({"days": 7}, 7), ({}, 7)])
+@pytest.mark.parametrize(
+    ("tool_input", "days"),
+    [
+        ({"days": 1}, 1),
+        ({"days": 7}, 7),
+        ({"days": 30}, 30),
+        ({}, 7),
+        ({"days": None}, 7),
+        ({"days": "7"}, 7),
+        ({"days": True}, 7),
+    ],
+)
 def test_every_calendar_request_draws_the_calendar_card_with_its_days(tool_input, days):
     block = build_ui_block("get_events", tool_input, _content({"events": EVENTS, "count": 1}))
     assert block == {"component": "CalendarWidget", "props": {"events": EVENTS, "days": days}}
@@ -32,3 +43,7 @@ def test_every_calendar_request_draws_the_calendar_card_with_its_days(tool_input
 
 def test_the_validator_rejects_days_below_one():
     assert problems({"events": [], "days": 0}, SCHEMAS["CalendarWidget"])
+
+
+def test_every_get_events_rule_names_the_calendar_card():
+    assert {rule["component"] for rule in _rules()["get_events"]} == {"CalendarWidget"}
