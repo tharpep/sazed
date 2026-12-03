@@ -252,11 +252,13 @@ def test_transcribe_primary_unusable_reply_falls_back_to_whisper(client, monkeyp
 
 
 def test_primary_timeout_scales_with_clip_length():
-    """Proves the timeout is 1 s per second of 16 kHz audio plus 3 s, never under the floor."""
+    """Proves the timeout is 1 s per second of 16 kHz audio plus 3 s, within the 5 s floor and
+    the 25 s cap."""
     assert settings.stt_primary_timeout_floor_seconds == 5.0
     assert primary_timeout_seconds(44) == 5.0
     assert primary_timeout_seconds(44 + 3 * 32000) == pytest.approx(6.0)
-    assert primary_timeout_seconds(44 + 30 * 32000) == pytest.approx(33.0)
+    assert primary_timeout_seconds(44 + 16 * 32000) == pytest.approx(19.0)
+    assert primary_timeout_seconds(44 + 30 * 32000) == 25.0
 
 
 def test_cooloff_default_is_five_minutes():

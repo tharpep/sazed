@@ -106,13 +106,14 @@ WAV_BYTES_PER_SECOND = 32000
 # the host, so a timeout that fires while Parakeet is merely slow makes both engines crawl.
 PRIMARY_SECONDS_PER_AUDIO_SECOND = 1.0
 PRIMARY_TIMEOUT_HEADROOM_SECONDS = 3.0
+PRIMARY_TIMEOUT_CAP_SECONDS = 25.0
 
 
 def primary_timeout_seconds(content_length: int) -> float:
     audio_seconds = max(content_length - 44, 0) / WAV_BYTES_PER_SECOND
+    scaled = audio_seconds * PRIMARY_SECONDS_PER_AUDIO_SECOND + PRIMARY_TIMEOUT_HEADROOM_SECONDS
     return max(
-        settings.stt_primary_timeout_floor_seconds,
-        audio_seconds * PRIMARY_SECONDS_PER_AUDIO_SECOND + PRIMARY_TIMEOUT_HEADROOM_SECONDS,
+        settings.stt_primary_timeout_floor_seconds, min(scaled, PRIMARY_TIMEOUT_CAP_SECONDS)
     )
 
 
@@ -163,8 +164,8 @@ async def transcribe_audio(request: Request):
     files = {"file": ("audio.wav", content, content_type)}
 
     if settings.stt_primary_url and not primary_cooloff.skip():
-        # The primary's timeout follows the clip length so a hung engine costs one utterance a
-        # few seconds, not the client's 30 s; any failure or unusable reply falls to Whisper.
+        # The primary's timeout follows the clip length, capped below the client's 30 s so
+        # Whisper still has time to answer; any failure or unusable reply falls to Whisper.
         # Only a timeout starts the cool-off: a fast failure costs nothing to retry.
         primary = settings.stt_primary_model or settings.stt_primary_url
         start = time.monotonic()
