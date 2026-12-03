@@ -645,7 +645,7 @@ def test_run_rows_differs_from_038_only_in_the_task_branchs_job_id():
         sql = next(p for _, _, p in _discover() if p.name.startswith(prefix)).read_text("utf-8")
         return " ".join(sql.split("CREATE OR REPLACE VIEW run_rows AS", 1)[1].split())
 
-    ours = view("040_")
+    ours = view("043_")
     assert ours.count("dp.job_id::text AS job_id, to_timestamp(l.first_ts)") == 1
     restored = ours.replace("dp.job_id::text AS job_id", "NULL::text AS job_id").replace(
         " LEFT JOIN dispatch_plans dp ON dp.plan = l.plan", ""
