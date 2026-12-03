@@ -40,7 +40,7 @@ def test_model_filing_returns_fields_and_usage(client, monkeypatch):
         "kind": "idea",
         "reason": "It is a recipe.",
         "by_tag": False,
-        "filer": "5",
+        "filer": "6",
         "usage": {"input_tokens": 120, "output_tokens": 30, "cost_usd": 0.0004},
     }
 
