@@ -5,7 +5,6 @@ shapes without a round trip through the gateway. Read-only: approving, starting 
 stay with Pryce and the console.
 """
 
-import json
 import re
 import uuid
 from typing import Any
@@ -72,7 +71,7 @@ async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
             project = _slug(project, "project")
         if state is not None and state not in _PLAN_STATES:
             raise ValueError(f"state must be one of {', '.join(_PLAN_STATES)}")
-        return {"plans": views.jsonable(await plans.list_plans(project, state))}
+        return views.plan_list_view(views.jsonable(await plans.list_plans(project, state)))
 
     if name == "plan_read":
         version = args.get("version")
@@ -86,6 +85,6 @@ async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 async def handle(name: str, args: dict[str, Any]) -> str:
     try:
-        return json.dumps(await _run(name, args))
+        return views.dumps(await _run(name, args))
     except ValueError as e:
         return f"Error: {e}"

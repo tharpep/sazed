@@ -28,6 +28,13 @@ _CARD_CUTS = (None, (4000, 20), (500, 5))
 _CARD_FIELDS = ("id", "title", "next", "repo", "job_id", "job_status", "stage", "question")
 _LIST_FIELDS = ("id", "title", "stage", "rank", "next", "repo", "pr_url", "ci_state")
 _BACKLOG_FIELDS = ("title", "status", "note", "workstream_id")
+# Chat keeps every tool result in the session's history, so list reads are capped where the
+# gateway's MCP tools sent everything once.
+LIST_MAX = 100
+_ROW_TEXT = 300
+_PLAN_CARD_FIELDS = ("id", "title", "stage")
+_PLAN_CARD_TEXT = 150
+_PLAN_BODY_MIN = 10_000
 
 
 def jsonable(value: Any) -> Any:
@@ -35,8 +42,24 @@ def jsonable(value: Any) -> Any:
     return jsonable_encoder(value)
 
 
+def dumps(out: Any) -> str:
+    return json.dumps(out, separators=(",", ":"), default=str)
+
+
 def result_chars(out: Any) -> int:
-    return len(json.dumps(out, separators=(",", ":"), default=str))
+    return len(dumps(out))
+
+
+def _bounded_rows(out: dict[str, Any], key: str) -> dict[str, Any]:
+    """`out[key]` cut to LIST_MAX rows, then to as many as fit, with `<key>_omitted`."""
+    rows = out[key]
+    total = len(rows)
+    out[key] = rows[:LIST_MAX]
+    while result_chars(out) > RESULT_CHARS and out[key]:
+        out[key].pop()
+    if len(out[key]) < total:
+        out[f"{key}_omitted"] = total - len(out[key])
+    return out
 
 
 def _cut(value: Any, limit: int) -> Any:
@@ -236,26 +259,30 @@ def _bounded_full_list(projects: list[dict]) -> dict[str, Any]:
 def projects_view(projects: list[dict], detail: str) -> dict[str, Any]:
     """The Projects card: each project's brief, or every project in full while it fits."""
     if detail == "full":
-        return _bounded_full_list(projects)
-    return {"projects": [project_brief(p, cards=False) for p in projects]}
+        return _bounded_rows(_bounded_full_list(projects), "projects")
+    return _bounded_rows(
+        {"projects": [project_brief(p, cards=False) for p in projects]}, "projects"
+    )
+
+
+def _row(row: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    return {key: _cut(row.get(key), _ROW_TEXT) for key in fields}
 
 
 def list_view(board: dict[str, Any], stage: str | None) -> dict[str, Any]:
     cards = [c for c in board["cards"] if stage is None or c["stage"] == stage]
-    return {
-        "counts": board["counts"],
-        "cards": [{key: card.get(key) for key in _LIST_FIELDS} for card in cards],
-    }
+    out = {"counts": board["counts"], "cards": [_row(card, _LIST_FIELDS) for card in cards]}
+    return _bounded_rows(out, "cards")
 
 
 def backlog_list_view(items: list[dict[str, Any]]) -> dict[str, Any]:
     """Closed or parked backlog cards, for the done, dismissed and parked views."""
-    return {
-        "cards": [
-            {"id": f"item:{item['id']}", **{key: item.get(key) for key in _BACKLOG_FIELDS}}
-            for item in items
-        ]
-    }
+    cards = [{"id": f"item:{item['id']}", **_row(item, _BACKLOG_FIELDS)} for item in items]
+    return _bounded_rows({"cards": cards}, "cards")
+
+
+def plan_list_view(plans: list[dict[str, Any]]) -> dict[str, Any]:
+    return _bounded_rows({"plans": [_clip(p, _ROW_TEXT, LIST_MAX) for p in plans]}, "plans")
 
 
 def card_view(data: dict[str, Any]) -> dict[str, Any]:
@@ -283,22 +310,46 @@ def card_view(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _plan_cards(cards: Any, rows: int) -> dict[str, Any]:
+    cards = cards if isinstance(cards, list) else []
+    kept = [{k: _cut(c.get(k), _PLAN_CARD_TEXT) for k in _PLAN_CARD_FIELDS} for c in cards[:rows]]
+    return {"cards": kept, "cards_omitted": len(cards) - len(kept)}
+
+
 def plan_view(data: dict[str, Any]) -> dict[str, Any]:
-    """One plan whole when it fits; otherwise its sections lose their text (the body holds it),
-    then the body is cut, and `truncated` says so."""
+    """One plan whole when it fits. Otherwise sections lose their text (the body holds it) and
+    their cards shrink to id, title and stage, fewer each pass; then the body and preamble are
+    cut, and past that trailing sections are dropped. `truncated` says so."""
     if result_chars(data) <= RESULT_CHARS:
         return data
-    out = {
-        **data,
-        "sections": [
-            {k: v for k, v in s.items() if k != "text"} for s in data.get("sections") or []
-        ],
-    }
-    overflow = result_chars(out) - RESULT_CHARS
+    sections = [s for s in data.get("sections") or [] if isinstance(s, dict)]
+    for rows in (20, 10, 5, 3, 1, 0):
+        unlinked = _plan_cards(data.get("unlinked_cards"), rows)
+        out = {
+            **data,
+            "preamble": _cut(data.get("preamble"), 2000),
+            "sections": [
+                {
+                    **{k: _cut(s.get(k), _ROW_TEXT) for k in ("id", "title", "level")},
+                    **_plan_cards(s.get("cards"), rows),
+                }
+                for s in sections
+            ],
+            "unlinked_cards": unlinked["cards"],
+            "unlinked_cards_omitted": unlinked["cards_omitted"],
+        }
+        if result_chars(out) - len(out.get("body") or "") < RESULT_CHARS - _PLAN_BODY_MIN:
+            break
+    overflow = result_chars(out) - RESULT_CHARS + 500
     if overflow > 0 and isinstance(out.get("body"), str):
-        out["body"] = _cut(out["body"], max(len(out["body"]) - overflow - 200, 1000))
+        out["body"] = _cut(out["body"], max(len(out["body"]) - overflow, 1000))
+    total = len(out["sections"])
+    while result_chars(out) > RESULT_CHARS and out["sections"]:
+        out["sections"].pop()
+    if len(out["sections"]) < total:
+        out["sections_omitted"] = total - len(out["sections"])
     out["truncated"] = (
-        "This plan is too big to send whole: sections carry no text and the body may end "
-        "with …; ask for a smaller part by section title."
+        "This plan is too big to send whole: sections carry no text, their cards are cut to id, "
+        "title and stage with a count of the rest, and the body may end with …"
     )
     return out

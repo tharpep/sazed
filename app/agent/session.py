@@ -215,9 +215,10 @@ Conversation:
 # Session summaries are searched later as if current; a "can't see the board" or "the notes
 # container isn't set up" recorded here was repeated in chats long after it stopped being true.
 KB_SUMMARY_REACH_RULE = (
-    "Never record what Sazed said it could not do, reach, see or access, or that a tool, service "
-    "or container is missing or not set up. Those describe Sazed's tools on that day, not facts "
-    "worth keeping; leave them out of every section."
+    "Never record claims about what Sazed itself could not do, reach, see or access (for example "
+    "that it had no tool for the board, or could not see the notes). Those describe Sazed's tools "
+    "on that day; leave them out of every section. Facts about the user's own systems stay, such "
+    "as a container he has not built yet."
 )
 
 

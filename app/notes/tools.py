@@ -16,7 +16,13 @@ NOTES_TOOL_NAMES = frozenset({"notes_topics", "notes_list", "notes_search", "not
 _EXCERPT_CHARS = 300
 _MATCH_CHARS = 200
 _TEXT_CHARS = 20_000
+_FIELD_CHARS = 300
 _LIMIT_MAX = 50
+_TOPICS_MAX = 200
+_SEARCH_TOPICS_MAX = 20
+_TOPIC_CHARS = 100
+_NAMES_IN_ERROR = 30
+RESULT_CHARS = 50_000
 
 
 def _limit(value: Any, default: int) -> int:
@@ -30,10 +36,28 @@ def _cut(value: Any, limit: int) -> Any:
 
 
 def _brief(note: dict[str, Any]) -> dict[str, Any]:
-    out = {k: note.get(k) for k in ("path", "title", "topic", "time")}
+    out = {k: _cut(note.get(k), _FIELD_CHARS) for k in ("path", "title", "topic", "time")}
     out["excerpt"] = _cut(note.get("excerpt"), _EXCERPT_CHARS)
     if note.get("match"):
         out["match"] = _cut(note["match"], _MATCH_CHARS)
+    return out
+
+
+def _names(names: list[str]) -> str:
+    shown = ", ".join(_cut(n, _TOPIC_CHARS) for n in names[:_NAMES_IN_ERROR])
+    more = len(names) - _NAMES_IN_ERROR
+    return f"{shown} and {more} more" if more > 0 else shown
+
+
+def _bounded(out: dict[str, Any]) -> dict[str, Any]:
+    """Notes dropped from the end until the result fits, with `notes_omitted`."""
+    notes = out.get("notes")
+    if isinstance(notes, list):
+        total = len(notes)
+        while len(json.dumps(out)) > RESULT_CHARS and out["notes"]:
+            out["notes"].pop()
+        if len(out["notes"]) < total:
+            out["notes_omitted"] = total - len(out["notes"])
     return out
 
 
@@ -49,10 +73,16 @@ def matching_topics(name: str, topics: dict[str, int]) -> list[str]:
 async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "notes_topics":
         counts, unfiled = await client.topics()
-        return {
-            "topics": [{"name": t, "count": n} for t, n in sorted(counts.items())],
+        names = sorted(counts)
+        out = {
+            "topics": [
+                {"name": _cut(t, _TOPIC_CHARS), "count": counts[t]} for t in names[:_TOPICS_MAX]
+            ],
             "unfiled": unfiled,
         }
+        if len(names) > _TOPICS_MAX:
+            out["topics_omitted"] = len(names) - _TOPICS_MAX
+        return out
 
     if name == "notes_list":
         topic = args.get("topic") or ""
@@ -62,10 +92,10 @@ async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
             found = matching_topics(topic, counts)
             if not found:
                 raise ValueError(
-                    f"no topic matches {topic!r}; topics are: {', '.join(sorted(counts)) or 'none'}"
+                    f"no topic matches {topic!r}; topics are: {_names(sorted(counts)) or 'none'}"
                 )
             if len(found) > 1:
-                raise ValueError(f"{topic!r} matches several topics: {', '.join(found)}")
+                raise ValueError(f"{topic!r} matches several topics: {_names(found)}")
             resolved = found[0]
         body = await client.list_notes(topic=resolved, limit=_limit(args.get("limit"), 20))
         return {
@@ -82,7 +112,10 @@ async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
         body = await client.list_notes(query=query, limit=_limit(args.get("limit"), 20))
         return {
             "query": query,
-            "topics": [{"name": t, "count": counts[t]} for t in matching_topics(query, counts)],
+            "topics": [
+                {"name": _cut(t, _TOPIC_CHARS), "count": counts[t]}
+                for t in matching_topics(query, counts)[:_SEARCH_TOPICS_MAX]
+            ],
             "total": body.get("total"),
             "notes": [_brief(n) for n in body.get("notes", [])],
         }
@@ -92,7 +125,7 @@ async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not path:
             raise ValueError("path is required, as notes_list or notes_search give it")
         note = await client.read_note(path)
-        out = {k: note.get(k) for k in ("path", "title", "topic", "time")}
+        out = {k: _cut(note.get(k), _FIELD_CHARS) for k in ("path", "title", "topic", "time")}
         text = note.get("text") or ""
         out["text"] = text[:_TEXT_CHARS]
         if len(text) > _TEXT_CHARS:
@@ -106,7 +139,7 @@ async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 async def handle(name: str, args: dict[str, Any]) -> str:
     try:
-        return json.dumps(await _run(name, args))
+        return json.dumps(_bounded(await _run(name, args)))
     except NotesError as e:
         return f"Error: the notes service answered {e.status}: {e.detail}"
     except ValueError as e:

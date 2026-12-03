@@ -319,3 +319,163 @@ async def test_a_missing_plan_is_an_error(monkeypatch):
 
     monkeypatch.setattr(board_tools.plans, "get_plan", get_plan)
     assert await board_tools.handle("plan_read", {"slug": "gone"}) == "Error: no plan 'gone'"
+
+
+def board_card(i, text=2000):
+    return {
+        "id": f"item:{uuid.UUID(int=i)}",
+        "kind": "item",
+        "title": "t" * text,
+        "stage": "inbox",
+        "rank": i,
+        "next": "n" * text,
+        "repo": "sazed",
+        "pr_url": None,
+        "ci_state": None,
+        "summary": "s" * text,
+        "actions": [{"name": "approve"}] * 5,
+        "updated_at": NOW,
+    }
+
+
+def big_plan(sections=30, cards=40):
+    return {
+        "slug": "p21",
+        "title": "Plan",
+        "body": "word " * 20_000,
+        "preamble": "pre " * 5_000,
+        "sections": [
+            {
+                "id": f"s{i}",
+                "title": f"Section {i}",
+                "level": 2,
+                "text": "word " * 500,
+                "cards": [board_card(i * 100 + j, text=300) for j in range(cards)],
+            }
+            for i in range(sections)
+        ],
+        "unlinked_cards": [board_card(9000 + j, text=300) for j in range(cards)],
+    }
+
+
+def test_a_plan_with_many_cards_is_bounded_and_keeps_card_briefs():
+    out = views.plan_view(views.jsonable(big_plan()))
+    assert views.result_chars(out) <= views.RESULT_CHARS
+    first = out["sections"][0]
+    assert set(first["cards"][0]) == {"id", "title", "stage"}
+    assert first["cards_omitted"] == 40 - len(first["cards"])
+    assert "text" not in first
+    assert "truncated" in out
+
+
+def test_a_large_board_list_is_bounded_with_an_omitted_count():
+    board = views.jsonable({"counts": {"inbox": 400}, "cards": [board_card(i) for i in range(400)]})
+    out = views.list_view(board, None)
+    assert views.result_chars(out) <= views.RESULT_CHARS
+    assert len(out["cards"]) + out["cards_omitted"] == 400
+    assert len(out["cards"][0]["title"]) <= 300
+
+
+def test_a_large_closed_backlog_view_is_bounded():
+    items = [
+        {"id": uuid.UUID(int=i), "title": "t" * 500, "status": "done", "note": "n" * 3000}
+        for i in range(500)
+    ]
+    out = views.backlog_list_view(views.jsonable(items))
+    assert views.result_chars(out) <= views.RESULT_CHARS
+    assert len(out["cards"]) + out["cards_omitted"] == 500
+    assert len(out["cards"][0]["note"]) <= 300
+
+
+def test_a_long_plan_list_is_bounded():
+    plans = [{"slug": f"p{i}", "title": "t" * 400, "last_reason": "r" * 400} for i in range(300)]
+    out = views.plan_list_view(plans)
+    assert views.result_chars(out) <= views.RESULT_CHARS
+    assert len(out["plans"]) + out["plans_omitted"] == 300
+
+
+@pytest.fixture
+def huge(monkeypatch):
+    from app.agent import tools as agent_tools
+    from app.notes import tools as notes_tools
+
+    big_board = [board_card(i) for i in range(400)]
+
+    async def summary():
+        return command_data(needs=200, working=200, text=5000)
+
+    async def list_projects(include_closed=False):
+        return [project(i, rank=i + 1, text=2000) for i in range(150)]
+
+    async def list_items(type_, view, limit):
+        return [
+            {"id": uuid.UUID(int=i), "title": "t" * 500, "status": view, "note": "n" * 3000}
+            for i in range(limit)
+        ]
+
+    async def cards(all_done=False):
+        return big_board
+
+    async def one_card(card_id):
+        return card(text=200_000, history=5000)
+
+    async def list_plans(project=None, state=None):
+        return [{"slug": f"p{i}", "title": "t" * 400, "last_reason": "r" * 400} for i in range(300)]
+
+    async def get_plan(slug, version=None):
+        return big_plan()
+
+    topics = {f"Topic {i} " + "x" * 300: i for i in range(500)}
+
+    async def note_topics():
+        return topics, 0
+
+    async def list_notes(**kwargs):
+        note = {
+            "path": "notes/" + "p" * 1000,
+            "title": "t" * 2000,
+            "topic": "Thor Pro",
+            "excerpt": "e" * 5000,
+            "match": "m" * 5000,
+        }
+        return {"notes": [note] * 50, "total": 5000}
+
+    async def read_note(path):
+        return {"path": path, "title": "t" * 5000, "text": "y" * 500_000}
+
+    monkeypatch.setattr(board_tools.command, "summary", summary)
+    monkeypatch.setattr(board_tools.projects, "list_projects", list_projects)
+    monkeypatch.setattr(board_tools.backlog, "list_items", list_items)
+    monkeypatch.setattr(board_tools.service, "cards", cards)
+    monkeypatch.setattr(board_tools.service, "card", one_card)
+    monkeypatch.setattr(board_tools.plans, "list_plans", list_plans)
+    monkeypatch.setattr(board_tools.plans, "get_plan", get_plan)
+    monkeypatch.setattr(notes_tools.client, "topics", note_topics)
+    monkeypatch.setattr(notes_tools.client, "list_notes", list_notes)
+    monkeypatch.setattr(notes_tools.client, "read_note", read_note)
+    return agent_tools
+
+
+# Every new tool on a huge board, plan and note set; the wrapper adds well under 200 characters.
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("board_command", {}),
+        ("board_projects", {}),
+        ("board_projects", {"detail": "full"}),
+        ("board_list", {}),
+        ("board_list", {"view": "done"}),
+        ("board_card", {"card_id": f"item:{uuid.UUID(int=5)}"}),
+        ("plan_list", {}),
+        ("plan_read", {"slug": "p21"}),
+        ("notes_topics", {}),
+        ("notes_list", {}),
+        ("notes_search", {"query": "Topic"}),
+        ("notes_read", {"path": "notes/a.md"}),
+        ("notes_list", {"topic": "nothing"}),
+    ],
+)
+async def test_every_new_tool_stays_under_the_result_bound(huge, name, args):
+    result = await huge.execute_tool(name, args)
+    assert result.content.startswith(f'<untrusted_data source="{name}">')
+    assert len(result.content) <= views.RESULT_CHARS + 200

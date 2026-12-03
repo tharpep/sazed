@@ -3157,11 +3157,6 @@ def known_tool_names() -> frozenset[str]:
 
 
 # ---------------------------------------------------------------------------
-# Selective tool injection
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # Think mode — fixed tool set for autonomous proactive reasoning
 # Read broadly, write narrowly.
 # ---------------------------------------------------------------------------
@@ -3238,7 +3233,9 @@ _CATEGORY_PATTERNS: dict[str, re.Pattern] = {
     # No "notes" pattern: the notes tools and board_command are always loaded, so "my notes" and
     # "what's on my board" need no growth. This adds the rest of the board for deeper asks.
     "board":    re.compile(
-        r'\b(cards?|projects?|workstreams?|plan (list|doc)|my plans|the plans?)\b', re.I),
+        r'\b(project board|projects? (list|board|status|progress)|my projects'
+        r'|board cards?|cards? on the board|workstreams?|plans? on the board|board plans?'
+        r'|plan_\w+|board_\w+)\b', re.I),
     "web":      re.compile(
         r'\b(look up|google|browse|find out|who is|news'
         r'|current (price|weather|news|status|version|rate|score)'
@@ -3538,8 +3535,25 @@ def _tool_timeout(name: str) -> float:
     return _TOOL_TIMEOUT_OVERRIDES.get(name, _DEFAULT_TOOL_TIMEOUT_SECONDS)
 
 
-# session.py ingests each processed chat as "session-YYYY-MM-DD-HHMMSS".
-_PAST_CHAT = re.compile(r"session-(\d{4}-\d{2}-\d{2})-\d{6}")
+# session.py ingests each processed chat as "session-YYYY-MM-DD-HHMMSS"; from February to July
+# 2026 they went through Drive under the same name plus ".md".
+_PAST_CHAT = re.compile(r"session-(\d{4}-\d{2}-\d{2})-\d{6}(?:\.md)?")
+
+# The in-process note and board reads are untrusted even if UNTRUSTED_CONTENT_TOOLS on a server
+# replaces the configured list. Their errors are wrapped too: a topic list or a service's detail
+# can carry stored text.
+_ALWAYS_UNTRUSTED: frozenset[str] = BOARD_TOOL_NAMES | NOTES_TOOL_NAMES
+_WRAPPER_TAG = re.compile(r"<(/?untrusted_data)", re.I)
+
+
+def is_untrusted(name: str) -> bool:
+    return name in _ALWAYS_UNTRUSTED or name in settings.untrusted_content_tools
+
+
+def wrap_untrusted(name: str, content: str) -> str:
+    """Content labelled as data; a wrapper tag inside it is defused so it cannot end the label."""
+    body = _WRAPPER_TAG.sub(r"&lt;\1", content)
+    return f'<untrusted_data source="{name}">\n{body}\n</untrusted_data>'
 
 
 def label_past_chats(body: Any) -> Any:
@@ -3577,13 +3591,13 @@ async def execute_tool(name: str, args: dict[str, Any]) -> ToolResult:
         res = await _execute_internal(name, args, t0)
         if res.status == "success":
             invalidate_tool_cache(name)
-            if name in settings.untrusted_content_tools:
-                res = ToolResult(
-                    content=f'<untrusted_data source="{name}">\n{res.content}\n</untrusted_data>',
-                    status=res.status,
-                    error=res.error,
-                    duration_ms=res.duration_ms,
-                )
+        if is_untrusted(name) and (res.status == "success" or name in _ALWAYS_UNTRUSTED):
+            res = ToolResult(
+                content=wrap_untrusted(name, res.content),
+                status=res.status,
+                error=res.error,
+                duration_ms=res.duration_ms,
+            )
         return res
 
     # Cache lookup — read-only tools only
@@ -3593,8 +3607,8 @@ async def execute_tool(name: str, args: dict[str, Any]) -> ToolResult:
         cached = _TOOL_CACHE.get(cache_key)
         if cached is not None:
             content = cached.content
-            if name in settings.untrusted_content_tools:
-                content = f'<untrusted_data source="{name}">\n{content}\n</untrusted_data>'
+            if is_untrusted(name):
+                content = wrap_untrusted(name, content)
             return ToolResult(content=content, status=cached.status, error=cached.error, duration_ms=0)
 
     # SSRF guard — validate any URL argument before forwarding to the gateway
@@ -3677,9 +3691,9 @@ async def execute_tool(name: str, args: dict[str, Any]) -> ToolResult:
         invalidate_tool_cache(name)
 
     # Layer B: label content from untrusted sources so the LLM treats it as data, not instructions
-    if result.status == "success" and name in settings.untrusted_content_tools:
+    if result.status == "success" and is_untrusted(name):
         result = ToolResult(
-            content=f'<untrusted_data source="{name}">\n{result.content}\n</untrusted_data>',
+            content=wrap_untrusted(name, result.content),
             status=result.status,
             error=result.error,
             duration_ms=result.duration_ms,
