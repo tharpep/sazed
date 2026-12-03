@@ -15,6 +15,13 @@ logger = logging.getLogger(__name__)
 INBOX = "inbox"
 
 
+TEXT_TRIES_AFTER_IMAGES = 2
+
+# Notes whose images the model could not read: path -> (note version, failed text-only calls).
+# In process only, so a restart reads each image once more; a new version clears the entry.
+_images_unread: dict[str, tuple[str, int]] = {}
+
+
 class ModelNeeded(Exception):
     pass
 
@@ -26,8 +33,33 @@ async def file_note(path: str, allow_model: bool = True) -> dict:
     names, _ = await topics()
     if not allow_model and tag_topic(note["text"], names) is None:
         raise ModelNeeded(path)
-    filing, usage = await file_text(note["text"], names, await project_topics())
+    version = note.get("version", "")
+    seen = _images_unread.get(path)
+    if seen is not None and seen[0] != version:
+        del _images_unread[path]
+        seen = None
+    if seen is not None and seen[1] >= TEXT_TRIES_AFTER_IMAGES:
+        raise NothingToFile("its images and its text could not be filed")
+
+    def images_unread() -> None:
+        _images_unread[path] = (version, 0)
+
+    try:
+        filing, usage = await file_text(
+            note["text"],
+            names,
+            await project_topics(),
+            use_images=seen is None,
+            on_images_unread=images_unread,
+        )
+    except (FilerError, anthropic.APIError) as exc:
+        unread = _images_unread.get(path)
+        down = isinstance(exc, anthropic.APIError) and model_is_down(exc)
+        if unread is not None and not down:
+            _images_unread[path] = (version, unread[1] + 1)
+        raise
     stored = await file_under(path, filing)
+    _images_unread.pop(path, None)
     return {
         "path": stored["path"],
         "from": path,
@@ -49,6 +81,12 @@ async def file_note(path: str, allow_model: bool = True) -> dict:
     }
 
 
+def model_is_down(exc: anthropic.APIError) -> bool:
+    if isinstance(exc, anthropic.APIConnectionError | anthropic.RateLimitError):
+        return True
+    return isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500
+
+
 async def sweep_once(limit: int | None = None) -> dict:
     listing = await list_notes(folder=INBOX, limit=limit or settings.notes_sweep_batch)
     paths = [note["path"] for note in reversed(listing["notes"])]
@@ -60,6 +98,10 @@ async def sweep_once(limit: int | None = None) -> dict:
         try:
             result = await file_note(path, allow_model=not model_down)
         except anthropic.APIError as exc:
+            if not model_is_down(exc):
+                logger.warning("Notes sweep: the model refused %s: %s", path, exc)
+                failed += 1
+                continue
             if not model_down:
                 logger.warning("Notes sweep: the model is down, tagged notes only: %s", exc)
             model_down = True

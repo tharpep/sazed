@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-FILER_VERSION = "5"
+FILER_VERSION = "6"
 KINDS = ("idea", "list", "link", "reference", "todo")
 
 
@@ -11,7 +11,7 @@ class FilerError(Exception):
 
 
 class NothingToFile(ValueError):
-    """The note has no text once its image lines are dropped."""
+    """The note has neither text nor an image."""
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class Filing:
     reason: str
     by_tag: bool
     filer: str = FILER_VERSION
+    image_text: str = ""
 
 
 @dataclass(frozen=True)

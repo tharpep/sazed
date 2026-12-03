@@ -64,6 +64,22 @@ async def topics() -> tuple[dict[str, int], int]:
     return {t["name"]: t["count"] for t in body["topics"]}, body["unfiled"]
 
 
+async def read_image(path: str) -> tuple[bytes, str]:
+    """Return one stored image's bytes and media type."""
+    try:
+        resp = await get_client().get(
+            f"{settings.gateway_url}/vault/attachment",
+            params={"path": path},
+            headers={"X-API-Key": settings.gateway_api_key},
+            timeout=30.0,
+        )
+    except httpx.HTTPError as exc:
+        raise NotesError(503, "The notes service could not be reached") from exc
+    if not resp.is_success:
+        raise NotesError(resp.status_code, _detail(resp))
+    return resp.content, resp.headers.get("content-type", "").split(";")[0].strip()
+
+
 async def file_under(path: str, filing: Filing) -> dict:
     body = {
         "path": path,
@@ -71,5 +87,6 @@ async def file_under(path: str, filing: Filing) -> dict:
         "reason": filing.reason,
         "kind": filing.kind or "",
         "filer": filing.filer,
+        "image_text": filing.image_text,
     }
     return await _call("post", "/file", json=body)
