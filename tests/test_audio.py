@@ -4,13 +4,29 @@ from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.main import app
-from app.routers.audio import primary_timeout_seconds
+from app.routers import audio
+from app.routers.audio import PrimaryCooloff, primary_timeout_seconds
 
 
 @pytest.fixture
 def client():
     with TestClient(app) as test_client:
         yield test_client
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    fake = _Clock()
+    monkeypatch.setattr(audio, "primary_cooloff", PrimaryCooloff(clock=fake))
+    return fake
 
 
 def test_list_voices_returns_engines_and_defaults(client):
@@ -236,7 +252,50 @@ def test_transcribe_primary_unusable_reply_falls_back_to_whisper(client, monkeyp
 
 
 def test_primary_timeout_scales_with_clip_length():
-    """Proves short clips get the floor and long clips 0.4 s per second of 16 kHz audio."""
-    floor = settings.stt_primary_timeout_floor_seconds
-    assert primary_timeout_seconds(44 + 3 * 32000) == floor
-    assert primary_timeout_seconds(44 + 30 * 32000) == pytest.approx(12.0)
+    """Proves the timeout is 1 s per second of 16 kHz audio plus 3 s, never under the floor."""
+    assert settings.stt_primary_timeout_floor_seconds == 5.0
+    assert primary_timeout_seconds(44) == 5.0
+    assert primary_timeout_seconds(44 + 3 * 32000) == pytest.approx(6.0)
+    assert primary_timeout_seconds(44 + 30 * 32000) == pytest.approx(33.0)
+
+
+def test_cooloff_default_is_five_minutes():
+    """Proves the cool-off after a primary timeout defaults to 300 s."""
+    assert settings.stt_primary_cooloff_seconds == 300.0
+
+
+WHISPER_ENDPOINT = f"{settings.whisper_stt_url}/audio/transcriptions"
+
+
+def test_primary_timeout_skips_primary_during_cooloff(client, monkeypatch, clock):
+    """Proves a primary timeout sends the next calls straight to Whisper until the cool-off ends."""
+    calls = _primary_then_whisper(monkeypatch, httpx.ReadTimeout("slow"))
+    _assert_fell_back(_transcribe(client), calls)
+    calls.clear()
+    clock.now += settings.stt_primary_cooloff_seconds - 1
+    resp = _transcribe(client)
+    assert resp.json() == {"text": "from whisper"}
+    assert [c["url"] for c in calls] == [WHISPER_ENDPOINT]
+
+
+def test_primary_tried_again_after_cooloff(client, monkeypatch, clock):
+    """Proves the primary is called again once the cool-off has passed."""
+    _primary_then_whisper(monkeypatch, httpx.ReadTimeout("slow"))
+    _transcribe(client)
+    clock.now += settings.stt_primary_cooloff_seconds
+    calls = _primary_then_whisper(monkeypatch, _said("from parakeet"))
+    resp = _transcribe(client)
+    assert resp.json() == {"text": "from parakeet"}
+    assert [c["url"] for c in calls] == [PRIMARY_ENDPOINT]
+
+
+@pytest.mark.parametrize(
+    "reply", [httpx.ConnectError("refused"), _SttResponse(500, "boom"), _SttResponse(200, NOT_JSON)]
+)
+def test_fast_failure_does_not_start_cooloff(client, monkeypatch, reply):
+    """Proves a refused connection, non-200 or bad reply leaves the primary in use next call."""
+    calls = _primary_then_whisper(monkeypatch, reply)
+    _transcribe(client)
+    calls.clear()
+    _transcribe(client)
+    assert [c["url"] for c in calls] == [PRIMARY_ENDPOINT, WHISPER_ENDPOINT]
