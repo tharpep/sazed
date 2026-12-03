@@ -149,6 +149,7 @@ async def _run_prompt(automation: dict[str, Any]) -> tuple[str, str, uuid.UUID]:
         timezone=automation["trigger"].get("timezone"),
         interactive=True,  # keeps the approval gate on: nothing sensitive runs unattended
         session_type="automation",
+        by_sazed=True,
     )
     sid = uuid.UUID(session_id)
     pending = await get_pool().fetchval(

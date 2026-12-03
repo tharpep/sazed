@@ -2,9 +2,10 @@
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.agent import writer
 from app.agent.think_loop import run_think
 
 router = APIRouter()
@@ -27,8 +28,11 @@ class ThinkResponse(BaseModel):
 @router.post("", response_model=ThinkResponse)
 async def think(body: ThinkRequest):
     logger.debug(f"POST /think: context={body.context}, trigger={body.trigger}")
-    session_id, acted, summary = await run_think(
-        body.session_id, body.context, body.trigger, body.timezone
-    )
+    try:
+        session_id, acted, summary = await run_think(
+            body.session_id, body.context, body.trigger, body.timezone
+        )
+    except writer.ConversationBusy:
+        raise HTTPException(409, "Another turn is still running in this think session.")
     logger.debug(f"POST /think: done, acted={acted}, summary='{summary[:120]}'")
     return ThinkResponse(session_id=session_id, acted=acted, summary=summary)

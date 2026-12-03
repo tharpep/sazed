@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 
 from app import policy
+from app.agent import writer
 from app.config import settings
 from app.db import get_pool
 from app.http_client import get_client
@@ -684,12 +685,32 @@ async def _post_to_session(job: dict[str, Any]) -> None:
     except ValueError:
         return
     text = session_note(job)
-    # Content blocks so it merges cleanly with an adjacent assistant turn on the next load.
-    await get_pool().execute(
-        "INSERT INTO messages (session_id, role, content) VALUES ($1, 'assistant', $2)",
-        session_id,
-        json.dumps([{"type": "text", "text": text}]),
-    )
+    # Sazed's own write: it lands after any turn running on the session, never inside one.
+    async with writer.hold(writer.Lease(session_id, None, writer.SAZED)):
+        # Content blocks so it merges cleanly with an adjacent assistant turn on the next load.
+        await get_pool().execute(
+            "INSERT INTO messages (session_id, role, content) VALUES ($1, 'assistant', $2)",
+            session_id,
+            json.dumps([{"type": "text", "text": text}]),
+        )
+
+
+_note_tasks: set[asyncio.Task] = set()
+
+
+async def _post_to_session_logged(job: dict[str, Any]) -> None:
+    try:
+        await _post_to_session(job)
+    except Exception:
+        logger.warning("Posting job %s back to its session failed", job["id"], exc_info=True)
+
+
+def _schedule_session_note(job: dict[str, Any]) -> None:
+    """Post the note in the background: it may wait minutes behind a running turn, and the
+    worker's request that settled the job must not wait with it."""
+    task = asyncio.create_task(_post_to_session_logged(job))
+    _note_tasks.add(task)
+    task.add_done_callback(_note_tasks.discard)
 
 
 async def _save_to_kb(job: dict[str, Any]) -> None:
@@ -880,10 +901,7 @@ async def on_finished(job: dict[str, Any]) -> None:
     if should_notify(job):
         # Nobody is waiting on the call: tell Pryce, and leave Sazed's note where it was asked.
         await _notify(job)
-        try:
-            await _post_to_session(job)
-        except Exception:
-            logger.warning("Posting job %s back to its session failed", job["id"], exc_info=True)
+        _schedule_session_note(job)
 
 
 # Bake-offs (My-AI plans/14): one task run by 2-3 Claude arms side by side. Arms open no PR (their

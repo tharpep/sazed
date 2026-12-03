@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app.agent import writer
 from app.agent.client import (
     get_client,
     model_params,
@@ -189,9 +190,20 @@ async def run_think(
     acted=True if any write tool was called.
     """
     session_id = session_id or _THINK_SESSIONS.get(context or "", _THINK_SESSION_DEFAULT)
-
-    pool = get_pool()
     sid = uuid.UUID(session_id)
+    # Sazed's own turn: it waits behind any turn on the session, never cancels one.
+    async with writer.hold(writer.Lease(sid, None, writer.SAZED), wait_s=writer.USER_WAIT_S):
+        return await _run_think_held(session_id, sid, context, trigger, timezone)
+
+
+async def _run_think_held(
+    session_id: str,
+    sid: uuid.UUID,
+    context: str | None,
+    trigger: str | None,
+    timezone: str | None,
+) -> tuple[str, bool, str]:
+    pool = get_pool()
 
     await pool.execute(
         "INSERT INTO sessions (id, session_type) VALUES ($1, 'think') ON CONFLICT DO NOTHING",
