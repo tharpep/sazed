@@ -250,6 +250,12 @@ def test_submit_links_the_plan_row_in_the_same_transaction(db, client):
         (_body(task_caps={"api": 3, "ui": 2.01}), "over the $5.00 budget"),
         (_body(budget_usd=1e-7, task_caps={"api": 4e-7, "ui": 4e-7}), "over the"),
         (_body(budget_usd=5, task_caps={"api": 4.9999999, "ui": 2e-7}), "over the"),
+        (
+            _body(budget_usd=5, task_caps={"api": 3.000001, "ui": 2}),
+            "add up to $5.000001, over the $5.00 budget",
+        ),
+        (_body(task_caps={"api": True, "ui": 2}), "can't be true or false"),
+        (_body(budget_usd=True), "can't be true or false"),
         (_body(title="   "), "title is blank"),
         (_body(title="\n\t"), "title is blank"),
         (_with_plan(tasks=5), "no tasks"),
@@ -433,7 +439,15 @@ TWINS = {
         "repo": "tharpep/sazed-worker",
         "base": "main",
         "host": "ct110",
-        "tasks": [{"id": "api", "goal": "Add it", "profile": "implement", "model": "opus"}],
+        "tasks": [
+            {
+                "id": "api",
+                "goal": "Add it",
+                "owns": ["a.py"],
+                "profile": "implement",
+                "model": "opus",
+            }
+        ],
         "project": "agent-stack",
     },
 }
@@ -533,6 +547,15 @@ def test_a_mirrored_plan_keeps_what_was_approved(pool, client):
     assert (project, board_plan) == ("agent-stack", "p17")
 
 
+def test_a_mirrored_plan_keeps_the_approved_tasks(pool, client):
+    worker = {"id": "api", "goal": "", "owns": ["**"], "depends_on": ["ui"], "model": "haiku"}
+    assert _twin(client, "plans", TWINS["plans"] | {"tasks": [worker]}).is_success
+    [(_, args)] = pool.written
+    [task] = json.loads(args[4])
+    assert (task["goal"], task["owns"], task["depends_on"]) == ("Add it", ["a.py"], [])
+    assert task["model"] == "haiku"
+
+
 @pytest.mark.parametrize("state", ["running", "done", "waiting", "landed", "conflict", "cleaned"])
 def test_only_an_ending_row_is_a_last_word(pool, client, state):
     assert _twin(client, "rows", ROW | {"state": state}).is_success
@@ -569,6 +592,15 @@ async def test_the_gate_reads_the_current_job_inside_its_wall_clock(pool, monkey
     assert "WHERE p.plan = $1 AND j.id = $2 AND j.kind = 'dispatch'" in flat
     assert "j.status = 'running' AND NOW() <= j.started_at + make_interval(" in flat
     assert args == ("temps-v1", JOB_ID, 120, True, 300)
+
+
+async def test_a_job_that_never_started_has_no_last_words(pool):
+    """A job declined while waiting has finished_at but no started_at; its window stays shut."""
+    await dispatch.approved_params("temps-v1", str(JOB_ID), True)
+    [(sql, _)] = pool.asked
+    flat = " ".join(sql.split())
+    last_words = flat.split("OR ($4::boolean", 1)[1]
+    assert "j.status <> 'running' AND j.started_at IS NOT NULL AND j.finished_at >" in last_words
 
 
 NOT_A_TIME = ["1e18", "4e9", "Infinity", "-Infinity", "NaN", "-1", "1e400"]

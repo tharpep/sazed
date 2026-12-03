@@ -5,10 +5,10 @@ import json
 import math
 import re
 from decimal import Decimal
-from typing import Any
+from typing import Annotated, Any
 
 import asyncpg
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 
 from app import policy
 from app.board import dispatch
@@ -29,13 +29,22 @@ class PlanConflict(service.JobError):
     """The plan has an open dispatch job, or a PR its next export couldn't update."""
 
 
+def _not_a_bool(value: Any) -> Any:
+    if isinstance(value, bool):
+        raise ValueError("an amount in dollars can't be true or false")
+    return value
+
+
+Dollars = Annotated[float, BeforeValidator(_not_a_bool)]
+
+
 class Submission(BaseModel):
     plan: dict[str, Any]
     config: dict[str, Any] = Field(default_factory=dict)
     repo: str = Field(..., min_length=1, max_length=200)
     base: str = Field(..., min_length=1, max_length=200)
-    budget_usd: float = Field(..., gt=0, allow_inf_nan=False)
-    task_caps: dict[str, float]
+    budget_usd: Dollars = Field(..., gt=0, allow_inf_nan=False)
+    task_caps: dict[str, Dollars]
     timeout_s: int = Field(..., ge=600, le=14_400)
     parallel: int = Field(..., ge=1, le=4)
     title: str = Field(..., min_length=1, max_length=256)
@@ -118,9 +127,16 @@ def _check_caps(ids: list[str], body: Submission) -> None:
     # pinned by test_caps_that_meet_the_budget_are_accepted
     total = sum(Decimal(str(cap)) for cap in body.task_caps.values())
     if total > Decimal(str(body.budget_usd)):
+        budget = Decimal(str(body.budget_usd))
         raise service.JobError(
-            f"the task caps add up to ${total:.2f}, over the ${body.budget_usd:.2f} budget"
+            f"the task caps add up to ${_usd(total)}, over the ${_usd(budget)} budget"
         )
+
+
+def _usd(amount: Decimal) -> str:
+    """Cents, unless the amount has finer digits the refusal turns on."""
+    cents = amount.quantize(Decimal("0.01"))
+    return f"{cents}" if cents == amount else f"{amount.normalize():f}"
 
 
 def glob_match(path: str, pattern: str) -> bool:

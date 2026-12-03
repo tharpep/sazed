@@ -257,6 +257,17 @@ async def dispatch_plan(body: dispatch_routes.PlanIn, job_id: JobHeader = None):
     params = await _approved(body.plan, job_id, [t.id for t in body.tasks])
     approved = {k: params[k] for k in ("repo", "base")}
     approved |= {k: params["plan"].get(k) for k in ("project", "board_plan")}
+    planned = {t["id"]: t for t in params["plan"]["tasks"]}
+    approved["tasks"] = [
+        task.model_copy(
+            update={
+                "goal": planned[task.id].get("goal", ""),
+                "owns": planned[task.id].get("owns", []),
+                "depends_on": planned[task.id].get("depends_on", []),
+            }
+        )
+        for task in body.tasks
+    ]
     return await dispatch_routes.post_plan(body.model_copy(update=approved))
 
 
