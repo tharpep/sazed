@@ -1,5 +1,8 @@
 """Application configuration via pydantic-settings."""
 
+from typing import Literal
+
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -19,6 +22,17 @@ class Settings(BaseSettings):
     fish_audio_api_key: str = ""
     default_tts_engine: str = "kokoro"
     default_tts_voice: str = "am_adam"
+    # Fish speaks first when chosen; an error, a 429 or no first byte within
+    # fish_first_byte_timeout_seconds sends that request to Kokoro and rests Fish for
+    # fish_rest_seconds. "normal" latency measured ~1.1 s to first audio against ~0.25 s
+    # for "balanced", so never make it the default.
+    fish_tts_model: str = "drama-3"
+    fish_tts_latency: Literal["low", "balanced", "normal"] = "balanced"
+    fish_first_byte_timeout_seconds: float = 1.5
+    fish_rest_seconds: float = 300.0
+    # Fish limits concurrent requests per account; pay-as-you-go allows 5
+    # (docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits).
+    fish_max_concurrent: int = Field(default=5, ge=1)
     whisper_stt_url: str = "http://192.168.50.117:8008/v1"
     whisper_stt_prompt: str = "Hey Sazed, Pryce."
     whisper_stt_model: str = "systran/faster-whisper-base.en"

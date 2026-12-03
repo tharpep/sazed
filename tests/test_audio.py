@@ -1,3 +1,6 @@
+import asyncio
+from types import SimpleNamespace
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -5,7 +8,13 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.main import app
 from app.routers import audio
-from app.routers.audio import PrimaryCooloff, primary_timeout_seconds
+from app.routers.audio import (
+    FISH_TTS_URL,
+    Cooloff,
+    FishSlots,
+    ReplyEngines,
+    primary_timeout_seconds,
+)
 
 
 @pytest.fixture
@@ -25,7 +34,12 @@ class _Clock:
 @pytest.fixture(autouse=True)
 def clock(monkeypatch):
     fake = _Clock()
-    monkeypatch.setattr(audio, "primary_cooloff", PrimaryCooloff(clock=fake))
+    monkeypatch.setattr(
+        audio, "primary_cooloff", Cooloff("stt primary", "stt_primary_cooloff_seconds", fake)
+    )
+    monkeypatch.setattr(audio, "fish_rest", Cooloff("fish tts", "fish_rest_seconds", fake))
+    monkeypatch.setattr(audio, "fish_slots", FishSlots())
+    monkeypatch.setattr(audio, "reply_engines", ReplyEngines(clock=fake))
     return fake
 
 
@@ -46,11 +60,14 @@ def test_synthesize_speech_rejects_empty_text(client):
     assert resp.status_code == 400
 
 
-def test_synthesize_speech_fish_audio_missing_key_returns_503(client, monkeypatch):
-    """Proves Fish Audio requests fail cleanly when no API key is configured."""
+def test_synthesize_speech_fish_without_key_speaks_with_kokoro(client, monkeypatch):
+    """Proves a Fish request with no API key configured is answered by Kokoro, never Fish."""
     monkeypatch.setattr(settings, "fish_audio_api_key", "")
+    fake = _fake_tts(monkeypatch, fish=lambda: _TtsResponse(chunks=(b"fish",)))
     resp = client.post("/audio/speech", json={"text": "Hello", "engine": "fish"})
-    assert resp.status_code == 503
+    assert resp.status_code == 200
+    assert resp.headers["x-tts-engine"] == "kokoro"
+    assert fake.urls() == [KOKORO_URL]
 
 
 @pytest.mark.asyncio
@@ -301,3 +318,234 @@ def test_fast_failure_does_not_start_cooloff(client, monkeypatch, reply):
     calls.clear()
     _transcribe(client)
     assert [c["url"] for c in calls] == [PRIMARY_ENDPOINT, WHISPER_ENDPOINT]
+
+
+KOKORO_URL = f"{settings.kokoro_tts_url}/audio/speech"
+
+
+class _TtsResponse:
+    def __init__(self, status_code=200, chunks=(b"audio",), body=b"", delay=0.0, on_close=None):
+        self.status_code = status_code
+        self.chunks = chunks
+        self.body = body
+        self.delay = delay
+        self.on_close = on_close
+
+    async def aread(self):
+        return self.body
+
+    async def aiter_bytes(self, chunk_size=4096):
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        for chunk in self.chunks:
+            yield chunk
+
+    async def aclose(self):
+        if self.on_close is not None:
+            self.on_close()
+            self.on_close = None
+
+
+class _FakeTts:
+    def __init__(self, fish, kokoro):
+        self.fish = fish
+        self.kokoro = kokoro
+        self.requests = []
+
+    def urls(self):
+        return [r.url for r in self.requests]
+
+    def build_request(self, method, url, json=None, headers=None):
+        return SimpleNamespace(url=url, json=json, headers=headers)
+
+    async def send(self, req, stream=False):
+        self.requests.append(req)
+        reply = (self.fish if req.url == FISH_TTS_URL else self.kokoro)()
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+def _fake_tts(monkeypatch, fish, kokoro=lambda: _TtsResponse(chunks=(b"kokoro",))):
+    fake = _FakeTts(fish, kokoro)
+    monkeypatch.setattr("app.routers.audio.get_client", lambda: fake)
+    return fake
+
+
+@pytest.fixture
+def fish_key(monkeypatch):
+    monkeypatch.setattr(settings, "fish_audio_api_key", "test-key")
+
+
+def _speak(client, reply_id=None):
+    body = {"text": "Hello there.", "engine": "fish", "voice": "fish-ref"}
+    if reply_id:
+        body["reply_id"] = reply_id
+    return client.post("/audio/speech", json=body)
+
+
+def _spoke_with(resp, engine):
+    assert resp.status_code == 200
+    assert resp.headers["x-tts-engine"] == engine
+    assert resp.content == engine.encode()
+
+
+def test_fish_settings_defaults():
+    """Proves Fish keeps drama-3, defaults to balanced latency (never normal), rests 300 s and
+    caps at the pay-as-you-go limit of 5."""
+    assert settings.fish_tts_model == "drama-3"
+    assert settings.fish_tts_latency == "balanced"
+    assert settings.fish_rest_seconds == 300.0
+    assert settings.fish_first_byte_timeout_seconds == 1.5
+    assert settings.fish_max_concurrent == 5
+
+
+def test_fish_ok_speaks_with_fish(client, monkeypatch, fish_key):
+    """Proves a healthy Fish answers alone, with the model header, latency and voice it was set."""
+    fake = _fake_tts(monkeypatch, fish=lambda: _TtsResponse(chunks=(b"fi", b"sh")))
+    _spoke_with(_speak(client), "fish")
+    assert fake.urls() == [FISH_TTS_URL]
+    req = fake.requests[0]
+    assert req.headers["model"] == "drama-3"
+    assert req.json["latency"] == "balanced"
+    assert req.json["reference_id"] == "fish-ref"
+
+
+@pytest.mark.parametrize(
+    "fish_reply",
+    [
+        _TtsResponse(status_code=500, body=b"boom"),
+        _TtsResponse(status_code=429, body=b"too many"),
+        httpx.ConnectError("refused"),
+        _TtsResponse(chunks=()),
+    ],
+    ids=["5xx", "429", "unreachable", "empty"],
+)
+def test_fish_failure_falls_back_to_kokoro(client, monkeypatch, fish_key, fish_reply):
+    """Proves a Fish error, 429, refused connection or empty body is answered by Kokoro in the
+    same request, with the default Kokoro voice."""
+    fake = _fake_tts(monkeypatch, fish=lambda: fish_reply)
+    _spoke_with(_speak(client), "kokoro")
+    assert fake.urls() == [FISH_TTS_URL, KOKORO_URL]
+    assert fake.requests[1].json["voice"] == settings.default_tts_voice
+
+
+def test_fish_slow_start_falls_back_to_kokoro(client, monkeypatch, fish_key):
+    """Proves Fish with no first byte inside the timeout is dropped for Kokoro."""
+    monkeypatch.setattr(settings, "fish_first_byte_timeout_seconds", 0.05)
+    closed = []
+    fake = _fake_tts(
+        monkeypatch,
+        fish=lambda: _TtsResponse(chunks=(b"fish",), delay=1.0, on_close=lambda: closed.append(1)),
+    )
+    _spoke_with(_speak(client), "kokoro")
+    assert fake.urls() == [FISH_TTS_URL, KOKORO_URL]
+    assert closed == [1]
+
+
+def test_fish_rests_after_failure_then_returns(client, monkeypatch, fish_key, clock):
+    """Proves a failed Fish is skipped for fish_rest_seconds and tried again after."""
+    fake = _fake_tts(monkeypatch, fish=lambda: _TtsResponse(status_code=503))
+    _spoke_with(_speak(client), "kokoro")
+    fake.requests.clear()
+    clock.now += settings.fish_rest_seconds - 1
+    _spoke_with(_speak(client), "kokoro")
+    assert fake.urls() == [KOKORO_URL]
+    fake.requests.clear()
+    clock.now += 1
+    fake.fish = lambda: _TtsResponse(chunks=(b"fish",))
+    _spoke_with(_speak(client), "fish")
+    assert fake.urls() == [FISH_TTS_URL]
+
+
+def test_reply_that_fell_back_stays_on_kokoro(client, monkeypatch, fish_key):
+    """Proves later sentences of a reply that fell back go to Kokoro with no Fish call, even
+    with Fish healthy again, while a new reply tries Fish."""
+    monkeypatch.setattr(settings, "fish_rest_seconds", 0.0)
+    fake = _fake_tts(monkeypatch, fish=lambda: _TtsResponse(status_code=500))
+    _spoke_with(_speak(client, "reply-1"), "kokoro")
+    fake.fish = lambda: _TtsResponse(chunks=(b"fish",))
+    fake.requests.clear()
+    _spoke_with(_speak(client, "reply-1"), "kokoro")
+    _spoke_with(_speak(client, "reply-1"), "kokoro")
+    assert fake.urls() == [KOKORO_URL, KOKORO_URL]
+    fake.requests.clear()
+    _spoke_with(_speak(client, "reply-2"), "fish")
+    _spoke_with(_speak(client, "reply-2"), "fish")
+    assert fake.urls() == [FISH_TTS_URL, FISH_TTS_URL]
+
+
+def _async_client():
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+
+def _body(reply_id):
+    return {"text": "Hi.", "engine": "fish", "voice": "fish-ref", "reply_id": reply_id}
+
+
+async def test_follower_sentence_waits_for_the_first_to_decide(monkeypatch, fish_key):
+    """Proves a sentence sent while the reply's first is still on a slow Fish waits, then follows
+    it to Kokoro instead of starting on Fish."""
+    monkeypatch.setattr(settings, "fish_first_byte_timeout_seconds", 0.1)
+    monkeypatch.setattr(settings, "fish_rest_seconds", 0.0)
+    fake = _fake_tts(monkeypatch, fish=lambda: _TtsResponse(chunks=(b"fish",), delay=1.0))
+    async with _async_client() as ac:
+
+        async def second():
+            await asyncio.sleep(0.02)
+            return await ac.post("/audio/speech", json=_body("r"))
+
+        first, later = await asyncio.gather(ac.post("/audio/speech", json=_body("r")), second())
+    _spoke_with(first, "kokoro")
+    _spoke_with(later, "kokoro")
+    assert fake.urls() == [FISH_TTS_URL, KOKORO_URL, KOKORO_URL]
+
+
+async def test_fish_concurrency_is_capped(monkeypatch, fish_key):
+    """Proves no more than fish_max_concurrent Fish requests are open at once; the rest wait
+    for a slot and still speak with Fish."""
+    monkeypatch.setattr(settings, "fish_max_concurrent", 2)
+    open_now = {"n": 0, "max": 0}
+
+    def opened():
+        open_now["n"] += 1
+        open_now["max"] = max(open_now["max"], open_now["n"])
+        return _TtsResponse(
+            chunks=(b"fish",), delay=0.05, on_close=lambda: open_now.update(n=open_now["n"] - 1)
+        )
+
+    fake = _fake_tts(monkeypatch, fish=opened)
+    async with _async_client() as ac:
+        replies = await asyncio.gather(
+            *(ac.post("/audio/speech", json=_body(f"r{i}")) for i in range(5))
+        )
+    for resp in replies:
+        _spoke_with(resp, "fish")
+    assert fake.urls() == [FISH_TTS_URL] * 5
+    assert open_now["max"] == 2
+
+
+def test_kokoro_main_engine_never_calls_fish(client, monkeypatch, fish_key):
+    """Proves Kokoro as the chosen engine speaks with the asked voice and never touches Fish."""
+    fake = _fake_tts(monkeypatch, fish=lambda: _TtsResponse(chunks=(b"fish",)))
+    resp = client.post(
+        "/audio/speech", json={"text": "Hi.", "engine": "kokoro", "voice": "bf_emma"}
+    )
+    _spoke_with(resp, "kokoro")
+    assert fake.urls() == [KOKORO_URL]
+    assert fake.requests[0].json["voice"] == "bf_emma"
+
+
+def test_both_engines_failing_names_both(client, monkeypatch, fish_key):
+    """Proves a Fish failure followed by a Kokoro failure returns Kokoro's status and a detail
+    naming both failures."""
+    _fake_tts(
+        monkeypatch,
+        fish=lambda: _TtsResponse(status_code=500, body=b"fish down"),
+        kokoro=lambda: httpx.ConnectError("refused"),
+    )
+    resp = _speak(client)
+    assert resp.status_code == 502
+    detail = resp.json()["detail"]
+    assert "Fish Audio failed (status 500: fish down)" in detail
+    assert "Kokoro TTS failed" in detail
