@@ -6,13 +6,12 @@
 #   when       tool input values that must match (optional)
 #   component  a widget name from the catalog
 #   props      widget prop -> key in the tool's JSON result ($ = the whole result)
+#   inputs     widget prop -> default; the value is the tool input of the same name (optional)
 
 get_events:
-  - when: {days: 1}
-    component: CalendarWidget
+  - component: CalendarWidget
     props: {events: events}
-  - component: UpcomingWidget
-    props: {events: events}
+    inputs: {days: 7}
 
 get_tasks:
   - component: TaskWidget

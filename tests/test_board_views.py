@@ -2,7 +2,8 @@
 
 tests/fixtures/card_schemas.json holds the NeedsYouWidget, ProjectsWidget and PullRequestWidget
 entries of sazed-frontend's src/cards/card-schemas.json at origin/main c6c9fae (2026-12-02),
-the contract the gateway's MCP cards are tested against. Refresh it by copying those three keys.
+and CalendarWidget at cf482ee (2026-12-03), the contract the gateway's MCP cards are tested
+against. Refresh it by copying those four keys.
 """
 
 import json
@@ -30,8 +31,8 @@ _TYPES = {
 
 
 def problems(value, schema, path="$"):
-    """The JSON Schema subset card-schemas.json uses: type, enum, anyOf, required, properties,
-    additionalProperties and items."""
+    """The JSON Schema subset card-schemas.json uses: type, enum, minimum, anyOf, required,
+    properties, additionalProperties and items."""
     if "anyOf" in schema:
         if all(problems(value, branch, path) for branch in schema["anyOf"]):
             return [f"{path}: matches no anyOf branch"]
@@ -44,6 +45,8 @@ def problems(value, schema, path="$"):
     out = []
     if "enum" in schema and value not in schema["enum"]:
         out.append(f"{path}: {value!r} not in {schema['enum']}")
+    if "minimum" in schema and value < schema["minimum"]:
+        out.append(f"{path}: {value!r} is below {schema['minimum']}")
     if isinstance(value, dict):
         props = schema.get("properties", {})
         out += [f"{path}: missing {k}" for k in schema.get("required", []) if k not in value]
