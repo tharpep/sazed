@@ -1,0 +1,128 @@
+import json
+
+import pytest
+
+from app.notes import tools
+from app.notes.client import NotesError
+
+TOPICS = {"Thor Pro": 7, "Games list": 3, "Thorough reading": 1}
+
+
+@pytest.fixture
+def notes(monkeypatch):
+    calls = []
+
+    async def topics():
+        return dict(TOPICS), 2
+
+    async def list_notes(folder=None, topic="", query="", limit=50, offset=0):
+        calls.append({"topic": topic, "query": query, "limit": limit})
+        note = {
+            "path": "notes/Thor Pro/a.md",
+            "title": "Linux on the Thor",
+            "topic": "Thor Pro",
+            "time": "2026-12-01T17:45:24Z",
+            "excerpt": "x" * 600,
+            "match": "AYN " * 100,
+            "images": [],
+        }
+        return {"notes": [note], "total": 7}
+
+    async def read_note(path):
+        calls.append({"read": path})
+        return {"path": path, "title": "T", "topic": "Thor Pro", "time": "t", "text": "body"}
+
+    monkeypatch.setattr(tools.client, "topics", topics)
+    monkeypatch.setattr(tools.client, "list_notes", list_notes)
+    monkeypatch.setattr(tools.client, "read_note", read_note)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("name", "found"),
+    [
+        ("Thor Pro", ["Thor Pro"]),
+        ("thor pro", ["Thor Pro"]),
+        ("games", ["Games list"]),
+        ("thor", ["Thor Pro", "Thorough reading"]),
+        ("wine", []),
+        ("  ", []),
+    ],
+)
+def test_topic_names_match_without_case_and_by_part(name, found):
+    assert tools.matching_topics(name, TOPICS) == found
+
+
+async def test_list_resolves_a_topic_name_before_listing(notes):
+    out = json.loads(await tools.handle("notes_list", {"topic": "thor pro"}))
+    assert notes == [{"topic": "Thor Pro", "query": "", "limit": 20}]
+    assert out["topic"] == "Thor Pro"
+    assert out["total"] == 7
+    assert len(out["notes"][0]["excerpt"]) == 300
+    assert len(out["notes"][0]["match"]) == 200
+    assert "images" not in out["notes"][0]
+
+
+async def test_list_says_which_topics_an_ambiguous_name_matches(notes):
+    out = await tools.handle("notes_list", {"topic": "thor"})
+    assert out.startswith("Error")
+    assert "Thor Pro" in out and "Thorough reading" in out
+    assert notes == []
+
+
+async def test_list_names_the_topics_when_none_match(notes):
+    out = await tools.handle("notes_list", {"topic": "wine"})
+    assert out.startswith("Error: no topic matches")
+    assert "Games list" in out
+
+
+async def test_list_without_a_topic_lists_everything(notes):
+    await tools.handle("notes_list", {"limit": 500})
+    assert notes == [{"topic": "", "query": "", "limit": 50}]
+
+
+async def test_search_matches_text_and_names_matching_topics(notes):
+    out = json.loads(await tools.handle("notes_search", {"query": "Games"}))
+    assert notes == [{"topic": "", "query": "Games", "limit": 20}]
+    assert out["topics"] == [{"name": "Games list", "count": 3}]
+    assert out["notes"][0]["path"] == "notes/Thor Pro/a.md"
+
+
+async def test_search_needs_a_query(notes):
+    assert (await tools.handle("notes_search", {"query": " "})).startswith("Error")
+
+
+async def test_topics_are_listed_with_counts(notes):
+    out = json.loads(await tools.handle("notes_topics", {}))
+    assert out["topics"][0] == {"name": "Games list", "count": 3}
+    assert out["unfiled"] == 2
+
+
+async def test_read_returns_the_note_text(notes):
+    out = json.loads(await tools.handle("notes_read", {"path": "notes/Thor Pro/a.md"}))
+    assert out == {
+        "path": "notes/Thor Pro/a.md",
+        "title": "T",
+        "topic": "Thor Pro",
+        "time": "t",
+        "text": "body",
+    }
+
+
+async def test_read_cuts_a_long_note(notes, monkeypatch):
+    async def read_note(path):
+        return {"path": path, "text": "y" * 30_000}
+
+    monkeypatch.setattr(tools.client, "read_note", read_note)
+    out = json.loads(await tools.handle("notes_read", {"path": "p"}))
+    assert len(out["text"]) == 20_000
+    assert "30000" in out["truncated"]
+
+
+async def test_a_service_error_is_an_error_result(monkeypatch):
+    async def topics():
+        raise NotesError(503, "The notes service could not be reached")
+
+    monkeypatch.setattr(tools.client, "topics", topics)
+    out = await tools.handle("notes_topics", {})
+    assert out == "Error: the notes service answered 503: The notes service could not be reached"

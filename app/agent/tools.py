@@ -22,10 +22,14 @@ from app.agent import session_search
 from app.agent.session_search import SESSION_SEARCH_TOOL_NAMES
 from app.backlog import tools as backlog_tools
 from app.backlog.tools import BACKLOG_TOOL_NAMES
+from app.board import tools as board_tools
+from app.board.tools import BOARD_TOOL_NAMES
 from app.jobs import tools as job_tools
 from app.jobs.tools import JOB_TOOL_NAMES
 from app.config import settings
 from app.http_client import get_client
+from app.notes import tools as notes_tools
+from app.notes.tools import NOTES_TOOL_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +161,83 @@ class ToolDef:
     path_params: list[str] = field(default_factory=list)
     # Fixed GET query params. Not in `endpoint`: httpx replaces a URL's query with `params`.
     query: dict[str, str] = field(default_factory=dict)
+
+
+TOOL_CATEGORIES: dict[str, list[str]] = {
+    "calendar": ["get_events", "check_availability", "create_event", "update_event",
+                 "delete_event", "search_events"],
+    "tasks":    ["get_task_lists", "get_tasks", "create_task_list", "rename_task_list",
+                 "create_task", "update_task", "delete_task"],
+    "email":    ["list_emails", "search_emails", "get_email", "draft_email",
+                 "send_email", "reply_to_email"],
+    "notify":   ["send_notification"],
+    "kb":       ["search_knowledge_base", "get_kb_index", "read_kb_source", "list_kb_sources",
+                 "delete_kb_source", "ingest_text", "ingest_url", "search_past_sessions"],
+    "web":      ["web_search", "fetch_url", "aggregate_search"],
+    "drive":    ["list_files", "list_folders", "create_folder", "get_file_info", "read_file",
+                 "create_file", "update_file", "append_to_file", "delete_file", "move_file",
+                 "copy_file", "copy_file_from_github"],
+    "github":   ["list_repos", "get_repo", "list_issues", "get_issue", "create_issue",
+                 "update_issue", "add_issue_comment", "list_prs", "get_pr", "add_pr_comment",
+                 "create_pr", "search_issues", "get_github_file", "search_code",
+                 "list_commits", "get_commit", "list_branches", "list_tags",
+                 "list_releases", "get_latest_release", "get_pr_reviews", "get_pr_files",
+                 "list_contributors", "compare_refs", "delegate_code_task"],
+    "sheets":   ["create_spreadsheet", "get_spreadsheet_info", "read_sheet", "write_sheet",
+                 "append_sheet_rows", "clear_sheet_range"],
+    "finance":  ["finance_overview", "add_balance", "correct_balance", "add_account",
+                 "update_account", "get_recurring_charges", "add_recurring_charge",
+                 "update_recurring_charge", "delete_recurring_charge",
+                 "get_income", "add_income_source", "delete_income",
+                 "get_upcoming_bills", "get_monthly_summary"],
+    "places":   ["search_places", "get_place_details"],
+    "journal":  ["list_journal_entries", "get_journal_entry", "create_journal_entry",
+                 "update_journal_entry", "delete_journal_entry", "list_journal_subcategories",
+                 "get_journal_summary", "export_journal", "sync_journal_to_kb"],
+    "homelab":  ["homelab_status", "homelab_service", "homelab_host", "homelab_containers",
+                 "restart_container", "start_container", "set_service_maintenance"],
+    "automations": ["list_automations", "create_automation", "update_automation",
+                    "delete_automation", "run_automation"],
+    "research": ["research", "second_opinion", "delegate_code_task", "continue_job",
+                 "resume_job", "job_status", "cancel_job"],
+    "backlog":  ["list_backlog", "add_backlog_item"],
+    "notes":    ["notes_topics", "notes_list", "notes_search", "notes_read"],
+    "board":    ["board_command", "board_projects", "board_list", "board_card", "plan_list",
+                 "plan_read"],
+}
+
+# What each category reaches, in Pryce's words. The system prompt's reach paragraph is built from
+# this, and test_tool_routing pins one entry per TOOL_CATEGORIES key, so the prompt cannot claim
+# less (or more) than the tool table holds.
+CATEGORY_REACH: dict[str, str] = {
+    "calendar": "Google Calendar events",
+    "tasks": "Google Tasks",
+    "email": "Gmail",
+    "notify": "push notifications to Pryce's phone",
+    "kb": "the knowledge base (uploaded documents and summaries of past chats)",
+    "web": "web and news search",
+    "drive": "Google Drive files",
+    "github": "GitHub repos, issues and pull requests",
+    "sheets": "Google Sheets",
+    "finance": "accounts, balances, bills and income",
+    "places": "places and maps",
+    "journal": "the work and personal journal",
+    "homelab": "homelab services and containers",
+    "automations": "scheduled automations",
+    "research": "worker jobs: research, second opinions and code tasks",
+    "backlog": "the backlog of ideas, bugs and planned work",
+    "notes": "Pryce's notes, by topic (for example \"Thor Pro\"), read-only",
+    "board": "the project board: what waits on Pryce, projects, cards and plans, read-only",
+}
+
+
+def reach_paragraph() -> str:
+    """The system prompt's statement of what Sazed can reach, one category per line."""
+    lines = [f"- {cat}: {CATEGORY_REACH[cat]}" for cat in TOOL_CATEGORIES]
+    return (
+        "You can reach these through tools. A category not loaded right now is one "
+        "`request_tools` call away, so never say you can't reach one of them:\n" + "\n".join(lines)
+    )
 
 
 TOOLS: list[ToolDef] = [
@@ -2712,7 +2793,8 @@ TOOLS: list[ToolDef] = [
             "Full-text search over Pryce's past conversations with you. Returns matching "
             "message snippets with timestamp, role and session id. Use it to recall earlier "
             "troubleshooting steps, decisions or commands from previous chats ('what did we "
-            "do last time about X'). Not for documents or notes: that's search_knowledge_base."
+            "do last time about X'). Not for documents (search_knowledge_base) or Pryce's notes "
+            "(notes_search)."
         ),
         input_schema={
             "type": "object",
@@ -2847,21 +2929,171 @@ TOOLS: list[ToolDef] = [
         method="INTERNAL",
         endpoint="",
     ),
+    # ── Notes (internal: app/notes/tools.py) ─────────────────────────────────
+    ToolDef(
+        name="notes_search",
+        description=(
+            "Search Pryce's notes (his notes app, not the knowledge base) for a word or phrase "
+            "in their titles and text. Also returns the note topics whose name contains the "
+            "query, so \"Thor\" finds the \"Thor Pro\" topic: for \"my <topic> notes\" follow up "
+            "with notes_list. Returns paths, titles, topics and short excerpts; read one with "
+            "notes_read."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Words to find."},
+                "limit": {"type": "integer", "description": "Notes to return, 1-50 (20)."},
+            },
+            "required": ["query"],
+        },
+        method="INTERNAL",
+        endpoint="",
+    ),
+    ToolDef(
+        name="notes_topics",
+        description="List the topics Pryce's notes are filed under, with how many notes each has.",
+        input_schema={"type": "object", "properties": {}},
+        method="INTERNAL",
+        endpoint="",
+    ),
+    ToolDef(
+        name="notes_list",
+        description=(
+            "List Pryce's notes, newest first, optionally in one topic. The topic is matched "
+            "without case and a part of its name is enough (\"thor\" finds \"Thor Pro\")."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "description": "Topic name, or part of it."},
+                "limit": {"type": "integer", "description": "Notes to return, 1-50 (20)."},
+            },
+        },
+        method="INTERNAL",
+        endpoint="",
+    ),
+    ToolDef(
+        name="notes_read",
+        description="Read one of Pryce's notes in full, by a path from notes_list or notes_search.",
+        input_schema={
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "The note's path."}},
+            "required": ["path"],
+        },
+        method="INTERNAL",
+        endpoint="",
+    ),
+    # ── Board and plans (internal: app/board/tools.py), read-only ────────────
+    ToolDef(
+        name="board_command",
+        description=(
+            "What is waiting on Pryce on his project board right now: questions from jobs, PRs "
+            "ready to merge and other needs-me cards, what is running, how many jobs finished "
+            "in the last day, and how many Claude Code sessions are live. Read-only."
+        ),
+        input_schema={"type": "object", "properties": {}},
+        method="INTERNAL",
+        endpoint="",
+    ),
+    ToolDef(
+        name="board_projects",
+        description=(
+            "Pryce's projects on the board, each a ladder of steps (workstreams) with progress "
+            "computed from its cards. detail summary (default) gives each project's headline, "
+            "latest update and steps with card counts; full gives everything while it fits. "
+            "Read-only."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "include_closed": {"type": "boolean", "description": "Add done and dropped."},
+                "detail": {"type": "string", "enum": ["summary", "full"]},
+            },
+        },
+        method="INTERNAL",
+        endpoint="",
+    ),
+    ToolDef(
+        name="board_list",
+        description=(
+            "Every card on Pryce's board with its stage and what happens next. Filter by stage "
+            "(inbox can be long). view done, dismissed or parked lists closed or parked backlog "
+            "cards instead. Read-only."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "stage": {
+                    "type": "string", "enum": ["inbox", "next", "doing", "needs_me", "done"]
+                },
+                "view": {"type": "string", "enum": ["board", "done", "dismissed", "parked"]},
+            },
+        },
+        method="INTERNAL",
+        endpoint="",
+    ),
+    ToolDef(
+        name="board_card",
+        description=(
+            "One board card by its id from board_list or board_command (item:<uuid> or "
+            "job:<uuid>): its text, job, PR, CI and any question waiting on Pryce. Read-only."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {"card_id": {"type": "string"}},
+            "required": ["card_id"],
+        },
+        method="INTERNAL",
+        endpoint="",
+    ),
+    ToolDef(
+        name="plan_list",
+        description=(
+            "Pryce's plans on the board: each with its project, state, version, who last "
+            "changed it and why, card progress and a stale flag. Read-only."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "project": {"type": "string", "description": "A project slug."},
+                "state": {"type": "string", "enum": ["draft", "active", "done", "superseded"]},
+            },
+        },
+        method="INTERNAL",
+        endpoint="",
+    ),
+    ToolDef(
+        name="plan_read",
+        description=(
+            "One plan by slug from plan_list: its markdown body (newest version unless one is "
+            "given), its sections and the cards filed from each. Read-only."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "slug": {"type": "string"},
+                "version": {"type": "integer"},
+            },
+            "required": ["slug"],
+        },
+        method="INTERNAL",
+        endpoint="",
+    ),
     # ── Tool expansion ───────────────────────────────────────────────────────
     ToolDef(
         name="request_tools",
         description=(
             "Expand your available tools when you need a capability not currently shown. "
             "Call this before telling the user you lack a capability. "
-            "Valid categories: calendar, tasks, email, notify, kb, web, drive, github, sheets, "
-            "finance, places, journal, homelab, automations."
+            f"Valid categories: {', '.join(TOOL_CATEGORIES)}."
         ),
         input_schema={
             "type": "object",
             "properties": {
                 "categories": {
                     "type": "array",
-                    "items": {"type": "string"},
+                    "items": {"type": "string", "enum": list(TOOL_CATEGORIES)},
                     "description": "Tool categories to add, e.g. ['github'] or ['drive', 'sheets'].",
                 },
             },
@@ -2928,45 +3160,6 @@ def known_tool_names() -> frozenset[str]:
 # Selective tool injection
 # ---------------------------------------------------------------------------
 
-TOOL_CATEGORIES: dict[str, list[str]] = {
-    "calendar": ["get_events", "check_availability", "create_event", "update_event",
-                 "delete_event", "search_events"],
-    "tasks":    ["get_task_lists", "get_tasks", "create_task_list", "rename_task_list",
-                 "create_task", "update_task", "delete_task"],
-    "email":    ["list_emails", "search_emails", "get_email", "draft_email",
-                 "send_email", "reply_to_email"],
-    "notify":   ["send_notification"],
-    "kb":       ["search_knowledge_base", "get_kb_index", "read_kb_source", "list_kb_sources",
-                 "delete_kb_source", "ingest_text", "ingest_url", "search_past_sessions"],
-    "web":      ["web_search", "fetch_url", "aggregate_search"],
-    "drive":    ["list_files", "list_folders", "create_folder", "get_file_info", "read_file",
-                 "create_file", "update_file", "append_to_file", "delete_file", "move_file",
-                 "copy_file", "copy_file_from_github"],
-    "github":   ["list_repos", "get_repo", "list_issues", "get_issue", "create_issue",
-                 "update_issue", "add_issue_comment", "list_prs", "get_pr", "add_pr_comment",
-                 "create_pr", "search_issues", "get_github_file", "search_code",
-                 "list_commits", "get_commit", "list_branches", "list_tags",
-                 "list_releases", "get_latest_release", "get_pr_reviews", "get_pr_files",
-                 "list_contributors", "compare_refs", "delegate_code_task"],
-    "sheets":   ["create_spreadsheet", "get_spreadsheet_info", "read_sheet", "write_sheet",
-                 "append_sheet_rows", "clear_sheet_range"],
-    "finance":  ["finance_overview", "add_balance", "correct_balance", "add_account",
-                 "update_account", "get_recurring_charges", "add_recurring_charge",
-                 "update_recurring_charge", "delete_recurring_charge",
-                 "get_income", "add_income_source", "delete_income",
-                 "get_upcoming_bills", "get_monthly_summary"],
-    "places":   ["search_places", "get_place_details"],
-    "journal":  ["list_journal_entries", "get_journal_entry", "create_journal_entry",
-                 "update_journal_entry", "delete_journal_entry", "list_journal_subcategories",
-                 "get_journal_summary", "export_journal", "sync_journal_to_kb"],
-    "homelab":  ["homelab_status", "homelab_service", "homelab_host", "homelab_containers",
-                 "restart_container", "start_container", "set_service_maintenance"],
-    "automations": ["list_automations", "create_automation", "update_automation",
-                    "delete_automation", "run_automation"],
-    "research": ["research", "second_opinion", "delegate_code_task", "continue_job",
-                 "resume_job", "job_status", "cancel_job"],
-    "backlog":  ["list_backlog", "add_backlog_item"],
-}
 
 # ---------------------------------------------------------------------------
 # Think mode — fixed tool set for autonomous proactive reasoning
@@ -3032,18 +3225,20 @@ _CATEGORY_PATTERNS: dict[str, re.Pattern] = {
         r'\b(notify|notification|push.?notification|alert|pushover'
         r'|ping me|heads.?up|let me know when|remind me)\b', re.I),
     "kb":       re.compile(
-        r'\b(knowledge.?base|my notes?|my docs?|recall'
-        r'|what (do |have )?i (know|noted|written|saved|documented|decided|said|mentioned)'
-        r'|look up in my notes?|search my notes?|in my notes?'
-        r'|do i have (any |a )?(info|notes?|docs?|document|file|something) (on|about|for|regarding)'
-        r'|from my notes?|check my notes?'
+        r'\b(knowledge.?base|my docs?|recall'
+        r'|what (do |have )?i (know|written|saved|documented|decided|said|mentioned)'
+        r'|do i have (any |a )?(info|docs?|document|file|something) (on|about|for|regarding)'
         r'|what did (i|we) (discuss|decide|talk about|say|mention|write)'
         r'|do you (know|have|remember) (anything|something) about'
-        r'|find (my |the )?(notes?|docs?|info|document) (on|about|for)'
-        r'|what.s in my (notes?|docs?|kb|knowledge)'
+        r'|find (my |the )?(docs?|info|document) (on|about|for)'
+        r'|what.s in my (docs?|kb|knowledge)'
         r'|is there (anything|something) (on|about|regarding)'
         r'|remind me (what|about|of)'
-        r'|what (is|are) (my|the) (notes?|docs?|info) (on|about))\b', re.I),
+        r'|what (is|are) (my|the) (docs?|info) (on|about))\b', re.I),
+    # No "notes" pattern: the notes tools and board_command are always loaded, so "my notes" and
+    # "what's on my board" need no growth. This adds the rest of the board for deeper asks.
+    "board":    re.compile(
+        r'\b(cards?|projects?|workstreams?|plan (list|doc)|my plans|the plans?)\b', re.I),
     "web":      re.compile(
         r'\b(look up|google|browse|find out|who is|news'
         r'|current (price|weather|news|status|version|rate|score)'
@@ -3095,7 +3290,12 @@ _CATEGORY_PATTERNS: dict[str, re.Pattern] = {
         r'|weekly (summary|digest))\b', re.I),
 }
 
-_ALWAYS_INCLUDED: frozenset[str] = frozenset({"memory_update", "request_tools", "request_escalation"})
+# board_command and the notes reads ride in every session, so asking for the board or a note
+# never grows a session's tool list (and breaks its cached prefix) mid-chat.
+_ALWAYS_INCLUDED: frozenset[str] = frozenset(
+    {"memory_update", "request_tools", "request_escalation", "board_command",
+     *TOOL_CATEGORIES["notes"]}
+)
 _DEFAULT_CATEGORIES: frozenset[str] = frozenset({"calendar", "tasks", "kb", "web"})
 _STICKY_CATEGORIES: frozenset[str] = frozenset({"kb"})  # always injected regardless of pattern match
 _CO_SELECT: dict[str, frozenset[str]] = {
@@ -3141,6 +3341,12 @@ def select_tools(user_message: str) -> list[dict]:
     if schemas:
         schemas[-1]["cache_control"] = CACHE_1H
     return schemas
+
+
+def with_always_included(names: list[str]) -> list[str]:
+    """A session's stored tool names plus any always-loaded tool it predates, appended in a fixed
+    order so the list grows once and then stays byte-stable."""
+    return names + sorted(_ALWAYS_INCLUDED - set(names))
 
 
 def tools_from_names(names: list[str]) -> list[dict]:
@@ -3332,6 +3538,24 @@ def _tool_timeout(name: str) -> float:
     return _TOOL_TIMEOUT_OVERRIDES.get(name, _DEFAULT_TOOL_TIMEOUT_SECONDS)
 
 
+# session.py ingests each processed chat as "session-YYYY-MM-DD-HHMMSS".
+_PAST_CHAT = re.compile(r"session-(\d{4}-\d{2}-\d{2})-\d{6}")
+
+
+def label_past_chats(body: Any) -> Any:
+    """KB search hits that are summaries of past chats, labelled so the model reads them as
+    history: they once repeated "the notes container isn't set up" long after it was."""
+    if not isinstance(body, dict) or not isinstance(body.get("results"), list):
+        return body
+    results = []
+    for hit in body["results"]:
+        found = isinstance(hit, dict) and _PAST_CHAT.fullmatch(str(hit.get("filename") or ""))
+        if found:
+            hit = {**hit, "label": f"past chat, {found.group(1)}, may be out of date"}
+        results.append(hit)
+    return {**body, "results": results}
+
+
 async def execute_tool(name: str, args: dict[str, Any]) -> ToolResult:
     """Dispatch a tool call and return a ToolResult for the LLM and audit log."""
     t0 = time.perf_counter()
@@ -3353,6 +3577,13 @@ async def execute_tool(name: str, args: dict[str, Any]) -> ToolResult:
         res = await _execute_internal(name, args, t0)
         if res.status == "success":
             invalidate_tool_cache(name)
+            if name in settings.untrusted_content_tools:
+                res = ToolResult(
+                    content=f'<untrusted_data source="{name}">\n{res.content}\n</untrusted_data>',
+                    status=res.status,
+                    error=res.error,
+                    duration_ms=res.duration_ms,
+                )
         return res
 
     # Cache lookup — read-only tools only
@@ -3432,7 +3663,10 @@ async def execute_tool(name: str, args: dict[str, Any]) -> ToolResult:
         return _err(_format_gateway_error(resp.status_code, resp.text))
 
     try:
-        result = _ok(json.dumps(resp.json()))
+        body = resp.json()
+        if name == "search_knowledge_base":
+            body = label_past_chats(body)
+        result = _ok(json.dumps(body))
     except Exception:
         result = _ok(resp.text)
 
@@ -3503,6 +3737,17 @@ async def _execute_internal(name: str, args: dict[str, Any], t0: float) -> ToolR
 
     if name in BACKLOG_TOOL_NAMES:
         content = await backlog_tools.handle(name, args)
+        is_error = content.startswith("Error")
+        return ToolResult(
+            content=content,
+            status="error" if is_error else "success",
+            error=content if is_error else None,
+            duration_ms=_ms(),
+        )
+
+    if name in BOARD_TOOL_NAMES or name in NOTES_TOOL_NAMES:
+        handler = board_tools if name in BOARD_TOOL_NAMES else notes_tools
+        content = await handler.handle(name, args)
         is_error = content.startswith("Error")
         return ToolResult(
             content=content,

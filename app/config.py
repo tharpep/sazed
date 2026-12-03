@@ -192,6 +192,9 @@ class Settings(BaseSettings):
         "get_email", "list_emails", "search_emails", "read_file", "fetch_url",
         "web_search", "aggregate_search", "search_knowledge_base", "get_kb_index",
         "read_kb_source", "get_github_file", "search_code", "search_places",
+        # Note text and board, card and plan text are written by people, jobs and agents.
+        "notes_topics", "notes_list", "notes_search", "notes_read",
+        "board_command", "board_projects", "board_list", "board_card", "plan_list", "plan_read",
     ]
     email_recipient_allowlist: list[str] = []  # empty = allow all
 

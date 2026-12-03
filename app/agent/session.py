@@ -212,6 +212,15 @@ Conversation:
     return response.content[0].text.strip()
 
 
+# Session summaries are searched later as if current; a "can't see the board" or "the notes
+# container isn't set up" recorded here was repeated in chats long after it stopped being true.
+KB_SUMMARY_REACH_RULE = (
+    "Never record what Sazed said it could not do, reach, see or access, or that a tool, service "
+    "or container is missing or not set up. Those describe Sazed's tools on that day, not facts "
+    "worth keeping; leave them out of every section."
+)
+
+
 async def _generate_kb_summary(
     messages: list[dict[str, Any]],
     session_dt: datetime,
@@ -234,6 +243,8 @@ Include only sections that have meaningful content:
 **Entities:** comma-separated list of files, projects, people, or tools specifically referenced
 
 Be specific and factual. Include enough detail that this entry is useful without the full conversation.
+
+{KB_SUMMARY_REACH_RULE}
 
 Conversation:
 {conversation}"""

@@ -30,3 +30,22 @@ get_upcoming_bills:
 homelab_status:
   - component: HomelabWidget
     props: {summary: summary, services: services}
+
+board_command:
+  - component: NeedsYouWidget
+    props:
+      needs: needs
+      needs_total: needs_total
+      working: working
+      working_total: working_total
+      done: done
+      session_count: session_count
+      open_url: open_url
+
+board_projects:
+  - component: ProjectsWidget
+    props: {projects: projects}
+
+board_card:
+  - component: PullRequestWidget
+    props: {id: id, title: title, next: next, repo: repo, job_id: job_id, job_status: job_status, stage: stage, pr: pr, open_url: open_url}
