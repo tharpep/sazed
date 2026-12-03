@@ -1,9 +1,10 @@
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Literal
 
+import anyio
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -110,7 +111,34 @@ reply_engines = ReplyEngines()
 
 
 class FishFailed(Exception):
-    pass
+    def __init__(self, reason: str, unwell: bool):
+        super().__init__(reason)
+        # Only a Fish that is unwell (5xx, 429, timeout, no connection) rests for other replies;
+        # a 4xx such as a bad voice id is this request's fault.
+        self.unwell = unwell
+
+
+# Bounds the upstream close when a client leaves, so a stuck socket cannot hold the response.
+CLOSE_TIMEOUT_SECONDS = 2.0
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    # When the client disconnects, Starlette cancels the send loop and leaves the body generator
+    # suspended at its yield (or never started), so a finally inside it would wait for the
+    # garbage collector. Cleaning up here frees the Fish slot and upstream as the response ends.
+    def __init__(self, content, on_close: Callable[[], Awaitable[None]], **kwargs):
+        super().__init__(content, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.move_on_after(CLOSE_TIMEOUT_SECONDS, shield=True):
+                try:
+                    await self.body_iterator.aclose()
+                finally:
+                    await self._on_close()
 
 
 def _audio_response(
@@ -121,6 +149,19 @@ def _audio_response(
     engine: str,
     release: Callable[[], None] | None = None,
 ) -> StreamingResponse:
+    closed = False
+
+    async def _close() -> None:
+        nonlocal closed
+        if closed:
+            return
+        closed = True
+        try:
+            if release is not None:
+                release()
+        finally:
+            await resp.aclose()
+
     async def _body_stream() -> AsyncIterator[bytes]:
         try:
             if first:
@@ -128,11 +169,11 @@ def _audio_response(
             async for chunk in chunks:
                 yield chunk
         finally:
-            await resp.aclose()
-            if release is not None:
-                release()
+            await _close()
 
-    return StreamingResponse(_body_stream(), media_type=media_type, headers={ENGINE_HEADER: engine})
+    return _ClosingStreamingResponse(
+        _body_stream(), on_close=_close, media_type=media_type, headers={ENGINE_HEADER: engine}
+    )
 
 
 async def _stream_tts_response(
@@ -159,7 +200,7 @@ async def _stream_tts_response(
         await resp.aclose()
         raise HTTPException(status_code=resp.status_code, detail=body.decode(errors="ignore"))
 
-    return _audio_response(resp, resp.aiter_bytes(chunk_size=4096), b"", media_type, engine)
+    return _audio_response(resp, resp.aiter_bytes(), b"", media_type, engine)
 
 
 async def _kokoro(text: str, voice: str, fmt: str, media_type: str) -> StreamingResponse:
@@ -176,12 +217,14 @@ async def _fish_first_chunk(
     try:
         if resp.status_code != 200:
             body = (await resp.aread()).decode(errors="ignore")[:200]
-            raise FishFailed(f"status {resp.status_code}: {body}")
-        chunks = resp.aiter_bytes(chunk_size=4096)
+            unwell = resp.status_code >= 500 or resp.status_code == 429
+            raise FishFailed(f"status {resp.status_code}: {body}", unwell=unwell)
+        # No chunk_size: the first bytes count as a start whatever their size.
+        chunks = resp.aiter_bytes()
         async for first in chunks:
             if first:
                 return resp, chunks, first
-        raise FishFailed("empty body")
+        raise FishFailed("empty body", unwell=True)
     except BaseException:
         await resp.aclose()
         raise
@@ -201,7 +244,12 @@ async def _fish(body: SpeechRequest, media_type: str) -> StreamingResponse:
         "latency": settings.fish_tts_latency,
     }
     slots = fish_slots.get()
-    await slots.acquire()
+    try:
+        await asyncio.wait_for(slots.acquire(), timeout=settings.fish_slot_wait_seconds)
+    except TimeoutError as exc:
+        raise FishFailed(
+            f"no free Fish slot in {settings.fish_slot_wait_seconds} s", unwell=False
+        ) from exc
     # The first-byte clock starts once a slot is held, so waiting behind the cap is not a slow Fish.
     req = get_client().build_request("POST", FISH_TTS_URL, json=payload, headers=headers)
     try:
@@ -212,10 +260,10 @@ async def _fish(body: SpeechRequest, media_type: str) -> StreamingResponse:
         slots.release()
         if isinstance(exc, TimeoutError):
             raise FishFailed(
-                f"no first byte in {settings.fish_first_byte_timeout_seconds} s"
+                f"no first byte in {settings.fish_first_byte_timeout_seconds} s", unwell=True
             ) from exc
         if isinstance(exc, httpx.RequestError):
-            raise FishFailed(type(exc).__name__) from exc
+            raise FishFailed(type(exc).__name__, unwell=True) from exc
         raise
     return _audio_response(resp, chunks, first, media_type, "fish", release=slots.release)
 
@@ -225,18 +273,21 @@ async def _fish_then_kokoro(body: SpeechRequest, media_type: str) -> StreamingRe
     try:
         if reply is not None and not leads:
             await reply.decided.wait()
+        on_fish = reply is not None and reply.engine == "fish"
         if reply is not None and reply.engine == "kokoro":
             reason = "reply already on Kokoro"
         elif not settings.fish_audio_api_key:
             reason = "Fish Audio API key not configured"
-        elif fish_rest.skip():
+        elif not on_fish and fish_rest.skip():
+            # A reply already speaking with Fish keeps trying it; only a new reply skips a rest.
             reason = "Fish resting"
         else:
             try:
                 response = await _fish(body, media_type)
             except FishFailed as exc:
                 reason = str(exc)
-                fish_rest.start()
+                if exc.unwell:
+                    fish_rest.start()
             else:
                 if reply is not None:
                     reply.settle("fish")

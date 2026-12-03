@@ -1,4 +1,6 @@
 import asyncio
+import gc
+import json
 from types import SimpleNamespace
 
 import httpx
@@ -397,6 +399,7 @@ def test_fish_settings_defaults():
     assert settings.fish_tts_latency == "balanced"
     assert settings.fish_rest_seconds == 300.0
     assert settings.fish_first_byte_timeout_seconds == 1.5
+    assert settings.fish_slot_wait_seconds == 1.0
     assert settings.fish_max_concurrent == 5
 
 
@@ -549,3 +552,148 @@ def test_both_engines_failing_names_both(client, monkeypatch, fish_key):
     detail = resp.json()["detail"]
     assert "Fish Audio failed (status 500: fish down)" in detail
     assert "Kokoro TTS failed" in detail
+
+
+def test_bad_request_falls_back_without_resting_fish(client, monkeypatch, fish_key):
+    """Proves a Fish 400 for a bad voice sends that reply to Kokoro but leaves Fish in use for
+    the next reply with a good voice."""
+
+    def fish():
+        req = fake.requests[-1]
+        if req.json["reference_id"] == "deleted-voice":
+            return _TtsResponse(status_code=400, body=b"reference not found")
+        return _TtsResponse(chunks=(b"fish",))
+
+    fake = _fake_tts(monkeypatch, fish=fish)
+    bad = {"text": "Hi.", "engine": "fish", "voice": "deleted-voice", "reply_id": "a"}
+    _spoke_with(client.post("/audio/speech", json=bad), "kokoro")
+    _spoke_with(client.post("/audio/speech", json=bad), "kokoro")
+    fake.requests.clear()
+    _spoke_with(_speak(client, "b"), "fish")
+    assert fake.urls() == [FISH_TTS_URL]
+
+
+class _BufferingResponse(_TtsResponse):
+    """Like httpx: a chunk_size holds bytes back until that many arrive or the stream ends."""
+
+    async def aiter_bytes(self, chunk_size=None):
+        if chunk_size is not None and chunk_size > len(self.chunks[0]):
+            await asyncio.sleep(5)
+        for chunk in self.chunks:
+            yield chunk
+
+
+def test_small_first_chunk_counts_as_started(client, monkeypatch, fish_key):
+    """Proves 100 bytes arriving at once count as Fish's first byte."""
+    monkeypatch.setattr(settings, "fish_first_byte_timeout_seconds", 0.2)
+    fake = _fake_tts(monkeypatch, fish=lambda: _BufferingResponse(chunks=(b"f" * 100,)))
+    resp = _speak(client)
+    assert resp.headers["x-tts-engine"] == "fish"
+    assert fake.urls() == [FISH_TTS_URL]
+
+
+def test_reply_on_fish_keeps_fish_while_another_reply_rests_it(client, monkeypatch, fish_key):
+    """Proves a reply that started on Fish keeps using Fish after another reply's failure rests
+    it, a new reply skips the resting Fish, and the Fish reply moves to Kokoro for good only
+    when one of its own sentences fails."""
+    fake = _fake_tts(monkeypatch, fish=lambda: _TtsResponse(chunks=(b"fish",)))
+    _spoke_with(_speak(client, "a"), "fish")
+    fake.fish = lambda: _TtsResponse(status_code=503)
+    _spoke_with(_speak(client, "b"), "kokoro")
+    fake.fish = lambda: _TtsResponse(chunks=(b"fish",))
+    fake.requests.clear()
+    _spoke_with(_speak(client, "a"), "fish")
+    _spoke_with(_speak(client, "c"), "kokoro")
+    assert fake.urls() == [FISH_TTS_URL, KOKORO_URL]
+    fake.fish = lambda: _TtsResponse(status_code=500)
+    _spoke_with(_speak(client, "a"), "kokoro")
+    fake.fish = lambda: _TtsResponse(chunks=(b"fish",))
+    fake.requests.clear()
+    _spoke_with(_speak(client, "a"), "kokoro")
+    assert fake.urls() == [KOKORO_URL]
+
+
+async def test_no_free_slot_in_time_goes_to_kokoro_without_rest(monkeypatch, fish_key):
+    """Proves a request that finds every Fish slot held past fish_slot_wait_seconds speaks with
+    Kokoro, and Fish is used again once a slot frees."""
+    monkeypatch.setattr(settings, "fish_max_concurrent", 1)
+    monkeypatch.setattr(settings, "fish_slot_wait_seconds", 0.05)
+    fake = _fake_tts(monkeypatch, fish=lambda: _TtsResponse(chunks=(b"fish",)))
+    slots = audio.fish_slots.get()
+    await slots.acquire()
+    async with _async_client() as ac:
+        _spoke_with(await ac.post("/audio/speech", json=_body("held")), "kokoro")
+        assert fake.urls() == [KOKORO_URL]
+        slots.release()
+        _spoke_with(await ac.post("/audio/speech", json=_body("free")), "fish")
+
+
+async def _disconnect_after_first_chunk(asgi_app, body: bytes) -> None:
+    """Drive the ASGI app as uvicorn does (spec 2.3) and leave once the first audio arrives."""
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/audio/speech",
+        "raw_path": b"/audio/speech",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+        ],
+        "client": ("test", 1),
+        "server": ("test", 80),
+    }
+    got_audio = asyncio.Event()
+    asked = False
+
+    async def receive():
+        nonlocal asked
+        if not asked:
+            asked = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await got_audio.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body" and message.get("body"):
+            got_audio.set()
+            await asyncio.sleep(0.2)
+
+    await asyncio.wait_for(asgi_app(scope, receive, send), timeout=5)
+
+
+async def test_client_disconnect_frees_fish_slot_and_upstream(monkeypatch, fish_key):
+    """Proves a client that leaves mid-stream frees its Fish slot and closes the upstream
+    response as the request ends, with the garbage collector off."""
+    from fastapi import FastAPI
+
+    monkeypatch.setattr(settings, "fish_max_concurrent", 2)
+    closed = []
+    _fake_tts(
+        monkeypatch,
+        fish=lambda: _TtsResponse(
+            chunks=(b"f" * 100, b"rest"), delay=0.0, on_close=lambda: closed.append(1)
+        ),
+    )
+
+    async def slow_tail(self, chunk_size=None):
+        yield self.chunks[0]
+        await asyncio.sleep(30)
+        yield self.chunks[1]
+
+    monkeypatch.setattr(_TtsResponse, "aiter_bytes", slow_tail)
+    sazed = FastAPI()
+    sazed.include_router(audio.router, prefix="/audio")
+    body = json.dumps(_body("leaving")).encode()
+    gc.disable()
+    try:
+        await _disconnect_after_first_chunk(sazed, body)
+        await _disconnect_after_first_chunk(sazed, json.dumps(_body("leaving-2")).encode())
+        assert audio.fish_slots.get()._value == 2
+        assert closed == [1, 1]
+    finally:
+        gc.enable()
