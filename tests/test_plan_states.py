@@ -132,8 +132,8 @@ def test_the_migration_is_idempotent_and_every_new_column_is_nullable():
         assert re.search(rf"\b{column}\s+\w+", text)
 
 
-def test_the_migration_needs_nothing_from_040():
-    """040 (sazed#214) adds dispatch_plans.job_id; 041 must apply on a database without it."""
+def test_the_migration_needs_nothing_from_043():
+    """043 (sazed#214) adds dispatch_plans.job_id after 041; 041 must apply without it."""
     text = " ".join(_statements())
     assert "dispatch_plans" not in text and "job_id" not in text
 
