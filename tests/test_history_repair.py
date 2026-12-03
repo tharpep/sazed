@@ -7,6 +7,7 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import anyio
 import pytest
 
 from app.agent import loop, think_loop
@@ -74,6 +75,8 @@ def stored(monkeypatch):
     rows: list[tuple[str, object]] = [("user", "hi")]
 
     async def save(pool, sid, role, content):
+        # A real insert waits on the database; a write cancelled here never lands.
+        await asyncio.sleep(0.001)
         rows.append((role, json.loads(json.dumps(content))))
 
     async def setup_turn(*args, **kwargs):
@@ -153,15 +156,104 @@ async def test_cancelled_stream_turn_keeps_finished_results_and_closes_the_rest(
 
 
 async def test_cancelled_run_turn_stores_an_interrupted_result(stored, monkeypatch):
-    install(monkeypatch, [_response("tool_use", tool_use("tu1"))], parallel_tools(asyncio.Event()))
+    running = asyncio.Event()
+
+    async def hang(name, args):
+        running.set()
+        await asyncio.Event().wait()
+
+    install(monkeypatch, [_response("tool_use", tool_use("tu1"))], hang)
     task = asyncio.create_task(loop.run_turn(str(SID), "hi"))
-    await asyncio.sleep(0.01)
+    await running.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
     assert api_errors(reloaded(stored)) == []
     assert stored[-1][1][0]["content"] == INTERRUPTED
+
+
+async def test_a_server_cancel_still_writes_the_cleanup_row(stored, monkeypatch):
+    """Starlette cancels a disconnected stream through an anyio scope, which cancels again at
+    every await; without the shield the cleanup write is cancelled and no result row lands."""
+    fast_done = asyncio.Event()
+    install(
+        monkeypatch,
+        [_response("tool_use", tool_use("tu_fast", "fast_tool"), tool_use("tu_slow"))],
+        parallel_tools(fast_done),
+    )
+    fast_seen = asyncio.Event()
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_consume_stream, fast_seen)
+        await fast_seen.wait()
+        await asyncio.sleep(0.01)
+        tg.cancel_scope.cancel()
+    await asyncio.sleep(0.05)
+
+    assert api_errors(reloaded(stored)) == []
+    assert [r["tool_use_id"] for r in stored[-1][1]] == ["tu_fast", "tu_slow"]
+
+
+async def test_a_stream_closed_at_tool_done_stores_the_real_result(stored, monkeypatch):
+    async def fine(name, args):
+        return ok("created")
+
+    install(monkeypatch, [_response("tool_use", tool_use("tu1", "fast_tool"))], fine)
+    stream = loop.run_turn_stream(str(SID), "hi")
+    async for chunk in stream:
+        if chunk.startswith("event: tool_done"):
+            break
+    await stream.aclose()
+
+    assert stored[-1] == ("user", [result("tu1", "created")])
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.parametrize("lands_first", [True, False])
+async def test_a_cancel_while_the_results_commit_stores_them_once(
+    stored, monkeypatch, streaming, lands_first
+):
+    writing = asyncio.Event()
+
+    async def save(pool, sid, role, content):
+        row = (role, json.loads(json.dumps(content)))
+        if role == "user":
+            if lands_first:
+                stored.append(row)
+            writing.set()
+            await asyncio.sleep(0.05)
+            if lands_first:
+                return
+        stored.append(row)
+
+    async def fine(name, args):
+        return ok()
+
+    monkeypatch.setattr(loop, "_save_message", save)
+    install(monkeypatch, [_response("tool_use", tool_use("tu1", "fast_tool"))], fine)
+    if streaming:
+        task = asyncio.create_task(_consume_stream(asyncio.Event()))
+    else:
+        task = asyncio.create_task(loop.run_turn(str(SID), "hi"))
+    await writing.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.1)
+
+    assert [role for role, _ in stored] == ["user", "assistant", "user"]
+
+
+def test_an_identical_second_result_row_is_dropped_quietly(caplog):
+    caplog.set_level(logging.INFO, logger="app.agent.history")
+    out = repaired([
+        {"role": "user", "content": "q"},
+        use("tu1"),
+        {"role": "user", "content": [result("tu1"), result("tu1"), {"type": "text", "text": "n"}]},
+    ])
+    assert out[2]["content"] == [result("tu1"), {"type": "text", "text": "n"}]
+    assert [r.levelname for r in caplog.records] == ["INFO"]
+    assert "second copy" in caplog.text
 
 
 async def test_a_tool_that_raises_mid_stream_still_leaves_a_valid_history(stored, monkeypatch):

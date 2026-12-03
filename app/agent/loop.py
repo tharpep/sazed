@@ -418,6 +418,13 @@ async def _close_tool_step(
     await asyncio.shield(_save_message(pool, sid, "user", results))
 
 
+async def _save_tool_results(pool, sid: uuid.UUID, tool_results: list[dict[str, Any]]) -> None:
+    """Store a step's results; once started, the write finishes even if the turn is cancelled."""
+    # Shielded so the caller can mark the step closed before awaiting: a cancel here must not
+    # make the cleanup write a second copy of a row that is already being committed.
+    await asyncio.shield(_save_message(pool, sid, "user", tool_results))
+
+
 async def _setup_turn(
     pool,
     sid: uuid.UUID,
@@ -795,22 +802,22 @@ async def run_turn(
                     if tool_result.status == "error":
                         tr["is_error"] = True
                     result_by_id[block.id] = tr
-
-                if stuck_msg:
-                    await _close_tool_step(pool, sid, tool_blocks, result_by_id)
-                    final_content = [{"type": "text", "text": stuck_msg}]
-                    await _save_message(pool, sid, "assistant", final_content)
-                    break
-
-                # Results go back in the same order the model issued its tool_use blocks.
-                tool_results = [result_by_id[b.id] for b in tool_blocks if b.id in result_by_id]
-
-                messages.append({"role": "user", "content": tool_results})
-                await _save_message(pool, sid, "user", tool_results)
             except BaseException:
                 # Cancelled (client gone, shutdown) or failed after the tool_use was stored.
                 await _close_tool_step(pool, sid, tool_blocks, result_by_id)
                 raise
+
+            if stuck_msg:
+                await _close_tool_step(pool, sid, tool_blocks, result_by_id)
+                final_content = [{"type": "text", "text": stuck_msg}]
+                await _save_message(pool, sid, "assistant", final_content)
+                break
+
+            # Results go back in the same order the model issued its tool_use blocks.
+            tool_results = [result_by_id[b.id] for b in tool_blocks if b.id in result_by_id]
+
+            messages.append({"role": "user", "content": tool_results})
+            await _save_tool_results(pool, sid, tool_results)
         else:
             logger.debug(f"  turn {turn}: unexpected stop_reason, bailing out")
             break
@@ -1109,11 +1116,6 @@ async def run_turn_stream(
                         "status": tool_result.status,
                         "error": tool_result.error,
                     }
-                    yield f"event: tool_done\ndata: {json.dumps(tool_done_evt)}\n\n"
-                    if tool_result.status == "success":
-                        ui_block = build_ui_block(block.name, block.input, tool_result.content)
-                        if ui_block:
-                            yield f"event: ui_block\ndata: {json.dumps(ui_block)}\n\n"
                     tr: dict[str, Any] = {
                         "type": "tool_result",
                         "tool_use_id": block.id,
@@ -1121,11 +1123,18 @@ async def run_turn_stream(
                     }
                     if tool_result.status == "error":
                         tr["is_error"] = True
+                    # Recorded before the events: a stream closed at one of these yields must
+                    # store this call's real result, not "interrupted".
                     tool_result_by_id[block.id] = tr
+                    yield f"event: tool_done\ndata: {json.dumps(tool_done_evt)}\n\n"
+                    if tool_result.status == "success":
+                        ui_block = build_ui_block(block.name, block.input, tool_result.content)
+                        if ui_block:
+                            yield f"event: ui_block\ndata: {json.dumps(ui_block)}\n\n"
 
                 if stuck_msg:
-                    await _close_tool_step(pool, sid, tool_blocks, tool_result_by_id)
                     open_step = None
+                    await _close_tool_step(pool, sid, tool_blocks, tool_result_by_id)
                     await _save_message(
                         pool, sid, "assistant", [{"type": "text", "text": stuck_msg}]
                     )
@@ -1139,8 +1148,8 @@ async def run_turn_stream(
                 ]
 
                 messages.append({"role": "user", "content": tool_results})
-                await _save_message(pool, sid, "user", tool_results)
                 open_step = None
+                await _save_tool_results(pool, sid, tool_results)
             else:
                 logger.debug(f"  stream turn {turn}: unexpected stop_reason, bailing")
                 break

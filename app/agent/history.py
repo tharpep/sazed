@@ -60,7 +60,7 @@ def _is_empty(content: Any) -> bool:
     return not content.strip() if isinstance(content, str) else not content
 
 
-def _pair_results(messages: list[Message], fixes: list[str]) -> list[Message]:
+def _pair_results(messages: list[Message], fixes: list[str], copies: list[str]) -> list[Message]:
     out: list[Message] = []
     for m in messages:
         expected = _tool_use_ids(out[-1] if out else None)
@@ -75,6 +75,10 @@ def _pair_results(messages: list[Message], fixes: list[str]) -> list[Message]:
                 others.append(b)
             elif b["tool_use_id"] in expected and b["tool_use_id"] not in kept:
                 kept[b["tool_use_id"]] = b
+            elif kept.get(b["tool_use_id"]) == b:
+                copies.append(f"dropped a second copy of tool_result {b['tool_use_id']}")
+            elif b["tool_use_id"] in kept:
+                fixes.append(f"dropped a second, different tool_result for {b['tool_use_id']}")
             else:
                 fixes.append(f"dropped tool_result {b['tool_use_id']} with no tool_use before it")
         for tid in expected:
@@ -110,12 +114,18 @@ def repair_history(messages: list[Message], session_id: Any) -> list[Message]:
     merged = merge_same_role(kept)
     if len(merged) != len(kept):
         fixes.append(f"merged {len(kept) - len(merged)} same-role message(s)")
-    paired = _pair_results(merged, fixes)
+    copies: list[str] = []
+    paired = _pair_results(merged, fixes, copies)
     # Dropping a user message that held only orphan results can leave two assistants adjacent.
     out = merge_same_role(paired)
     if len(out) != len(paired):
         fixes.append(f"merged {len(paired) - len(out)} same-role message(s)")
-    if not fixes:
+    if not fixes and not copies:
         return messages
-    logger.warning(f"session {session_id}: repaired history: {'; '.join(fixes)}")
+    if fixes:
+        logger.warning(f"session {session_id}: repaired history: {'; '.join(fixes + copies)}")
+    else:
+        # An identical second row comes from a cancel landing while the results insert commits;
+        # nothing the model sees changes, so it is not worth a warning on every later turn.
+        logger.info(f"session {session_id}: repaired history: {'; '.join(copies)}")
     return out
