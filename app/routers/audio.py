@@ -99,6 +99,29 @@ async def synthesize_speech(body: SpeechRequest):
     raise HTTPException(status_code=400, detail=f"Unsupported TTS engine: {engine}")
 
 
+# The Display posts 16 kHz mono 16-bit WAV: 32000 bytes per second after the 44-byte header.
+WAV_BYTES_PER_SECOND = 32000
+# Parakeet measured ~0.19 s per second of audio on CT 100; 0.4 leaves about 2x headroom.
+PRIMARY_SECONDS_PER_AUDIO_SECOND = 0.4
+
+
+def primary_timeout_seconds(content_length: int) -> float:
+    audio_seconds = max(content_length - 44, 0) / WAV_BYTES_PER_SECOND
+    return max(
+        settings.stt_primary_timeout_floor_seconds,
+        audio_seconds * PRIMARY_SECONDS_PER_AUDIO_SECOND,
+    )
+
+
+def _reply_text(resp: httpx.Response) -> str | None:
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    text = body.get("text") if isinstance(body, dict) else None
+    return text if isinstance(text, str) else None
+
+
 @router.post("/transcribe", response_model=TranscribeResponse)
 async def transcribe_audio(request: Request):
     content = await request.body()
@@ -110,32 +133,32 @@ async def transcribe_audio(request: Request):
     files = {"file": ("audio.wav", content, content_type)}
 
     if settings.stt_primary_url:
-        # The primary gets a short timeout so a hung engine costs one utterance a few seconds,
-        # not the client's 30 s; any failure falls through to Whisper.
+        # The primary's timeout follows the clip length so a hung engine costs one utterance a
+        # few seconds, not the client's 30 s; any failure or unusable reply falls to Whisper.
+        primary = settings.stt_primary_model or settings.stt_primary_url
         start = time.monotonic()
         try:
             resp = await client.post(
                 f"{settings.stt_primary_url}/audio/transcriptions",
                 files=files,
                 data={"model": settings.stt_primary_model, "prompt": settings.whisper_stt_prompt},
-                timeout=settings.stt_primary_timeout_seconds,
+                timeout=primary_timeout_seconds(len(content)),
             )
-            if resp.status_code == 200:
+            text = _reply_text(resp) if resp.status_code == 200 else None
+            if text is not None:
                 logger.info(
-                    "stt answered by %s in %d ms",
-                    settings.stt_primary_model,
-                    (time.monotonic() - start) * 1000,
+                    "stt answered by %s in %d ms", primary, (time.monotonic() - start) * 1000
                 )
-                return TranscribeResponse(text=resp.json().get("text", "").strip())
+                return TranscribeResponse(text=text.strip())
             logger.warning(
-                "stt primary %s returned %d, falling back to whisper",
-                settings.stt_primary_model,
+                "stt primary %s gave no transcript (status %d), falling back to whisper",
+                primary,
                 resp.status_code,
             )
-        except (httpx.RequestError, ValueError) as exc:
+        except httpx.RequestError as exc:
             logger.warning(
                 "stt primary %s failed (%s), falling back to whisper",
-                settings.stt_primary_model,
+                primary,
                 type(exc).__name__,
             )
 

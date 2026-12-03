@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.main import app
+from app.routers.audio import primary_timeout_seconds
 
 
 @pytest.fixture
@@ -115,15 +116,25 @@ async def test_transcribe_audio_success(client, monkeypatch):
 
 PARAKEET_URL = "http://parakeet.test/v1"
 PARAKEET_MODEL = "istupakov/parakeet-tdt-0.6b-v2-onnx"
+PRIMARY_ENDPOINT = f"{PARAKEET_URL}/audio/transcriptions"
+AUDIO = b"RIFF....WAVE"
+NOT_JSON = object()
 
 
 class _SttResponse:
-    def __init__(self, status_code, text=""):
+    def __init__(self, status_code, body):
         self.status_code = status_code
-        self.text = text
+        self.body = body
+        self.text = str(body)
 
     def json(self):
-        return {"text": f" {self.text} "}
+        if self.body is NOT_JSON:
+            raise ValueError("not json")
+        return self.body
+
+
+def _said(text):
+    return _SttResponse(200, {"text": f" {text} "})
 
 
 def _record_posts(monkeypatch, answer):
@@ -140,70 +151,92 @@ def _record_posts(monkeypatch, answer):
     return calls
 
 
-def _use_parakeet_first(monkeypatch):
+def _primary_then_whisper(monkeypatch, primary_reply):
     monkeypatch.setattr(settings, "stt_primary_url", PARAKEET_URL)
     monkeypatch.setattr(settings, "stt_primary_model", PARAKEET_MODEL)
 
+    def answer(url):
+        if url == PRIMARY_ENDPOINT:
+            if isinstance(primary_reply, Exception):
+                raise primary_reply
+            return primary_reply
+        return _said("from whisper")
+
+    return _record_posts(monkeypatch, answer)
+
 
 def _transcribe(client):
-    return client.post(
-        "/audio/transcribe", content=b"RIFF....WAVE", headers={"content-type": "audio/wav"}
-    )
+    return client.post("/audio/transcribe", content=AUDIO, headers={"content-type": "audio/wav"})
+
+
+def _assert_fell_back(resp, calls):
+    assert resp.status_code == 200
+    assert resp.json() == {"text": "from whisper"}
+    assert [c["url"] for c in calls] == [
+        PRIMARY_ENDPOINT,
+        f"{settings.whisper_stt_url}/audio/transcriptions",
+    ]
+    assert calls[1]["files"]["file"][1] == AUDIO
+    assert calls[1]["data"]["model"] == settings.whisper_stt_model
 
 
 def test_transcribe_defaults_make_one_whisper_call(client, monkeypatch):
     """Proves the default settings send exactly one request, to Whisper, as before this change."""
-    calls = _record_posts(monkeypatch, lambda url: _SttResponse(200, "from whisper"))
+    calls = _record_posts(monkeypatch, lambda url: _said("from whisper"))
     resp = _transcribe(client)
     assert resp.json() == {"text": "from whisper"}
     assert len(calls) == 1
     assert calls[0]["url"] == f"{settings.whisper_stt_url}/audio/transcriptions"
-    assert calls[0]["data"]["model"] == "systran/faster-whisper-base.en"
+    assert calls[0]["data"] == {
+        "model": "systran/faster-whisper-base.en",
+        "prompt": settings.whisper_stt_prompt,
+    }
+    assert calls[0]["files"] == {"file": ("audio.wav", AUDIO, "audio/wav")}
     assert "timeout" not in calls[0]
 
 
 def test_transcribe_primary_answers_without_whisper(client, monkeypatch):
-    """Proves a working primary answers alone, with its model and the short timeout."""
-    _use_parakeet_first(monkeypatch)
-    calls = _record_posts(monkeypatch, lambda url: _SttResponse(200, "from parakeet"))
+    """Proves a working primary answers alone, with its model and the floor timeout."""
+    calls = _primary_then_whisper(monkeypatch, _said("from parakeet"))
     resp = _transcribe(client)
     assert resp.json() == {"text": "from parakeet"}
     assert len(calls) == 1
-    assert calls[0]["url"] == f"{PARAKEET_URL}/audio/transcriptions"
+    assert calls[0]["url"] == PRIMARY_ENDPOINT
     assert calls[0]["data"]["model"] == PARAKEET_MODEL
-    assert calls[0]["timeout"] == settings.stt_primary_timeout_seconds
+    assert calls[0]["timeout"] == settings.stt_primary_timeout_floor_seconds
+
+
+def test_transcribe_primary_empty_transcript_is_an_answer(client, monkeypatch):
+    """Proves an empty transcript from the primary is returned with no Whisper call."""
+    calls = _primary_then_whisper(monkeypatch, _SttResponse(200, {"text": ""}))
+    resp = _transcribe(client)
+    assert resp.json() == {"text": ""}
+    assert len(calls) == 1
 
 
 def test_transcribe_primary_error_falls_back_to_whisper(client, monkeypatch):
-    """Proves a non-200 from the primary is answered by Whisper."""
-    _use_parakeet_first(monkeypatch)
-    calls = _record_posts(
-        monkeypatch,
-        lambda url: _SttResponse(500, "boom")
-        if url.startswith(PARAKEET_URL)
-        else _SttResponse(200, "from whisper"),
-    )
-    resp = _transcribe(client)
-    assert resp.status_code == 200
-    assert resp.json() == {"text": "from whisper"}
-    assert [c["url"] for c in calls] == [
-        f"{PARAKEET_URL}/audio/transcriptions",
-        f"{settings.whisper_stt_url}/audio/transcriptions",
-    ]
+    """Proves a non-200 from the primary is answered by Whisper with the same audio."""
+    calls = _primary_then_whisper(monkeypatch, _SttResponse(500, "boom"))
+    _assert_fell_back(_transcribe(client), calls)
 
 
 def test_transcribe_primary_timeout_falls_back_to_whisper(client, monkeypatch):
-    """Proves a primary timeout is answered by Whisper."""
-    _use_parakeet_first(monkeypatch)
+    """Proves a primary timeout is answered by Whisper with the same audio."""
+    calls = _primary_then_whisper(monkeypatch, httpx.ReadTimeout("slow"))
+    _assert_fell_back(_transcribe(client), calls)
 
-    def answer(url):
-        if url.startswith(PARAKEET_URL):
-            raise httpx.ReadTimeout("slow")
-        return _SttResponse(200, "from whisper")
 
-    calls = _record_posts(monkeypatch, answer)
-    resp = _transcribe(client)
-    assert resp.status_code == 200
-    assert resp.json() == {"text": "from whisper"}
-    assert len(calls) == 2
-    assert calls[1]["data"]["model"] == settings.whisper_stt_model
+@pytest.mark.parametrize(
+    "body", [NOT_JSON, ["a list"], {"text": None}, {"no_text": "x"}, "a string"]
+)
+def test_transcribe_primary_unusable_reply_falls_back_to_whisper(client, monkeypatch, body):
+    """Proves a 200 from the primary without a string `text` field is answered by Whisper."""
+    calls = _primary_then_whisper(monkeypatch, _SttResponse(200, body))
+    _assert_fell_back(_transcribe(client), calls)
+
+
+def test_primary_timeout_scales_with_clip_length():
+    """Proves short clips get the floor and long clips 0.4 s per second of 16 kHz audio."""
+    floor = settings.stt_primary_timeout_floor_seconds
+    assert primary_timeout_seconds(44 + 3 * 32000) == floor
+    assert primary_timeout_seconds(44 + 30 * 32000) == pytest.approx(12.0)
