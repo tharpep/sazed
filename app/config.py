@@ -21,6 +21,13 @@ class Settings(BaseSettings):
     default_tts_voice: str = "am_adam"
     whisper_stt_url: str = "http://192.168.50.117:8008/v1"
     whisper_stt_prompt: str = "Hey Sazed, Pryce."
+    whisper_stt_model: str = "systran/faster-whisper-base.en"
+    # Optional first-try speech-to-text engine with the same OpenAI-style API (e.g. Parakeet);
+    # empty means Whisper only. On error or timeout the request falls back to Whisper.
+    # Widen the Display's wake match before setting it: Parakeet writes "Sazd" for "Sazed".
+    stt_primary_url: str = ""
+    stt_primary_model: str = ""
+    stt_primary_timeout_floor_seconds: float = 5.0
 
     # Anthropic
     anthropic_api_key: str = ""

@@ -1,3 +1,5 @@
+import logging
+import time
 from collections.abc import AsyncIterator
 from typing import Literal
 
@@ -8,6 +10,8 @@ from pydantic import BaseModel
 
 from app.config import settings
 from app.http_client import get_client
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -95,6 +99,29 @@ async def synthesize_speech(body: SpeechRequest):
     raise HTTPException(status_code=400, detail=f"Unsupported TTS engine: {engine}")
 
 
+# The Display posts 16 kHz mono 16-bit WAV: 32000 bytes per second after the 44-byte header.
+WAV_BYTES_PER_SECOND = 32000
+# Parakeet measured ~0.19 s per second of audio on CT 100; 0.4 leaves about 2x headroom.
+PRIMARY_SECONDS_PER_AUDIO_SECOND = 0.4
+
+
+def primary_timeout_seconds(content_length: int) -> float:
+    audio_seconds = max(content_length - 44, 0) / WAV_BYTES_PER_SECOND
+    return max(
+        settings.stt_primary_timeout_floor_seconds,
+        audio_seconds * PRIMARY_SECONDS_PER_AUDIO_SECOND,
+    )
+
+
+def _reply_text(resp: httpx.Response) -> str | None:
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    text = body.get("text") if isinstance(body, dict) else None
+    return text if isinstance(text, str) else None
+
+
 @router.post("/transcribe", response_model=TranscribeResponse)
 async def transcribe_audio(request: Request):
     content = await request.body()
@@ -103,12 +130,41 @@ async def transcribe_audio(request: Request):
 
     content_type = request.headers.get("content-type", "audio/wav")
     client = get_client()
-    url = f"{settings.whisper_stt_url}/audio/transcriptions"
     files = {"file": ("audio.wav", content, content_type)}
-    data = {
-        "model": "systran/faster-whisper-base.en",
-        "prompt": settings.whisper_stt_prompt,
-    }
+
+    if settings.stt_primary_url:
+        # The primary's timeout follows the clip length so a hung engine costs one utterance a
+        # few seconds, not the client's 30 s; any failure or unusable reply falls to Whisper.
+        primary = settings.stt_primary_model or settings.stt_primary_url
+        start = time.monotonic()
+        try:
+            resp = await client.post(
+                f"{settings.stt_primary_url}/audio/transcriptions",
+                files=files,
+                data={"model": settings.stt_primary_model, "prompt": settings.whisper_stt_prompt},
+                timeout=primary_timeout_seconds(len(content)),
+            )
+            text = _reply_text(resp) if resp.status_code == 200 else None
+            if text is not None:
+                logger.info(
+                    "stt answered by %s in %d ms", primary, (time.monotonic() - start) * 1000
+                )
+                return TranscribeResponse(text=text.strip())
+            logger.warning(
+                "stt primary %s gave no transcript (status %d), falling back to whisper",
+                primary,
+                resp.status_code,
+            )
+        except httpx.RequestError as exc:
+            logger.warning(
+                "stt primary %s failed (%s), falling back to whisper",
+                primary,
+                type(exc).__name__,
+            )
+
+    url = f"{settings.whisper_stt_url}/audio/transcriptions"
+    data = {"model": settings.whisper_stt_model, "prompt": settings.whisper_stt_prompt}
+    start = time.monotonic()
     try:
         resp = await client.post(url, files=files, data=data)
     except httpx.TimeoutException:
@@ -118,6 +174,9 @@ async def transcribe_audio(request: Request):
 
     if resp.status_code != 200:
         raise HTTPException(status_code=resp.status_code, detail=resp.text)
+    logger.info(
+        "stt answered by %s in %d ms", settings.whisper_stt_model, (time.monotonic() - start) * 1000
+    )
     result = resp.json()
     return TranscribeResponse(text=result.get("text", "").strip())
 
