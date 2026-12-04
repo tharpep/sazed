@@ -401,14 +401,26 @@ async def _close_tool_step(
     results = [result_by_id.get(b.id) or interrupted_result(b.id) for b in tool_blocks]
     # Shielded: a cancelled ASGI scope cancels every later await, and this row is what keeps the
     # stored history valid for the next turn.
-    await asyncio.shield(_save_message(pool, sid, "user", results))
+    await _write_through_cancel(_save_message(pool, sid, "user", results))
 
 
 async def _save_tool_results(pool, sid: uuid.UUID, tool_results: list[dict[str, Any]]) -> None:
     """Store a step's results; once started, the write finishes even if the turn is cancelled."""
     # Shielded so the caller can mark the step closed before awaiting: a cancel here must not
     # make the cleanup write a second copy of a row that is already being committed.
-    await asyncio.shield(_save_message(pool, sid, "user", tool_results))
+    await _write_through_cancel(_save_message(pool, sid, "user", tool_results))
+
+
+async def _write_through_cancel(write) -> None:
+    """Finish a row write even if the turn is cancelled, and hold the cancel until it lands."""
+    task = asyncio.ensure_future(write)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # The turn releases its writer lease right after this cancel goes on; the next writer's
+        # rows must not land before this one.
+        await asyncio.wait({task})
+        raise
 
 
 async def _setup_turn(

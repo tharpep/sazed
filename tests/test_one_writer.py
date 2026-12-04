@@ -464,3 +464,27 @@ async def test_stopping_a_stopping_turn_again_lets_its_cleanup_finish():
     with pytest.raises(asyncio.CancelledError):
         await settled(task)
     assert log == ["old: interrupted tool_result", "old: cleanup finished", "C"]
+
+
+async def test_a_cancelled_turn_lets_go_only_after_its_last_row_lands(env, monkeypatch):
+    """Pins loop._write_through_cancel: with a bare shield the cancelled turn releases its lease
+    while its tool_result row is still being written, and the next turn's row lands first."""
+    rows, _, _ = env
+    save = loop._save_message
+    writing = asyncio.Event()
+
+    async def slow_result_save(pool, sid, role, content):
+        if role == "user" and not isinstance(content, str) and not writing.is_set():
+            writing.set()
+            await asyncio.sleep(0.05)
+        await save(pool, sid, role, content)
+
+    monkeypatch.setattr(loop, "_save_message", slow_result_save)
+    first = started_task(stream("A", device="pixel"))
+    await writing.wait()
+
+    second = await stream("B", device="pixel")
+
+    await settled(first)
+    assert any("answer B" in c for c in second)
+    assert rows == block("A")[:3] + block("B")
