@@ -60,16 +60,22 @@ _CONFIRMATION_PROMPT = (
 )
 
 
-async def _handle_pending_actions(pool, sid: uuid.UUID, user_message: str) -> str | None:
-    """Settle this session's pending confirmations from the user's reply.
+def _may_settle(asked_on: str | None, reply_from: str | None) -> bool:
+    return asked_on is None or asked_on == reply_from
 
-    A plain yes runs them and a plain no cancels them; either returns the response for the turn.
-    Any other reply cancels them too (a missed yes is cheap, a wrong one isn't) but returns None, so
-    the turn goes on and the agent answers it: "what would that do?" gets an answer, and "yes but
-    change the title" lets it call the tool again, which asks again. None also means nothing was
-    pending.
-    """
-    # Expire stale pending actions (older than 10 min)
+
+async def _park_for_confirmation(pool, sid: uuid.UUID, block, device: str | None) -> None:
+    await pool.execute(
+        "INSERT INTO pending_actions (session_id, tool_name, tool_input, device)"
+        " VALUES ($1, $2, $3, $4)",
+        sid, block.name, json.dumps(block.input), device,
+    )
+
+
+async def _handle_pending_actions(
+    pool, sid: uuid.UUID, user_message: str, device: str | None
+) -> str | None:
+    """Settle what this reply may answer; pinned by tests/test_pending_confirmation.py."""
     await pool.execute(
         "UPDATE pending_actions SET status = 'expired' "
         "WHERE session_id = $1 AND status = 'pending' "
@@ -77,11 +83,15 @@ async def _handle_pending_actions(pool, sid: uuid.UUID, user_message: str) -> st
         sid,
     )
 
-    rows = await pool.fetch(
-        "SELECT id, tool_name, tool_input FROM pending_actions "
-        "WHERE session_id = $1 AND status = 'pending' ORDER BY created_at",
-        sid,
-    )
+    rows = [
+        row
+        for row in await pool.fetch(
+            "SELECT id, tool_name, tool_input, device FROM pending_actions "
+            "WHERE session_id = $1 AND status = 'pending' ORDER BY created_at",
+            sid,
+        )
+        if _may_settle(row["device"], device)
+    ]
     if not rows:
         return None
 
@@ -661,7 +671,7 @@ async def run_turn(
                 await truncate_session_from_user_message(session_id, edit_index)
             return await _run_turn_body(
                 session_id, user_message, mode, timezone, location, interactive, session_type,
-                screen,
+                screen, device,
             )
 
     # Its own task, so a newer message cancels this turn and not the request awaiting it.
@@ -683,6 +693,7 @@ async def _run_turn_body(
     interactive: bool,
     session_type: str,
     screen: list[str] | None,
+    device: str | None,
 ) -> tuple[str, str]:
     pool = get_pool()
     sid = uuid.UUID(session_id)
@@ -697,7 +708,7 @@ async def _run_turn_body(
 
     # Layer A: resolve any pending confirmation before running the agent loop
     if interactive and settings.confirmation_required:
-        pending_response = await _handle_pending_actions(pool, sid, user_message)
+        pending_response = await _handle_pending_actions(pool, sid, user_message, device)
         if pending_response is not None:
             await _save_message(
                 pool, sid, "assistant", [{"type": "text", "text": pending_response}]
@@ -780,11 +791,7 @@ async def _run_turn_body(
 
                 # Layer A: gate sensitive tools — insert pending rows, return confirmation prompt
                 for block in pending_blocks:
-                    await pool.execute(
-                        "INSERT INTO pending_actions (session_id, tool_name, tool_input)"
-                        " VALUES ($1, $2, $3)",
-                        sid, block.name, json.dumps(block.input),
-                    )
+                    await _park_for_confirmation(pool, sid, block, device)
                     logger.info(f"  turn {turn}: gated '{block.name}' — awaiting confirmation")
                     result_by_id[block.id] = {
                         "type": "tool_result",
@@ -934,7 +941,7 @@ async def run_turn_stream(
                     await truncate_session_from_user_message(session_id, edit_index)
                 async for chunk in _run_turn_stream_body(
                     session_id, user_message, mode, timezone, location, interactive,
-                    session_type, request, screen,
+                    session_type, request, screen, device,
                 ):
                     queue.put_nowait(chunk)
         except writer.ConversationBusy:
@@ -993,6 +1000,7 @@ async def _run_turn_stream_body(
     session_type: str,
     request: Request | None,
     screen: list[str] | None,
+    device: str | None,
 ) -> AsyncIterator[str]:
     """
     Run one user turn through the agent loop, yielding SSE-formatted strings.
@@ -1034,7 +1042,7 @@ async def _run_turn_stream_body(
 
         # Layer A: resolve any pending confirmation before running the agent loop
         if interactive and settings.confirmation_required:
-            pending_response = await _handle_pending_actions(pool, sid, user_message)
+            pending_response = await _handle_pending_actions(pool, sid, user_message, device)
             if pending_response is not None:
                 await _save_message(
                     pool, sid, "assistant", [{"type": "text", "text": pending_response}]
@@ -1153,11 +1161,7 @@ async def _run_turn_stream_body(
                 # Layer A: gate sensitive tools — emit awaiting_confirmation events
                 for block in pending_blocks:
                     yield f"event: tool_start\ndata: {json.dumps({'name': block.name})}\n\n"
-                    await pool.execute(
-                        "INSERT INTO pending_actions (session_id, tool_name, tool_input)"
-                        " VALUES ($1, $2, $3)",
-                        sid, block.name, json.dumps(block.input),
-                    )
+                    await _park_for_confirmation(pool, sid, block, device)
                     logger.info(
                         f"  stream turn {turn}: gated '{block.name}' — awaiting confirmation"
                     )
@@ -1330,6 +1334,11 @@ async def truncate_session_from_user_message(session_id: str, message_index: int
     )
     await pool.execute(
         "UPDATE sessions SET context_summary = NULL, summarized_through = 0 WHERE id = $1", sid
+    )
+    await pool.execute(
+        "UPDATE pending_actions SET status = 'rejected' "
+        "WHERE session_id = $1 AND status = 'pending'",
+        sid,
     )
 
 

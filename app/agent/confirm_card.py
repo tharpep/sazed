@@ -1,8 +1,4 @@
-"""The card shown when a sensitive tool pauses for confirmation.
-
-Built from the tool name and its input in code. The answer is still the user's next message
-("yes" or "no"), settled by the pending_actions gate in loop.py.
-"""
+"""The card shown when a sensitive tool pauses for confirmation."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
