@@ -128,6 +128,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[audio.ENGINE_HEADER],
 )
 
 # Health is public; all other routes require API key when API_KEY is set
