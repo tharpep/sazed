@@ -31,7 +31,7 @@ flowchart TB
 
         subgraph AGENT["  Agent Core  "]
             loop["agent/loop.py\nrun_turn  ·  run_turn_stream\nmax 20 turns per request"]
-            tools_reg["agent/tools.py\nTOOLS registry — ToolDef dataclass\nexecute_tool  ·  get_tool_schemas\npath param interpolation"]
+            tools_reg["agent/tools.py\nTOOLS registry — ToolDef dataclass\nexecute_tool  ·  CHAT_TOOLS\npath param interpolation"]
             session["agent/session.py\nload / save messages\npost-session fact extraction\n+ summarization via Haiku"]
             memory["agent/memory.py\nload_memory  ·  upsert_fact\nformat_for_prompt\ngrouped by fact_type"]
         end
@@ -118,7 +118,7 @@ flowchart TB
 | **1. Session** | `INSERT INTO sessions … ON CONFLICT DO NOTHING`. Load all prior `messages` ordered by timestamp. |
 | **2. Prompt** | System: base prompt + every stored fact (`format_for_prompt(load_prompt_memory())`, grouped by `fact_type`, capped per type), both cached for 1h. |
 | **3. Model select** | Sonnet; Opus for the rest of the turn once Sonnet calls `request_escalation`. |
-| **4. LLM call** | `AsyncAnthropic.messages.create(tools=get_tool_schemas(), max_tokens=4096)`. Streaming variant uses `client.messages.stream`. |
+| **4. LLM call** | `AsyncAnthropic.messages.create(tools=CHAT_TOOLS, max_tokens=4096)`, the same fixed list on every call. Streaming variant uses `client.messages.stream`. |
 | **5. tool_use** | For each `tool_use` block: `execute_tool(name, input)` → INTERNAL (`_execute_internal`) or gateway HTTP call. Result appended as `tool_result`. |
 | **6. Persist** | Each assistant turn + tool results saved to `messages` immediately. |
 | **7. Loop** | Repeat until `stop_reason = end_turn` or `agent_max_turns` (20) exceeded. |

@@ -151,7 +151,7 @@ app/
   db.py                — asyncpg pool init/close/get
   agent/
     loop.py            — Agent loop: memory + session → LLM → tools → response; run_turn + run_turn_stream
-    tools.py           — TOOLS list, get_tool_schemas(), execute_tool(), _execute_internal()
+    tools.py           — TOOLS list, CHAT_TOOLS, execute_tool(), _execute_internal()
     memory.py          — agent_memory store, prompt formatting, upsert_fact
     self_sheet.py      — the self sheet: typed record, render, versioned save, seed fallback
     session.py         — load/save messages, context compression, post-session fact extraction + summary + KB ingestion
