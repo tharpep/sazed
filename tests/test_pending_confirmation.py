@@ -2,33 +2,50 @@
 unqualified yes runs it. The replies below include the ones the old prefix regex wrongly ran."""
 
 import json
+import re
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from app.agent import loop
+from app.config import settings
+from tests.test_conversational_cards import FakeStream, _response, _tool_use
 
 SID = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+DESK = "console:desk"
+PIXEL = "display:pixel"
+MIGRATION = Path(__file__).parent.parent / "app" / "migrations" / "045_pending_action_device.sql"
 
 
 class FakePool:
     def __init__(self, rows):
-        self.rows, self.statements = rows, []
+        self.rows, self.statements, self.calls = rows, [], []
 
     async def execute(self, sql, *args):
         self.statements.append(sql)
+        self.calls.append((sql, args))
 
     async def fetch(self, sql, *args):
         return self.rows
 
 
+def _asked(device: str | None, vmid: int = 1) -> dict:
+    return {
+        "id": uuid.uuid4(),
+        "tool_name": "restart_container",
+        "tool_input": json.dumps({"id": vmid}),
+        "device": device,
+    }
+
+
 @pytest.fixture
-def pending(monkeypatch):
-    ran = []
+def ran(monkeypatch):
+    calls = []
 
     async def fake_execute_tool(name, tool_input):
-        ran.append((name, tool_input))
+        calls.append((name, tool_input))
         return SimpleNamespace(content="done", status="success", error=None, duration_ms=1)
 
     def no_model():
@@ -36,16 +53,20 @@ def pending(monkeypatch):
 
     monkeypatch.setattr(loop, "execute_tool", fake_execute_tool)
     monkeypatch.setattr(loop, "get_client", no_model)
-    row = {
-        "id": uuid.uuid4(),
-        "tool_name": "restart_container",
-        "tool_input": json.dumps({"id": 1}),
-    }
-    return FakePool([row]), ran
+    return calls
+
+
+@pytest.fixture
+def pending(ran):
+    return FakePool([_asked(DESK)]), ran
 
 
 def _rejected(pool: FakePool) -> bool:
     return any("status = 'rejected'" in sql for sql in pool.statements)
+
+
+def _confirmed(pool: FakePool) -> bool:
+    return any("status = 'confirmed'" in sql for sql in pool.statements)
 
 
 @pytest.mark.parametrize(
@@ -55,7 +76,7 @@ def _rejected(pool: FakePool) -> bool:
 )  # fmt: skip
 async def test_a_plain_yes_runs_the_action(pending, reply):
     pool, ran = pending
-    assert await loop._handle_pending_actions(pool, SID, reply) == "Confirmed. done"
+    assert await loop._handle_pending_actions(pool, SID, reply, DESK) == "Confirmed. done"
     assert ran == [("restart_container", {"id": 1})]
     assert not _rejected(pool)
 
@@ -65,7 +86,7 @@ async def test_a_plain_yes_runs_the_action(pending, reply):
 )
 async def test_a_plain_no_cancels_with_no_turn(pending, reply):
     pool, ran = pending
-    assert await loop._handle_pending_actions(pool, SID, reply) == "Action cancelled."
+    assert await loop._handle_pending_actions(pool, SID, reply, DESK) == "Action cancelled."
     assert ran == [] and _rejected(pool)
 
 
@@ -89,12 +110,134 @@ async def test_a_plain_no_cancels_with_no_turn(pending, reply):
 )
 async def test_anything_else_cancels_and_goes_on_to_the_agent(pending, reply):
     pool, ran = pending
-    assert await loop._handle_pending_actions(pool, SID, reply) is None
+    assert await loop._handle_pending_actions(pool, SID, reply, DESK) is None
     assert ran == [] and _rejected(pool)
 
 
-async def test_nothing_pending_changes_nothing(pending):
-    _, ran = pending
+async def test_nothing_pending_changes_nothing(ran):
     pool = FakePool([])
-    assert await loop._handle_pending_actions(pool, SID, "yes") is None
+    assert await loop._handle_pending_actions(pool, SID, "yes", DESK) is None
     assert ran == [] and not _rejected(pool)
+
+
+@pytest.mark.parametrize(
+    ("reply", "answer"),
+    [
+        ("yes", loop._ASKED_ELSEWHERE),
+        ("no", "Action cancelled."),
+        ("what is the weather?", None),
+    ],
+)
+@pytest.mark.parametrize("reply_from", [PIXEL, None])
+async def test_a_reply_from_another_device_cancels_and_never_runs(
+    pending, reply, answer, reply_from
+):
+    pool, ran = pending
+    assert await loop._handle_pending_actions(pool, SID, reply, reply_from) == answer
+    assert ran == [] and _rejected(pool) and not _confirmed(pool)
+
+
+async def test_a_confirmation_expires_whatever_device_the_next_message_comes_from(pending):
+    pool, _ = pending
+    await loop._handle_pending_actions(pool, SID, "hello", PIXEL)
+    assert [args for sql, args in pool.calls if "status = 'expired'" in sql] == [(SID,)]
+
+
+@pytest.mark.parametrize("reply_from", [DESK, PIXEL, None])
+async def test_a_confirmation_asked_with_no_device_is_answered_from_any(ran, reply_from):
+    pool = FakePool([_asked(None)])
+    assert await loop._handle_pending_actions(pool, SID, "yes", reply_from) == "Confirmed. done"
+    assert ran == [("restart_container", {"id": 1})]
+
+    pool = FakePool([_asked(None)])
+    assert await loop._handle_pending_actions(pool, SID, "no", reply_from) == "Action cancelled."
+    assert _rejected(pool)
+
+
+async def test_a_yes_runs_only_what_its_own_device_asked(ran):
+    desk, pixel = _asked(DESK, 1), _asked(PIXEL, 2)
+    pool = FakePool([desk, pixel])
+    assert await loop._handle_pending_actions(pool, SID, "yes", PIXEL) == "Confirmed. done"
+    assert ran == [("restart_container", {"id": 2})]
+    confirmed = [args for sql, args in pool.calls if "status = 'confirmed'" in sql]
+    assert confirmed == [(pixel["id"],)]
+    rejected = [args for sql, args in pool.calls if "status = 'rejected'" in sql]
+    assert rejected == [([desk["id"]],)]
+
+
+async def test_a_no_cancels_what_every_device_asked(ran):
+    desk, pixel = _asked(DESK, 1), _asked(PIXEL, 2)
+    pool = FakePool([desk, pixel])
+    assert await loop._handle_pending_actions(pool, SID, "no", DESK) == "Action cancelled."
+    rejected = [args for sql, args in pool.calls if "status = 'rejected'" in sql]
+    assert rejected == [([desk["id"], pixel["id"]],)]
+    assert ran == []
+
+
+class GatedClient:
+    """Calls one sensitive tool, then asks for the confirmation."""
+
+    def __init__(self) -> None:
+        self.messages = self
+        self.replies = [
+            _response("tool_use", _tool_use("restart_container", {"vmid": 104})),
+            _response("end_turn", SimpleNamespace(type="text", text="Say yes to confirm.")),
+        ]
+
+    async def create(self, **kwargs):
+        return self.replies.pop(0)
+
+    def stream(self, **kwargs):
+        return FakeStream(self.replies.pop(0))
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+@pytest.mark.parametrize("device", [DESK, None])
+async def test_the_gate_stores_the_device_that_asked(monkeypatch, streamed, device):
+    pool, client = FakePool([]), GatedClient()
+
+    async def noop(*args, **kwargs):
+        return None
+
+    async def setup_turn(*args, **kwargs):
+        return [{"role": "user", "content": "restart it"}], [], []
+
+    monkeypatch.setattr(loop, "get_pool", lambda: pool)
+    monkeypatch.setattr(loop, "_setup_turn", setup_turn)
+    monkeypatch.setattr(loop, "_save_message", noop)
+    monkeypatch.setattr(loop, "_save_assistant", noop)
+    monkeypatch.setattr(loop, "_finalize_turn", noop)
+    monkeypatch.setattr(loop, "get_client", lambda: client)
+    monkeypatch.setattr(settings, "llm_cost_tracking", False)
+
+    if streamed:
+        async for _ in loop.run_turn_stream(str(SID), "restart it", device=device):
+            pass
+    else:
+        await loop.run_turn(str(SID), "restart it", device=device)
+
+    parked = [args for sql, args in pool.calls if "INSERT INTO pending_actions" in sql]
+    assert parked == [(SID, "restart_container", json.dumps({"vmid": 104}), device)]
+
+
+def test_the_migration_adds_an_optional_device_and_can_run_twice():
+    sql = re.sub(r"--[^\n]*", "", MIGRATION.read_text(encoding="utf-8"))
+    assert " ".join(sql.split()) == (
+        "ALTER TABLE pending_actions ADD COLUMN IF NOT EXISTS device TEXT;"
+    )
+
+
+async def test_an_edit_rejects_every_pending_confirmation_whatever_its_device(monkeypatch):
+    pool = FakePool([])
+
+    async def cutoff(session_id, message_index):
+        return None
+
+    monkeypatch.setattr(loop, "get_pool", lambda: pool)
+    monkeypatch.setattr(loop, "edit_cutoff", cutoff)
+    await loop.truncate_session_from_user_message(str(SID), 0)
+
+    rejects = [(sql, args) for sql, args in pool.calls if "status = 'rejected'" in sql]
+    assert len(rejects) == 1
+    sql, args = rejects[0]
+    assert "device" not in sql and args == (SID,)
