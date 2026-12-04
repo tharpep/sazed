@@ -22,12 +22,14 @@ SAZED = "sazed"
 LEASE_TTL_S = 30.0
 HEARTBEAT_S = 10.0
 # A healthy turn ends well inside this (each LLM call times out at turn_timeout_seconds); past it
-# the heartbeat stops renewing, so a hung turn's lease runs out within one TTL.
+# the heartbeat stops the turn, before its row can lapse to another holder.
 LEASE_MAX_S = 1200.0
 USER_WAIT_S = 120.0
 SAZED_WAIT_S = LEASE_MAX_S + 2 * LEASE_TTL_S
 # How often a waiter re-reads the row while another process holds it.
 POLL_S = 1.0
+# How long a takeover waits for a stopped turn's cleanup writes before writing anyway.
+TAKEOVER_WAIT_S = 10.0
 
 
 class ConversationBusy(Exception):
@@ -68,7 +70,11 @@ class PgLeaseStore:
              WHERE l.expires_at < NOW() OR l.holder = EXCLUDED.holder
             RETURNING holder
             """,
-            lease.session_id, lease.token, lease.device, lease.kind, LEASE_TTL_S,
+            lease.session_id,
+            lease.token,
+            lease.device,
+            lease.kind,
+            LEASE_TTL_S,
         )
         return holder == lease.token
 
@@ -77,14 +83,17 @@ class PgLeaseStore:
             "UPDATE conversation_leases SET heartbeat_at = NOW(),"
             " expires_at = NOW() + make_interval(secs => $3)"
             " WHERE session_id = $1 AND holder = $2",
-            lease.session_id, lease.token, LEASE_TTL_S,
+            lease.session_id,
+            lease.token,
+            LEASE_TTL_S,
         )
         return status != "UPDATE 0"
 
     async def release(self, lease: Lease) -> None:
         await get_pool().execute(
             "DELETE FROM conversation_leases WHERE session_id = $1 AND holder = $2",
-            lease.session_id, lease.token,
+            lease.session_id,
+            lease.token,
         )
 
 
@@ -115,6 +124,10 @@ def _now() -> float:
 
 
 def _stop(lease: Lease, reason: str) -> None:
+    # Once only: a second cancel would cut short the shielded cleanup writes of a turn that is
+    # already stopping.
+    if lease.stopped:
+        return
     lease.stopped = reason
     if lease.task is not None and not lease.task.done():
         lease.task.cancel()
@@ -136,11 +149,23 @@ async def _release_row(lease: Lease) -> None:
 
 
 async def _take_over_from(conv: _Conversation, holder: Lease) -> None:
-    """Clear a holder whose task ended without releasing, or whose lease ran out."""
+    """Clear a holder whose task ended without releasing, or whose lease ran out.
+
+    A running holder is stopped and given TAKEOVER_WAIT_S to finish its cleanup, so its last
+    rows land before the next writer's first one.
+    """
     if not holder.task.done():
-        logger.warning("session %s: turn held the lease past its expiry; stopping it",
-                       holder.session_id)
+        logger.warning(
+            "session %s: turn held the lease past its expiry; stopping it", holder.session_id
+        )
         _stop(holder, "expired")
+        done, _ = await asyncio.wait({holder.task}, timeout=TAKEOVER_WAIT_S)
+        if not done:
+            logger.warning(
+                "session %s: stopped turn still running after %ss; taking over",
+                holder.session_id,
+                TAKEOVER_WAIT_S,
+            )
     if holder.heartbeat is not None:
         holder.heartbeat.cancel()
     if conv.holder is holder:
@@ -151,25 +176,34 @@ async def _take_over_from(conv: _Conversation, holder: Lease) -> None:
 async def _heartbeat(lease: Lease) -> None:
     while True:
         await asyncio.sleep(HEARTBEAT_S)
+        # Every way the lease can lapse stops the turn here first, so no other process that
+        # claims the expired row ever writes beside it.
         if _now() - lease.acquired_at >= LEASE_MAX_S:
+            logger.warning(
+                "session %s: turn passed %ss; stopping it", lease.session_id, LEASE_MAX_S
+            )
+            _stop(lease, "expired")
             return
         renewed_at = _now()
         try:
             held = await store.renew(lease)
         except Exception:
             logger.warning("session %s: lease renew failed", lease.session_id, exc_info=True)
+            # The row would lapse before the next beat could renew it.
+            if _now() + HEARTBEAT_S >= lease.deadline:
+                _stop(lease, "expired")
+                return
             continue
         if not held:
-            logger.warning("session %s: lease taken by another holder; stopping the turn",
-                           lease.session_id)
+            logger.warning(
+                "session %s: lease taken by another holder; stopping the turn", lease.session_id
+            )
             _stop(lease, "lost")
             return
         lease.deadline = renewed_at + LEASE_TTL_S
 
 
-async def acquire(
-    lease: Lease, wait_s: float, on_wait: Callable[[], None] | None = None
-) -> Lease:
+async def acquire(lease: Lease, wait_s: float, on_wait: Callable[[], None] | None = None) -> Lease:
     """Wait for the conversation, then hold it; the caller's task is the one a newer message
     from the same device cancels."""
     lease.task = asyncio.current_task()
@@ -181,6 +215,7 @@ async def acquire(
     conv.waiting.append(lease)
     give_up = _now() + wait_s
     told = False
+    claiming = False
     try:
         while True:
             holder = conv.holder
@@ -188,7 +223,10 @@ async def acquire(
                 await _take_over_from(conv, holder)
                 continue
             if conv.holder is None and conv.next_up() is lease:
-                if await store.claim(lease):
+                claiming = True
+                claimed = await store.claim(lease)
+                claiming = False
+                if claimed:
                     conv.waiting.remove(lease)
                     conv.holder = lease
                     lease.acquired_at = _now()
@@ -213,6 +251,12 @@ async def acquire(
     except BaseException:
         if lease in conv.waiting:
             conv.waiting.remove(lease)
+        try:
+            # A claim cut off in flight may have committed; release by token or the row
+            # blocks the conversation for a TTL.
+            if claiming:
+                await _release_row(lease)
+        finally:
             conv.wake_all()
             _forget_if_idle(lease)
         raise

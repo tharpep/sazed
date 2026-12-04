@@ -53,8 +53,14 @@ async def chat(body: ChatRequest):
     logger.debug(f"POST /chat: session={body.session_id}, message='{body.message[:120]}'")
     try:
         session_id, response_text = await run_turn(
-            body.session_id, body.message, body.mode, body.timezone, body.location,
-            session_type=body.session_type, screen=body.screen, device=body.device,
+            body.session_id,
+            body.message,
+            body.mode,
+            body.timezone,
+            body.location,
+            session_type=body.session_type,
+            screen=body.screen,
+            device=body.device,
         )
     except writer.ConversationBusy:
         raise HTTPException(409, _BUSY)
@@ -70,8 +76,14 @@ async def chat_stream(body: ChatRequest, request: Request):
     logger.debug(f"POST /chat/stream: session={body.session_id}, message='{body.message[:120]}'")
     return StreamingResponse(
         run_turn_stream(
-            body.session_id, body.message, body.mode, body.timezone, body.location,
-            session_type=body.session_type, screen=body.screen, request=request,
+            body.session_id,
+            body.message,
+            body.mode,
+            body.timezone,
+            body.location,
+            session_type=body.session_type,
+            screen=body.screen,
+            request=request,
             device=body.device,
         ),
         media_type="text/event-stream",
@@ -110,8 +122,14 @@ async def edit_message(body: EditMessageRequest):
     await _check_edit(body)
     try:
         session_id, response_text = await run_turn(
-            body.session_id, body.message, body.mode, body.timezone, body.location,
-            session_type=body.session_type, device=body.device, edit_index=body.message_index,
+            body.session_id,
+            body.message,
+            body.mode,
+            body.timezone,
+            body.location,
+            session_type=body.session_type,
+            device=body.device,
+            edit_index=body.message_index,
         )
     except writer.ConversationBusy:
         raise HTTPException(409, _BUSY)
@@ -126,8 +144,14 @@ async def edit_message_stream(body: EditMessageRequest, request: Request):
     await _check_edit(body)
     return StreamingResponse(
         run_turn_stream(
-            body.session_id, body.message, body.mode, body.timezone, body.location,
-            session_type=body.session_type, request=request, device=body.device,
+            body.session_id,
+            body.message,
+            body.mode,
+            body.timezone,
+            body.location,
+            session_type=body.session_type,
+            request=request,
+            device=body.device,
             edit_index=body.message_index,
         ),
         media_type="text/event-stream",

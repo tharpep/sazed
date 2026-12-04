@@ -31,9 +31,11 @@ class ScriptedClient:
 
     def _respond(self, messages):
         content = messages[-1]["content"]
-        results = [] if isinstance(content, str) else [
-            b for b in content if b.get("type") == "tool_result"
-        ]
+        results = (
+            []
+            if isinstance(content, str)
+            else [b for b in content if b.get("type") == "tool_result"]
+        )
         if results:
             tag = results[0]["tool_use_id"].removeprefix("tu_")
             return _response("end_turn", SimpleNamespace(type="text", text=f"answer {tag}"))
@@ -93,8 +95,10 @@ def block(tag: str) -> list[tuple[str, object]]:
     """The rows one whole turn stores, in order."""
     return [
         ("user", tag),
-        ("assistant", [{"type": "tool_use", "id": f"tu_{tag}", "name": "slow_tool",
-                        "input": {"t": tag}}]),
+        (
+            "assistant",
+            [{"type": "tool_use", "id": f"tu_{tag}", "name": "slow_tool", "input": {"t": tag}}],
+        ),
         ("user", [{"type": "tool_result", "tool_use_id": f"tu_{tag}", "content": f"result {tag}"}]),
         ("assistant", [{"type": "text", "text": f"answer {tag}"}]),
     ]
@@ -123,9 +127,7 @@ async def test_two_turns_at_once_never_interleave(env, streaming):
         assert not any(c.startswith("event: stopped") for c in a + b)
         assert any("answer A" in c for c in a) and any("answer B" in c for c in b)
     else:
-        a, b = await asyncio.gather(
-            loop.run_turn(str(SID), "A"), loop.run_turn(str(SID), "B")
-        )
+        a, b = await asyncio.gather(loop.run_turn(str(SID), "A"), loop.run_turn(str(SID), "B"))
         assert (a[1], b[1]) == ("answer A", "answer B")
 
     assert rows in (block("A") + block("B"), block("B") + block("A"))
@@ -199,8 +201,12 @@ async def test_a_note_written_by_sazed_during_a_turn_lands_after_the_turn(env, m
 
     monkeypatch.setattr(service, "get_pool", lambda: NotePool())
     job = {
-        "id": "job1", "title": "look it up", "kind": "research", "status": "succeeded",
-        "requested_by": f"session:{SID}", "meta": {},
+        "id": "job1",
+        "title": "look it up",
+        "kind": "research",
+        "status": "succeeded",
+        "requested_by": f"session:{SID}",
+        "meta": {},
     }
 
     turn = started_task(stream("A", device="desk"))
@@ -278,7 +284,10 @@ async def test_a_row_left_by_a_crashed_process_clears_when_it_expires(lease_stor
     monkeypatch.setattr(writer, "POLL_S", 0.02)
     now = asyncio.get_running_loop().time()
     lease_store.rows[SID] = {
-        "holder": uuid.uuid4(), "device": None, "kind": "user", "expires_at": now + 0.2,
+        "holder": uuid.uuid4(),
+        "device": None,
+        "kind": "user",
+        "expires_at": now + 0.2,
     }
     async with writer.hold(writer.Lease(SID, None, writer.USER), wait_s=2):
         waited = asyncio.get_running_loop().time() - now
@@ -298,3 +307,160 @@ async def test_a_waiter_past_its_limit_gives_up_busy(env):
     gates["A"].set()
     await settled(first)
     assert rows == block("A")
+
+
+def hanging_holder(lease: writer.Lease, log: list[str], cleanup_s: float = 0.05):
+    """A turn that hangs until cancelled, then writes one shielded cleanup row, as a cancelled
+    loop turn writes its interrupted tool_result."""
+    entered = asyncio.Event()
+
+    async def cleanup():
+        await asyncio.sleep(cleanup_s)
+        log.append("old: interrupted tool_result")
+
+    async def run():
+        async with writer.hold(lease):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await asyncio.shield(cleanup())
+                log.append("old: cleanup finished")
+                raise
+
+    return started_task(run()), entered
+
+
+async def test_the_heartbeat_stops_its_own_turn_at_the_cap(lease_store, monkeypatch):
+    """Pins the _stop at LEASE_MAX_S in _heartbeat: with only a return there, the turn keeps
+    writing after its row lapses, and another process could claim it beside the turn."""
+    monkeypatch.setattr(writer, "LEASE_TTL_S", 0.2)
+    monkeypatch.setattr(writer, "HEARTBEAT_S", 0.05)
+    monkeypatch.setattr(writer, "LEASE_MAX_S", 0.15)
+    lease = writer.Lease(SID, "desk", writer.USER)
+    log: list[str] = []
+    task, entered = hanging_holder(lease, log)
+    await entered.wait()
+
+    with pytest.raises(asyncio.CancelledError):
+        await settled(task)
+    assert lease.stopped == "expired"
+    assert log == ["old: interrupted tool_result", "old: cleanup finished"]
+    assert SID not in lease_store.rows
+
+
+async def test_failing_renews_stop_the_turn_before_its_row_lapses(lease_store, monkeypatch):
+    """Pins the deadline check after a failed renew: with a plain continue, the turn runs on
+    after its row expires and another process can claim it."""
+    monkeypatch.setattr(writer, "LEASE_TTL_S", 0.4)
+    monkeypatch.setattr(writer, "HEARTBEAT_S", 0.1)
+
+    async def broken_renew(lease):
+        raise ConnectionError("database blip")
+
+    monkeypatch.setattr(lease_store, "renew", broken_renew)
+    lease = writer.Lease(SID, "desk", writer.USER)
+    entered = asyncio.Event()
+    stopped_at: list[float] = []
+
+    async def run():
+        async with writer.hold(lease):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stopped_at.append(asyncio.get_running_loop().time())
+                raise
+
+    task = started_task(run())
+    await entered.wait()
+    expires_at = lease_store.rows[SID]["expires_at"]
+
+    with pytest.raises(asyncio.CancelledError):
+        await settled(task)
+    assert lease.stopped == "expired"
+    assert stopped_at[0] < expires_at
+
+
+async def test_a_takeover_waits_for_the_old_turns_cleanup(monkeypatch):
+    """Pins the wait in _take_over_from: without it the new turn's first row lands before the
+    expired turn's interrupted tool_result."""
+    monkeypatch.setattr(writer, "LEASE_TTL_S", 0.1)
+    # No beat before the deadline, so the waiter, not the heartbeat, finds the lease run out.
+    monkeypatch.setattr(writer, "HEARTBEAT_S", 10.0)
+    log: list[str] = []
+    old = writer.Lease(SID, "desk", writer.USER)
+    task, entered = hanging_holder(old, log)
+    await entered.wait()
+
+    async with writer.hold(writer.Lease(SID, "phone", writer.USER), wait_s=2):
+        log.append("new: user message")
+    assert old.stopped == "expired"
+    assert log == ["old: interrupted tool_result", "old: cleanup finished", "new: user message"]
+    with pytest.raises(asyncio.CancelledError):
+        await settled(task)
+
+
+async def test_a_takeover_stops_waiting_for_a_stuck_cleanup(monkeypatch):
+    """Pins TAKEOVER_WAIT_S: a stopped turn whose cleanup outlasts the bound does not block
+    the conversation past it."""
+    monkeypatch.setattr(writer, "LEASE_TTL_S", 0.1)
+    monkeypatch.setattr(writer, "HEARTBEAT_S", 10.0)
+    monkeypatch.setattr(writer, "TAKEOVER_WAIT_S", 0.1)
+    log: list[str] = []
+    task, entered = hanging_holder(writer.Lease(SID, "desk", writer.USER), log, cleanup_s=1.0)
+    await entered.wait()
+
+    async with writer.hold(writer.Lease(SID, "phone", writer.USER), wait_s=2):
+        log.append("new: user message")
+    assert log == ["new: user message"]
+    with pytest.raises(asyncio.CancelledError):
+        await settled(task)
+
+
+async def test_a_waiter_cancelled_mid_claim_releases_the_row(lease_store, monkeypatch):
+    """Pins the release in acquire()'s except path: a claim that committed before its waiter
+    was cancelled would hold the row for a whole TTL."""
+    monkeypatch.setattr(writer, "LEASE_TTL_S", 0.5)
+    monkeypatch.setattr(writer, "POLL_S", 0.02)
+    real_claim = lease_store.claim
+    in_flight = asyncio.Event()
+
+    async def slow_reply_claim(lease):
+        won = await real_claim(lease)
+        in_flight.set()
+        await asyncio.sleep(0.05)
+        return won
+
+    monkeypatch.setattr(lease_store, "claim", slow_reply_claim)
+    cut_off = started_task(writer.acquire(writer.Lease(SID, "desk", writer.USER), 1))
+    await in_flight.wait()
+    cut_off.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await settled(cut_off)
+
+    monkeypatch.setattr(lease_store, "claim", real_claim)
+    t0 = asyncio.get_running_loop().time()
+    async with writer.hold(writer.Lease(SID, "phone", writer.USER), wait_s=2):
+        waited = asyncio.get_running_loop().time() - t0
+    assert waited < 0.2
+
+
+async def test_stopping_a_stopping_turn_again_lets_its_cleanup_finish():
+    """Pins the once-only _stop: a third same-device message would cancel the first turn's
+    shielded cleanup a second time, and the third turn could write before that row lands."""
+    log: list[str] = []
+    task, entered = hanging_holder(writer.Lease(SID, "pixel", writer.USER), log)
+    await entered.wait()
+
+    async def write(name: str):
+        async with writer.hold(writer.Lease(SID, "pixel", writer.USER), wait_s=2):
+            log.append(name)
+
+    second = started_task(write("B"))
+    await asyncio.sleep(0.01)
+    third = started_task(write("C"))
+    await settled(asyncio.gather(second, third, return_exceptions=True))
+    with pytest.raises(asyncio.CancelledError):
+        await settled(task)
+    assert log == ["old: interrupted tool_result", "old: cleanup finished", "C"]
