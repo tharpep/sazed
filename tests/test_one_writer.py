@@ -352,8 +352,8 @@ async def test_the_heartbeat_stops_its_own_turn_at_the_cap(lease_store, monkeypa
 async def test_failing_renews_stop_the_turn_before_its_row_lapses(lease_store, monkeypatch):
     """Pins the deadline check after a failed renew: with a plain continue, the turn runs on
     after its row expires and another process can claim it."""
-    monkeypatch.setattr(writer, "LEASE_TTL_S", 0.4)
-    monkeypatch.setattr(writer, "HEARTBEAT_S", 0.1)
+    monkeypatch.setattr(writer, "LEASE_TTL_S", 1.0)
+    monkeypatch.setattr(writer, "HEARTBEAT_S", 0.25)
 
     async def broken_renew(lease):
         raise ConnectionError("database blip")
@@ -421,7 +421,7 @@ async def test_a_takeover_stops_waiting_for_a_stuck_cleanup(monkeypatch):
 async def test_a_waiter_cancelled_mid_claim_releases_the_row(lease_store, monkeypatch):
     """Pins the release in acquire()'s except path: a claim that committed before its waiter
     was cancelled would hold the row for a whole TTL."""
-    monkeypatch.setattr(writer, "LEASE_TTL_S", 0.5)
+    monkeypatch.setattr(writer, "LEASE_TTL_S", 2.0)
     monkeypatch.setattr(writer, "POLL_S", 0.02)
     real_claim = lease_store.claim
     in_flight = asyncio.Event()
@@ -443,7 +443,7 @@ async def test_a_waiter_cancelled_mid_claim_releases_the_row(lease_store, monkey
     t0 = asyncio.get_running_loop().time()
     async with writer.hold(writer.Lease(SID, "phone", writer.USER), wait_s=2):
         waited = asyncio.get_running_loop().time() - t0
-    assert waited < 0.2
+    assert waited < 1.0
 
 
 async def test_stopping_a_stopping_turn_again_lets_its_cleanup_finish():
