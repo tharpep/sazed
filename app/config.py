@@ -24,8 +24,8 @@ class Settings(BaseSettings):
     default_tts_voice: str = "am_adam"
     # Fish speaks first when chosen; any error or no first byte within
     # fish_first_byte_timeout_seconds sends that reply to Kokoro, and a 5xx, 429, timeout or
-    # connection error also rests Fish for new replies for fish_rest_seconds. "normal" latency measured ~1.1 s to first audio against ~0.25 s
-    # for "balanced", so never make it the default.
+    # connection error also rests Fish for new replies for fish_rest_seconds. "normal" latency
+    # measured ~1.1 s to first audio against ~0.25 s for "balanced", so never make it the default.
     fish_tts_model: str = "drama-3"
     fish_tts_latency: Literal["low", "balanced", "normal"] = "balanced"
     fish_first_byte_timeout_seconds: float = 1.5
