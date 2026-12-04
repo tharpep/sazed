@@ -418,8 +418,13 @@ async def _write_through_cancel(write) -> None:
         await asyncio.shield(task)
     except asyncio.CancelledError:
         # The turn releases its writer lease right after this cancel goes on; the next writer's
-        # rows must not land before this one.
-        await asyncio.wait({task})
+        # rows must not land before this one. Later cancels (a stream abort, then a same-device
+        # stop) are absorbed until the row lands; the first one is re-raised once.
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                pass
         raise
 
 

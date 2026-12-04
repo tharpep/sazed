@@ -488,3 +488,29 @@ async def test_a_cancelled_turn_lets_go_only_after_its_last_row_lands(env, monke
     await settled(first)
     assert any("answer B" in c for c in second)
     assert rows == block("A")[:3] + block("B")
+
+
+async def test_two_cancels_still_let_the_cleanup_row_land_first():
+    """Pins the loop in loop._write_through_cancel: with a single wait, a second cancel (a
+    stream abort, then a same-device stop) unwinds the turn and releases its lease before its
+    row lands."""
+    log: list[str] = []
+
+    async def write():
+        await asyncio.sleep(0.05)
+        log.append("row")
+
+    async def turn():
+        try:
+            await loop._write_through_cancel(write())
+        finally:
+            log.append("turn unwinds")
+
+    task = started_task(turn())
+    await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await settled(task)
+    assert log == ["row", "turn unwinds"]
