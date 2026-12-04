@@ -235,8 +235,8 @@ def reach_paragraph() -> str:
     """The system prompt's statement of what Sazed can reach, one category per line."""
     lines = [f"- {cat}: {CATEGORY_REACH[cat]}" for cat in TOOL_CATEGORIES]
     return (
-        "You can reach these through tools. A category not loaded right now is one "
-        "`request_tools` call away, so never say you can't reach one of them:\n" + "\n".join(lines)
+        "You can reach these through your tools, so never say you can't reach one of them:\n"
+        + "\n".join(lines)
     )
 
 
@@ -3082,28 +3082,6 @@ TOOLS: list[ToolDef] = [
         method="INTERNAL",
         endpoint="",
     ),
-    # ── Tool expansion ───────────────────────────────────────────────────────
-    ToolDef(
-        name="request_tools",
-        description=(
-            "Expand your available tools when you need a capability not currently shown. "
-            "Call this before telling the user you lack a capability. "
-            f"Valid categories: {', '.join(TOOL_CATEGORIES)}."
-        ),
-        input_schema={
-            "type": "object",
-            "properties": {
-                "categories": {
-                    "type": "array",
-                    "items": {"type": "string", "enum": list(TOOL_CATEGORIES)},
-                    "description": "Tool categories to add, e.g. ['github'] or ['drive', 'sheets'].",
-                },
-            },
-            "required": ["categories"],
-        },
-        method="INTERNAL",
-        endpoint="",
-    ),
     # ── Memory ──────────────────────────────────────────────────────────────
     ToolDef(
         name="memory_update",
@@ -3139,18 +3117,14 @@ TOOLS: list[ToolDef] = [
 _tool_index: dict[str, ToolDef] = {t.name: t for t in TOOLS}
 
 
-def get_tool_schemas() -> list[dict]:
-    """Return tool schemas in the format expected by the Anthropic messages API."""
-    schemas = [
-        {
-            "name": t.name,
-            "description": t.description,
-            "input_schema": t.input_schema,
-        }
-        for t in TOOLS
-    ]
-    schemas[-1]["cache_control"] = CACHE_1H
-    return schemas
+# Every chat and voice call sends this one list, built once: any change to it rewrites the cached
+# prompt, and a per-message pick hid whole groups from the model. Never add or drop a tool per
+# turn; pinned by test_fixed_tools.
+CHAT_TOOLS: list[dict] = [
+    {"name": t.name, "description": t.description, "input_schema": t.input_schema}
+    for t in TOOLS
+]
+CHAT_TOOLS[-1]["cache_control"] = CACHE_1H
 
 
 def known_tool_names() -> frozenset[str]:
@@ -3209,150 +3183,8 @@ def get_think_tool_schemas() -> list[dict]:
     return schemas
 
 
-_CATEGORY_PATTERNS: dict[str, re.Pattern] = {
-    "calendar": re.compile(
-        r'\b(calendar|event|meeting|appointment|schedule|busy|free|availability|rsvp|invite'
-        r'|standup|stand-up|reschedule|tomorrow|tonight|zoom)\b', re.I),
-    "tasks":    re.compile(
-        r'\b(tasks?|todo|to-do|to do|to.do list|reminder|checklist|things to do|get done'
-        r'|mark.*done)\b', re.I),
-    "email":    re.compile(
-        r'\b(email|gmail|inbox|mail|unread|draft|subject|reply|forward|messages?)\b', re.I),
-    "notify":   re.compile(
-        r'\b(notify|notification|push.?notification|alert|pushover'
-        r'|ping me|heads.?up|let me know when|remind me)\b', re.I),
-    "kb":       re.compile(
-        r'\b(knowledge.?base|my docs?|recall'
-        r'|what (do |have )?i (know|written|saved|documented|decided|said|mentioned)'
-        r'|do i have (any |a )?(info|docs?|document|file|something) (on|about|for|regarding)'
-        r'|what did (i|we) (discuss|decide|talk about|say|mention|write)'
-        r'|do you (know|have|remember) (anything|something) about'
-        r'|find (my |the )?(docs?|info|document) (on|about|for)'
-        r'|what.s in my (docs?|kb|knowledge)'
-        r'|is there (anything|something) (on|about|regarding)'
-        r'|remind me (what|about|of)'
-        r'|what (is|are) (my|the) (docs?|info) (on|about))\b', re.I),
-    # No "notes" pattern: the notes tools and board_command are always loaded, so "my notes" and
-    # "what's on my board" need no growth. This adds the rest of the board for deeper asks.
-    "board":    re.compile(
-        r'\b(project board|projects? (list|board|status|progress)|my projects'
-        r'|board cards?|cards? on the board|workstreams?|plans? on the board|board plans?'
-        r'|plan_\w+|board_\w+)\b', re.I),
-    "web":      re.compile(
-        r'\b(look up|google|browse|find out|who is|news'
-        r'|current (price|weather|news|status|version|rate|score)'
-        r'|latest (news|version|release|update|price|score)'
-        r'|search (the )?web|search online|search for'
-        r'|hacker news|social media'
-        r'|what.s (trending|happening|going on)'
-        r'|aggregate search|cross.?platform)\b', re.I),
-    "drive":    re.compile(
-        r'\b(file|drive|document|folder|google drive|gdrive|upload|download)\b', re.I),
-    "github":   re.compile(
-        r'\b(github|repo|repository|issue|pull request|\bpr\b|commit|branch|merge|fork|git)\b',
-        re.I),
-    "sheets":   re.compile(
-        r'\b(sheet|spreadsheet|excel|google sheets|csv|row|column|cell|table)\b', re.I),
-    "finance":  re.compile(
-        r'\b(subscri(ption|be)|income|spend(ing)?|expense|bill(ing|s?)|payment|monthly cost'
-        r'|how much (do i |am i )?pay|afford|net (income|pay)|salary|paycheck'
-        r'|financial|finance|money|cash flow|subscription|netflix|spotify|hulu'
-        r'|due (date|on|this)|when (is|does|do).*charge|upcoming (bill|payment|charge)'
-        r'|balance|net worth|account|checking|savings|401k|credit card|card balance'
-        r'|statement)\b', re.I),
-    "journal":  re.compile(
-        r'\b(journal|daily log|work log|contribution|what did i do|what i did|standup notes?'
-        r'|log.*(entry|today|yesterday|work|contribution)|my entries'
-        r'|track.*(work|progress|contribution)|work diary)\b', re.I),
-    "places":   re.compile(
-        r'\b(restaurant|cafe|coffee|bar|gym|store|shop|nearby|near me|places?|food|eat|drink'
-        r'|hotel|directions?|open.*(now|today)|hours|visit|dine|dining|takeout|delivery'
-        r'|find (a |the |me )?(place|spot|restaurant|cafe|bar)|where (can|should) (i|we))\b', re.I),
-    "homelab":  re.compile(
-        r'\b(homelab|home lab|proxmox|server|container|lxc|vmid|uptime|outage'
-        r'|jellyfin|jellyseerr|radarr|sonarr|prowlarr|qbittorrent|torrent|kavita|suwayomi'
-        r'|postgres|gateway|restart|reboot|maintenance'
-        r'|(is|are) (it|everything|anything|things|the \w+) (up|down|running|working|broken)'
-        r'|what.s (down|broken)|services? (down|status|health))\b', re.I),
-    "research": re.compile(
-        r'\b(research|look into|dig into|deep dive|investigate|compare|comparison'
-        r'|pros and cons|which is better|best (way|option|practice)|job status'
-        r'|second opinion|sanity check|gut check|double.?check)\b', re.I),
-    "backlog":  re.compile(
-        r'\b(backlog|scout|known (bugs?|issues?)|planned features?|feature requests?'
-        r'|ideas? (list|page)|park (this|that|it))\b', re.I),
-    "automations": re.compile(
-        r'\b(automations?|automate|scheduled?|recurring|cron'
-        r'|every (day|morning|evening|night|week|weekday|monday|tuesday|wednesday|thursday'
-        r'|friday|saturday|sunday|hour|\d+ (minutes?|hours?))'
-        r'|each (morning|day|week)|daily (brief|briefing|summary|digest)'
-        r'|weekly (summary|digest))\b', re.I),
-}
-
-# board_command and the notes reads ride in every session, so asking for the board or a note
-# never grows a session's tool list (and breaks its cached prefix) mid-chat.
-_ALWAYS_INCLUDED: frozenset[str] = frozenset(
-    {"memory_update", "request_tools", "request_escalation", "board_command",
-     *TOOL_CATEGORIES["notes"]}
-)
-_DEFAULT_CATEGORIES: frozenset[str] = frozenset({"calendar", "tasks", "kb", "web"})
-_STICKY_CATEGORIES: frozenset[str] = frozenset({"kb"})  # always injected regardless of pattern match
-_CO_SELECT: dict[str, frozenset[str]] = {
-    "sheets": frozenset({"drive"}),
-    # Research is the better tool for most web questions, so it rides along with web.
-    "web": frozenset({"research"}),
-}
-
-
-def select_categories(user_message: str) -> list[str]:
-    """Return the category keys a user message matches (sticky + co-select applied).
-
-    Falls back to _DEFAULT_CATEGORIES if no patterns match. Shared by select_tools
-    (initial per-session selection) and _setup_turn's session-tool growth path
-    (expand_tools) so both use identical matching logic.
-    """
-    matched = {cat for cat, pat in _CATEGORY_PATTERNS.items() if pat.search(user_message)}
-    categories = matched if matched else _DEFAULT_CATEGORIES
-    categories = categories | _STICKY_CATEGORIES
-
-    # Apply co-selection: some categories implicitly require others
-    for cat in list(categories):
-        categories = categories | _CO_SELECT.get(cat, frozenset())
-
-    return list(categories)
-
-
-def select_tools(user_message: str) -> list[dict]:
-    """Return tool schemas for categories matching the user message.
-
-    memory_update is always included regardless. Preserves original TOOLS
-    ordering. cache_control applied to last schema.
-    """
-    selected_names: set[str] = set(_ALWAYS_INCLUDED)
-    for cat in select_categories(user_message):
-        selected_names.update(TOOL_CATEGORIES.get(cat, []))
-
-    schemas = [
-        {"name": t.name, "description": t.description, "input_schema": t.input_schema}
-        for t in TOOLS
-        if t.name in selected_names
-    ]
-    if schemas:
-        schemas[-1]["cache_control"] = CACHE_1H
-    return schemas
-
-
-def with_always_included(names: list[str]) -> list[str]:
-    """A session's stored tool names plus any always-loaded tool it predates, appended in a fixed
-    order so the list grows once and then stays byte-stable."""
-    return names + sorted(_ALWAYS_INCLUDED - set(names))
-
-
 def tools_from_names(names: list[str]) -> list[dict]:
-    """Rebuild tool schemas in the given order — used to restore a session's
-    previously-persisted tool set so its prefix stays byte-stable across turns
-    (see _setup_turn in loop.py). cache_control applied to last schema.
-    """
+    """Tool schemas for the named tools, in the given order, with CACHE_1H on the last."""
     schemas = []
     for name in names:
         td = _tool_index.get(name)
@@ -3363,39 +3195,6 @@ def tools_from_names(names: list[str]) -> list[dict]:
     if schemas:
         schemas[-1]["cache_control"] = CACHE_1H
     return schemas
-
-
-def expand_tools(current_tools: list[dict], categories: list[str]) -> tuple[list[dict], str]:
-    """Merge tool schemas for the requested categories into the current tool list.
-
-    Returns (updated_tools, result_message). Safe to call with already-loaded categories.
-    """
-    existing_names = {t["name"] for t in current_tools}
-    new_defs = []
-    for cat in categories:
-        for name in TOOL_CATEGORIES.get(cat, []):
-            if name not in existing_names:
-                td = _tool_index.get(name)
-                if td:
-                    new_defs.append({
-                        "name": td.name,
-                        "description": td.description,
-                        "input_schema": td.input_schema,
-                    })
-                    existing_names.add(name)
-
-    if not new_defs:
-        return current_tools, f"No new tools added — {categories} already loaded or unknown."
-
-    expanded = list(current_tools)
-    if expanded and "cache_control" in expanded[-1]:
-        expanded[-1] = {k: v for k, v in expanded[-1].items() if k != "cache_control"}
-    expanded.extend(new_defs)
-    expanded[-1]["cache_control"] = CACHE_1H
-
-    added_names = [t["name"] for t in new_defs]
-    msg = f"Tools expanded. Added {len(added_names)} tools from {categories}: {', '.join(added_names)}."
-    return expanded, msg
 
 
 def _in_allowlist(to: str, allowlist: list[str]) -> bool:
@@ -3791,10 +3590,6 @@ async def _execute_internal(name: str, args: dict[str, Any], t0: float) -> ToolR
             error=content if is_error else None,
             duration_ms=_ms(),
         )
-
-    if name == "request_tools":
-        # Normally handled inline by the agent loop; this is a safety fallback.
-        return ToolResult(content="Tool expansion handled by agent loop.", status="success", error=None, duration_ms=_ms())
 
     if name == "request_escalation":
         # Normally handled inline by the agent loop; this is a safety fallback.

@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, patch
 
 from app.agent import loop
 from app.agent.client import CACHE_1H
-from app.agent.tools import get_tool_schemas, tools_from_names
+from app.agent.tools import CHAT_TOOLS, tools_from_names
 
 WINDOW = 15
 
@@ -107,5 +107,5 @@ def test_location_stays_out_of_the_system_prompt_blocks():
 
 
 def test_tools_breakpoint_uses_the_one_hour_ttl():
-    assert get_tool_schemas()[-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert CHAT_TOOLS[-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
     assert tools_from_names(["memory_update"])[-1]["cache_control"] == CACHE_1H

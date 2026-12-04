@@ -99,8 +99,3 @@ def test_finance_write_clears_the_cached_overview():
 
 def test_deleting_a_recurring_charge_is_sensitive():
     assert "delete_recurring_charge" in settings.sensitive_tools
-
-
-@pytest.mark.parametrize("message", ["checking is 2,340", "what is my net worth"])
-def test_balance_messages_select_finance(message):
-    assert "finance" in tools.select_categories(message)
