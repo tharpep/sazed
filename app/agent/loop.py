@@ -14,7 +14,7 @@ from typing import Any, AsyncIterator
 
 from fastapi import Request
 
-from app.agent import self_sheet
+from app.agent import self_sheet, writer
 from app.agent.client import (
     CACHE_1H,
     elide_old_tool_results,
@@ -401,14 +401,31 @@ async def _close_tool_step(
     results = [result_by_id.get(b.id) or interrupted_result(b.id) for b in tool_blocks]
     # Shielded: a cancelled ASGI scope cancels every later await, and this row is what keeps the
     # stored history valid for the next turn.
-    await asyncio.shield(_save_message(pool, sid, "user", results))
+    await _write_through_cancel(_save_message(pool, sid, "user", results))
 
 
 async def _save_tool_results(pool, sid: uuid.UUID, tool_results: list[dict[str, Any]]) -> None:
     """Store a step's results; once started, the write finishes even if the turn is cancelled."""
     # Shielded so the caller can mark the step closed before awaiting: a cancel here must not
     # make the cleanup write a second copy of a row that is already being committed.
-    await asyncio.shield(_save_message(pool, sid, "user", tool_results))
+    await _write_through_cancel(_save_message(pool, sid, "user", tool_results))
+
+
+async def _write_through_cancel(write) -> None:
+    """Finish a row write even if the turn is cancelled, and hold the cancel until it lands."""
+    task = asyncio.ensure_future(write)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # The turn releases its writer lease right after this cancel goes on; the next writer's
+        # rows must not land before this one. Later cancels (a stream abort, then a same-device
+        # stop) are absorbed until the row lands; the first one is re-raised once.
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError:
+                pass
+        raise
 
 
 async def _setup_turn(
@@ -588,6 +605,28 @@ async def _finalize_turn(pool, sid: uuid.UUID) -> None:
     )
 
 
+STOPPED_TEXT = {
+    "superseded": "Stopped: a newer message from this device took over.",
+    "expired": "Stopped: this reply ran past its time limit.",
+    "lost": "Stopped: another reply took over this conversation.",
+}
+
+
+def _stopped_events(reason: str) -> list[str]:
+    return [
+        f"event: stopped\ndata: {json.dumps({'reason': reason})}\n\n",
+        "event: done\ndata: {}\n\n",
+    ]
+
+
+_WAITING_EVENT = f"event: waiting\ndata: {json.dumps({'behind': 'another reply'})}\n\n"
+_BUSY_EVENT = "event: error\ndata: " + json.dumps(
+    {"message": "Another reply is still running in this conversation. Try again in a moment."}
+) + "\n\n"
+_KEEPALIVE = ": keepalive\n\n"
+KEEPALIVE_S = 15.0
+
+
 async def run_turn(
     session_id: str | None,
     user_message: str,
@@ -597,21 +636,56 @@ async def run_turn(
     interactive: bool = True,
     session_type: str = "chat",
     screen: list[str] | None = None,
+    device: str | None = None,
+    by_sazed: bool = False,
+    edit_index: int | None = None,
 ) -> tuple[str, str]:
     """Run one user turn through the agent loop. Returns (session_id, response_text).
 
     interactive=False disables the confirmation gate (used by autonomous think mode).
     session_type classifies the session for listing/archival/process_session gating
     (e.g. "chat", "automation", "claude") — distinct from `mode`, which only affects
-    system prompt selection.
+    system prompt selection. The turn holds the conversation's writer lease (writer.py):
+    by_sazed turns wait behind every user turn, and edit_index truncates under the lease.
+    Raises writer.ConversationBusy when the lease stays held past the wait limit.
     """
     if not session_id:
         session_id = str(uuid.uuid4())
-
-    pool = get_pool()
-    sid = uuid.UUID(session_id)
+    lease = writer.Lease(uuid.UUID(session_id), device, writer.SAZED if by_sazed else writer.USER)
     # Lets job tools post late results back here, and tell Pryce's chats from automations.
     current_session.set(f"{'session' if session_type == 'chat' else session_type}:{session_id}")
+
+    async def held() -> tuple[str, str]:
+        async with writer.hold(lease):
+            if edit_index is not None:
+                await truncate_session_from_user_message(session_id, edit_index)
+            return await _run_turn_body(
+                session_id, user_message, mode, timezone, location, interactive, session_type,
+                screen,
+            )
+
+    # Its own task, so a newer message cancels this turn and not the request awaiting it.
+    turn = asyncio.create_task(held())
+    try:
+        return await turn
+    except asyncio.CancelledError:
+        if lease.stopped and asyncio.current_task().cancelling() == 0:
+            return session_id, STOPPED_TEXT[lease.stopped]
+        raise
+
+
+async def _run_turn_body(
+    session_id: str,
+    user_message: str,
+    mode: str,
+    timezone: str | None,
+    location,
+    interactive: bool,
+    session_type: str,
+    screen: list[str] | None,
+) -> tuple[str, str]:
+    pool = get_pool()
+    sid = uuid.UUID(session_id)
     await pool.execute(
         "INSERT INTO sessions (id, session_type) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         sid, session_type,
@@ -838,6 +912,87 @@ async def run_turn_stream(
     session_type: str = "chat",
     request: Request | None = None,
     screen: list[str] | None = None,
+    device: str | None = None,
+    edit_index: int | None = None,
+) -> AsyncIterator[str]:
+    """Stream one user turn as SSE while it holds the conversation's writer lease (writer.py).
+
+    The turn runs in its own task feeding a queue, so a newer message from the same device can
+    cancel it without cancelling this response: this stream then ends with `stopped` and `done`.
+    While the turn waits for the lease it sends `waiting` once; a `: keepalive` comment goes out
+    whenever nothing else has for KEEPALIVE_S. Closing this stream cancels the turn.
+    """
+    if not session_id:
+        session_id = str(uuid.uuid4())
+    lease = writer.Lease(uuid.UUID(session_id), device, writer.USER)
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+
+    async def produce() -> None:
+        try:
+            async with writer.hold(lease, on_wait=lambda: queue.put_nowait(_WAITING_EVENT)):
+                if edit_index is not None:
+                    await truncate_session_from_user_message(session_id, edit_index)
+                async for chunk in _run_turn_stream_body(
+                    session_id, user_message, mode, timezone, location, interactive,
+                    session_type, request, screen,
+                ):
+                    queue.put_nowait(chunk)
+        except writer.ConversationBusy:
+            queue.put_nowait(_BUSY_EVENT)
+        except asyncio.CancelledError:
+            if lease.stopped:
+                for event in _stopped_events(lease.stopped):
+                    queue.put_nowait(event)
+            raise
+        except Exception as e:
+            logger.exception(f"stream session {session_id}: turn failed before it started")
+            detail = f"{type(e).__name__}: {e}"[:300]
+            queue.put_nowait(
+                "event: error\ndata: "
+                + json.dumps({"message": f"Something went wrong — please try again. ({detail})"})
+                + "\n\n"
+            )
+        finally:
+            queue.put_nowait(None)
+
+    producer = asyncio.create_task(produce())
+    finished = False
+    try:
+        while True:
+            try:
+                chunk = await asyncio.wait_for(queue.get(), KEEPALIVE_S)
+            except TimeoutError:
+                yield _KEEPALIVE
+                continue
+            if chunk is None:
+                finished = True
+                break
+            yield chunk
+    finally:
+        if not producer.done():
+            if not finished:
+                producer.cancel()
+            try:
+                # Shielded: under Starlette's cancel scope every await here is cancelled again,
+                # and the turn's own cleanup must still run to the end.
+                await asyncio.shield(producer)
+            except asyncio.CancelledError:
+                if not producer.done():
+                    raise
+            except Exception:
+                pass
+
+
+async def _run_turn_stream_body(
+    session_id: str,
+    user_message: str,
+    mode: str,
+    timezone: str | None,
+    location,
+    interactive: bool,
+    session_type: str,
+    request: Request | None,
+    screen: list[str] | None,
 ) -> AsyncIterator[str]:
     """
     Run one user turn through the agent loop, yielding SSE-formatted strings.
@@ -847,7 +1002,7 @@ async def run_turn_stream(
     distinct from `mode`, which only affects system prompt selection.
     request, if provided, is polled between turns so a client that cancelled/disconnected
     stops the loop before the next (costly) LLM call instead of running to completion
-    for nobody. ASGI already cancels this generator on disconnect regardless — this check
+    for nobody. A closed stream cancels this turn's task regardless — this check
     just avoids burning an extra LLM/tool round-trip in the window before that happens.
 
     Events yielded:
@@ -860,9 +1015,6 @@ async def run_turn_stream(
         event: done       data: {"timing": {...}}, {} on early exits — after session persisted
     """
     timing = _TurnTiming()
-    if not session_id:
-        session_id = str(uuid.uuid4())
-
     pool = get_pool()
     sid = uuid.UUID(session_id)
     open_step: tuple[list, dict[str, dict[str, Any]]] | None = None
@@ -1140,6 +1292,24 @@ async def run_turn_stream(
             await _close_tool_step(pool, sid, *open_step)
 
 
+async def edit_cutoff(session_id: str, message_index: int) -> datetime:
+    """The timestamp of the user text message at message_index; ValueError when there is none."""
+    rows = await get_pool().fetch(
+        "SELECT role, content, timestamp FROM messages WHERE session_id = $1 ORDER BY timestamp",
+        uuid.UUID(session_id),
+    )
+    seen = -1
+    for row in rows:
+        if row["role"] != "user":
+            continue
+        if not isinstance(json.loads(row["content"]), str):
+            continue
+        seen += 1
+        if seen == message_index:
+            return row["timestamp"]
+    raise ValueError(f"No user message at index {message_index} in session {session_id}")
+
+
 async def truncate_session_from_user_message(session_id: str, message_index: int) -> None:
     """Delete a user message and everything after it — used when editing a past message.
 
@@ -1154,27 +1324,7 @@ async def truncate_session_from_user_message(session_id: str, message_index: int
     """
     pool = get_pool()
     sid = uuid.UUID(session_id)
-    rows = await pool.fetch(
-        "SELECT role, content, timestamp FROM messages WHERE session_id = $1 ORDER BY timestamp",
-        sid,
-    )
-
-    cutoff = None
-    seen = -1
-    for row in rows:
-        if row["role"] != "user":
-            continue
-        content = json.loads(row["content"])
-        if not isinstance(content, str):
-            continue
-        seen += 1
-        if seen == message_index:
-            cutoff = row["timestamp"]
-            break
-
-    if cutoff is None:
-        raise ValueError(f"No user message at index {message_index} in session {session_id}")
-
+    cutoff = await edit_cutoff(session_id, message_index)
     await pool.execute(
         "DELETE FROM messages WHERE session_id = $1 AND timestamp >= $2", sid, cutoff
     )
