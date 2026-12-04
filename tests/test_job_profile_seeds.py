@@ -6,8 +6,14 @@ import re
 import pytest
 
 from app.board import profiles as registry
+from app.config import Settings
 from app.jobs import profiles, service
 from app.migrations import _MIGRATIONS_DIR
+
+
+def _default(setting: str):
+    return Settings.model_fields[setting].default
+
 
 # The table app/jobs/profiles.py held until migration 035: name -> (engine, capability, model,
 # timeout_s, max_tool_calls).
@@ -56,10 +62,48 @@ def test_flash_is_seeded_complete():
     )
 
 
+_RETIRED = re.compile(r"AND model IN \(([^)]+)\)")
+_SAME_EFFORT = re.compile(r"replace\(model, '([^']+)', '([^']+)'\)")
+_BY_NAME = re.compile(r"WHEN name IN \(([^)]+)\) AND model = '([^']+)'\s+THEN '([^']+)'")
+
+
+def _quoted(sql_list: str) -> list[str]:
+    return re.findall(r"'([^']+)'", sql_list)
+
+
+def _after_046(name: str, model: str) -> str:
+    sql = (_MIGRATIONS_DIR / "046_agy_hydrogen_models.sql").read_text(encoding="utf-8")
+    if model not in _quoted(_RETIRED.search(sql).group(1)):
+        return model
+    assert len(re.findall(r"\bWHEN\b", sql)) == 1
+    names, from_model, to_model = _BY_NAME.search(sql).groups()
+    if name in _quoted(names) and model == from_model:
+        return to_model
+    old, new = _SAME_EFFORT.search(sql).groups()
+    return model.replace(old, new)
+
+
+def test_no_seeded_agy_profile_is_left_on_a_model_job_creation_refuses():
+    """Migration 046 moves every agy profile migration 035 seeded onto the allowlist."""
+    seeded = {name: row[2] for name, row in _seeded().items() if row[0] == "agy"}
+    assert set(seeded) == {"research_quick", "research_deep", "second_opinion", "flash"}
+    after = {name: _after_046(name, model) for name, model in seeded.items()}
+    assert set(after.values()) <= set(_default("agy_models"))
+
+
+def test_flash_keeps_the_effort_its_effort_column_names():
+    """agy refuses a model whose effort suffix disagrees with --effort; flash passes both."""
+    flash = _seeded()["flash"]
+    assert _after_046("flash", flash[2]).endswith("-" + flash[3].strip("'"))
+
+
 def registry_rows() -> dict[str, dict]:
-    """The job profiles as the registry returns them right after migration 035."""
+    """The job profiles as the registry returns them after migrations 035 and 046."""
     keys = ("engine", "capability", "model", "timeout_s", "max_tool_calls")
-    return {name: dict(zip(keys, values, strict=True)) for name, values in OLD_TABLE.items()}
+    rows = {name: dict(zip(keys, values, strict=True)) for name, values in OLD_TABLE.items()}
+    for name, row in rows.items():
+        row["model"] = _after_046(name, row["model"])
+    return rows
 
 
 def fake_registry(monkeypatch) -> dict[str, dict]:
@@ -75,10 +119,14 @@ def fake_registry(monkeypatch) -> dict[str, dict]:
 @pytest.mark.parametrize(
     ("name", "kwargs", "expected"),
     [
-        ("research_quick", {}, ("agy", "gemini-3.8-flash-high", "research", 300, 30)),
-        ("research_quick", {"agent": "agy"}, ("agy", "gemini-3.8-flash-high", "research", 300, 30)),
-        ("research_deep", {}, ("agy", "gemini-3.8-flash-high", "research", 600, 80)),
-        ("second_opinion", {}, ("agy", "gemini-3.8-flash-high", "research", 300, 20)),
+        ("research_quick", {}, ("agy", "gemini-4-hydrogen-high", "research", 300, 30)),
+        (
+            "research_quick",
+            {"agent": "agy"},
+            ("agy", "gemini-4-hydrogen-high", "research", 300, 30),
+        ),
+        ("research_deep", {}, ("agy", "gemini-4-hydrogen-xhigh", "research", 600, 80)),
+        ("second_opinion", {}, ("agy", "gemini-4-hydrogen-xhigh", "research", 300, 20)),
         ("review", {}, ("claude", "claude-sonnet-5-5", "review", 900, 150)),
         ("change", {}, ("claude", "claude-sonnet-5-5", "change", 1800, 200)),
         (
@@ -86,7 +134,7 @@ def fake_registry(monkeypatch) -> dict[str, dict]:
             {"model": "claude-opus-5-5"},
             ("claude", "claude-opus-5-5", "change", 1800, 200),
         ),
-        ("review", {"source": "webhook"}, ("agy", "gemini-3.8-flash-high", "review", 900, 150)),
+        ("review", {"source": "webhook"}, ("agy", "gemini-4-hydrogen-high", "review", 900, 150)),
         ("change", {"source": "webhook"}, ("claude", "claude-sonnet-5-5", "change", 1800, 200)),
     ],
 )
@@ -131,6 +179,13 @@ async def test_deep_research_runs_on_its_own_profile_not_the_quick_one(monkeypat
         "gemini-3.8-pro",
         600,
     )
+
+
+async def test_a_registry_row_on_a_retired_model_is_refused_before_it_is_queued(monkeypatch):
+    rows = fake_registry(monkeypatch)
+    rows["research_deep"] = {**rows["research_deep"], "model": "gemini-3.8-flash-high"}
+    with pytest.raises(service.JobError, match="not allowed for agy"):
+        await _created_research(monkeypatch, "deep")
 
 
 async def test_a_missing_job_profile_is_a_job_error(monkeypatch):
