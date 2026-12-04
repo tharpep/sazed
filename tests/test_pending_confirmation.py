@@ -65,8 +65,8 @@ def _rejected(pool: FakePool) -> bool:
     return any("status = 'rejected'" in sql for sql in pool.statements)
 
 
-def _settled(pool: FakePool) -> bool:
-    return _rejected(pool) or any("status = 'confirmed'" in sql for sql in pool.statements)
+def _confirmed(pool: FakePool) -> bool:
+    return any("status = 'confirmed'" in sql for sql in pool.statements)
 
 
 @pytest.mark.parametrize(
@@ -120,15 +120,21 @@ async def test_nothing_pending_changes_nothing(ran):
     assert ran == [] and not _rejected(pool)
 
 
-@pytest.mark.parametrize("reply", ["yes", "no", "what is the weather?"])
+@pytest.mark.parametrize(
+    ("reply", "answer"),
+    [
+        ("yes", loop._ASKED_ELSEWHERE),
+        ("no", "Action cancelled."),
+        ("what is the weather?", None),
+    ],
+)
 @pytest.mark.parametrize("reply_from", [PIXEL, None])
-async def test_a_reply_from_another_device_leaves_the_confirmation_waiting(
-    pending, reply, reply_from
+async def test_a_reply_from_another_device_cancels_and_never_runs(
+    pending, reply, answer, reply_from
 ):
-    """Neither a yes nor a no nor a new question from elsewhere runs or cancels it."""
     pool, ran = pending
-    assert await loop._handle_pending_actions(pool, SID, reply, reply_from) is None
-    assert ran == [] and not _settled(pool)
+    assert await loop._handle_pending_actions(pool, SID, reply, reply_from) == answer
+    assert ran == [] and _rejected(pool) and not _confirmed(pool)
 
 
 async def test_a_confirmation_expires_whatever_device_the_next_message_comes_from(pending):
@@ -155,14 +161,17 @@ async def test_a_yes_runs_only_what_its_own_device_asked(ran):
     assert ran == [("restart_container", {"id": 2})]
     confirmed = [args for sql, args in pool.calls if "status = 'confirmed'" in sql]
     assert confirmed == [(pixel["id"],)]
+    rejected = [args for sql, args in pool.calls if "status = 'rejected'" in sql]
+    assert rejected == [([desk["id"]],)]
 
 
-async def test_a_no_cancels_only_what_its_own_device_asked(ran):
+async def test_a_no_cancels_what_every_device_asked(ran):
     desk, pixel = _asked(DESK, 1), _asked(PIXEL, 2)
     pool = FakePool([desk, pixel])
     assert await loop._handle_pending_actions(pool, SID, "no", DESK) == "Action cancelled."
     rejected = [args for sql, args in pool.calls if "status = 'rejected'" in sql]
-    assert rejected == [([desk["id"]],)]
+    assert rejected == [([desk["id"], pixel["id"]],)]
+    assert ran == []
 
 
 class GatedClient:

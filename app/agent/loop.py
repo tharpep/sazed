@@ -60,7 +60,10 @@ _CONFIRMATION_PROMPT = (
 )
 
 
-def _may_settle(asked_on: str | None, reply_from: str | None) -> bool:
+_ASKED_ELSEWHERE = "Not run. That was asked on another device, so I cancelled it. Ask again here."
+
+
+def _may_confirm(asked_on: str | None, reply_from: str | None) -> bool:
     return asked_on is None or asked_on == reply_from
 
 
@@ -75,7 +78,7 @@ async def _park_for_confirmation(pool, sid: uuid.UUID, block, device: str | None
 async def _handle_pending_actions(
     pool, sid: uuid.UUID, user_message: str, device: str | None
 ) -> str | None:
-    """Settle what this reply may answer; pinned by tests/test_pending_confirmation.py."""
+    """Pinned by tests/test_pending_confirmation.py."""
     await pool.execute(
         "UPDATE pending_actions SET status = 'expired' "
         "WHERE session_id = $1 AND status = 'pending' "
@@ -83,29 +86,31 @@ async def _handle_pending_actions(
         sid,
     )
 
-    rows = [
-        row
-        for row in await pool.fetch(
-            "SELECT id, tool_name, tool_input, device FROM pending_actions "
-            "WHERE session_id = $1 AND status = 'pending' ORDER BY created_at",
-            sid,
-        )
-        if _may_settle(row["device"], device)
-    ]
+    rows = await pool.fetch(
+        "SELECT id, tool_name, tool_input, device FROM pending_actions "
+        "WHERE session_id = $1 AND status = 'pending' ORDER BY created_at",
+        sid,
+    )
     if not rows:
         return None
 
-    if not _CONFIRM_RE.match(user_message):
-        ids = [row["id"] for row in rows]
+    said_yes = bool(_CONFIRM_RE.match(user_message))
+    to_run = [row for row in rows if said_yes and _may_confirm(row["device"], device)]
+    running = {row["id"] for row in to_run}
+    rejected = [row["id"] for row in rows if row["id"] not in running]
+    if rejected:
         await pool.execute(
             "UPDATE pending_actions SET status = 'rejected' WHERE id = ANY($1::uuid[])",
-            ids,
+            rejected,
         )
-        logger.info(f"session {sid}: {len(rows)} pending action(s) rejected")
+        logger.info(f"session {sid}: {len(rejected)} pending action(s) rejected")
+    if not said_yes:
         return "Action cancelled." if _CANCEL_RE.match(user_message) else None
+    if not to_run:
+        return _ASKED_ELSEWHERE
 
     parts = []
-    for row in rows:
+    for row in to_run:
         tool_name = row["tool_name"]
         # asyncpg returns JSONB as a str (no codec registered in init_pool)
         tool_input = json.loads(row["tool_input"])
