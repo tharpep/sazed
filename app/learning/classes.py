@@ -29,6 +29,11 @@ CLASSES: dict[str, FailureClass] = {
         "Worker error",
         "a worker preflight check that catches the failing setup step before the agent starts",
     ),
+    "model_unavailable": FailureClass(
+        "lesson",
+        "Agent does not have the job's model",
+        "a check of each profile's model against the agent's own model list before a job is queued",
+    ),
     "agent_error": FailureClass(
         "lesson",
         "Agent error",
@@ -94,6 +99,7 @@ CLASSES: dict[str, FailureClass] = {
 }
 
 _QUOTA = re.compile(r"quota|usage limit", re.I)
+_MODEL_GONE = re.compile(r"not recognized as a known model", re.I)
 _PR_GONE = re.compile(r"closed|merged|not reopening|Reference does not exist", re.I)
 _META_STOPS = ("timed_out", "tool_cap", "rate_limit", "shutdown")
 # A dispatch job's tasks already carry their lessons, so the job itself has only these.
@@ -129,6 +135,8 @@ def classify(job: dict[str, Any]) -> str | None:
         if error == "worker stopped reporting":
             return "worker_lost"
     if status == "failed":
+        if _MODEL_GONE.search(error):
+            return "model_unavailable"
         if _QUOTA.search(error):
             return "quota_exhausted"
         return "worker_error" if error.startswith("worker error:") else "agent_error"

@@ -40,6 +40,23 @@ def _job(**overrides):
         ({"status": "timed_out", "error": "hit the job timeout"}, "timed_out"),
         ({"status": "timed_out", "error": "worker stopped reporting"}, "worker_lost"),
         ({"status": "failed", "error": "Claude usage limit: quota reached"}, "quota_exhausted"),
+        (
+            {
+                "status": "failed",
+                "error": 'invalid model selection (--model "gemini-3.8-flash-high" --effort ""): '
+                "model gemini-3.8-flash-high is not recognized as a known model or custom model "
+                "in settings\nAvailable models:\n  Gemini 4 Hydrogen (High)",
+            },
+            "model_unavailable",
+        ),
+        (
+            {
+                "status": "failed",
+                "error": 'invalid model selection (--model "gemini-4-hydrogen-high" --effort '
+                '"low"): --model gemini-4-hydrogen-high conflicts with --effort=low',
+            },
+            "agent_error",
+        ),
         ({"status": "failed", "error": "worker error: clone failed"}, "worker_error"),
         ({"status": "failed", "error": "boom"}, "agent_error"),
         ({"status": "failed", "error": None}, "agent_error"),

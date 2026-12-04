@@ -61,12 +61,10 @@ class Settings(BaseSettings):
     claude_usage_key: str = ""
     # Models the worker may run, per agent (allowlist: anything else is refused, no Fable).
     agy_models: list[str] = [
-        "gemini-3.8-flash-high",
-        "gemini-3.8-flash-medium",
-        "gemini-3.8-flash-low",
-        "claude-sonnet-4-6",
-        "claude-opus-4-6-thinking",
-        "gpt-oss-120b-medium",
+        "gemini-4-hydrogen-high",
+        "gemini-4-hydrogen-xhigh",
+        "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-low",
     ]
     claude_models: list[str] = ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"]
     # Jobs per agent per rolling 24h; protects the subscriptions for Pryce's own use (Claude Pro).
@@ -91,11 +89,8 @@ class Settings(BaseSettings):
     # Which agent runs a review task, by who asked (ai-context research/agent-stack.md, D1):
     # automatic PR reviews from the GitHub webhook go to agy; any source not listed runs Claude.
     review_agent_by_source: dict[str, str] = {"webhook": "agy"}
-    # The model a job gets when its agent is not its registry profile's engine (a review moved to
-    # agy above). Pryce's call (2026-10-18): Gemini 3.8 Flash at its highest effort suits research
-    # best; the effort is part of the model id, and agy rejects a conflicting --effort.
     default_model_by_engine: dict[str, str] = {
-        "agy": "gemini-3.8-flash-high",
+        "agy": "gemini-4-hydrogen-high",
         "claude": "claude-sonnet-5-5",
     }
     enable_pr_auto_reviews: bool = False
@@ -115,10 +110,8 @@ class Settings(BaseSettings):
         "tharpep/sazed-worker",
         "tharpep/sazed-mcp",
     ]
-    # Generates on Gemini; filters and ranks on a different family so one model's blind spots
-    # don't decide both steps.
-    scout_research_model: str = "gemini-3.8-flash-high"
-    scout_judge_model: str = "claude-opus-4-6-thinking"
+    scout_research_model: str = "gemini-4-hydrogen-xhigh"
+    scout_judge_model: str = "gemini-4-hydrogen-xhigh"
     scout_max_ideas: int = 3
     backlog_stale_days: int = 30
 
