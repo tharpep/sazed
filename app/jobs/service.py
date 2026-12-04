@@ -469,6 +469,7 @@ async def create_follow_up(
             "only a finished, paused (needs_input) or stopped job with an agent session can be "
             "continued"
         )
+    _check_model(parent["agent"], parent["model"])
     await _check_cap(parent["agent"], requested_by)
     params = dict(parent.get("params") or {}) | (extra_params or {})
     params.pop("save_to_kb", None)

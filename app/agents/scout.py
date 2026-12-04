@@ -1,5 +1,5 @@
 """The daily scout as an agent (plans/12 section 6): code gathers, dedupes, checks the repos and
-stores; one agy job proposes candidates and a second, from a different family, judges them.
+stores; one agy job proposes candidates and a second judges them.
 
 Changes from the old pipeline (plans/10 P4.1): the research prompt no longer lists every recorded
 title (code dedupes against all of them anyway), the judge works from what it's given with no web
