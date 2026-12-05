@@ -24,6 +24,8 @@ from app.backlog import tools as backlog_tools
 from app.backlog.tools import BACKLOG_TOOL_NAMES
 from app.board import tools as board_tools
 from app.board.tools import BOARD_TOOL_NAMES
+from app.devices import tools as device_tools
+from app.devices.tools import DEVICE_TOOL_NAMES
 from app.jobs import tools as job_tools
 from app.jobs.tools import JOB_TOOL_NAMES
 from app.config import settings
@@ -204,6 +206,7 @@ TOOL_CATEGORIES: dict[str, list[str]] = {
     "notes":    ["notes_topics", "notes_list", "notes_search", "notes_read"],
     "board":    ["board_command", "board_projects", "board_list", "board_card", "plan_list",
                  "plan_read"],
+    "devices":  ["devices"],
 }
 
 # What each category reaches, in Pryce's words. The system prompt's reach paragraph is built from
@@ -228,6 +231,7 @@ CATEGORY_REACH: dict[str, str] = {
     "backlog": "the backlog of ideas, bugs and planned work",
     "notes": "Pryce's notes, by topic (for example \"Thor Pro\"), read-only",
     "board": "the project board: what waits on Pryce, projects, cards and plans, read-only",
+    "devices": "Pryce's devices and whether each is on, active, idle or locked, read-only",
 }
 
 
@@ -3082,6 +3086,18 @@ TOOLS: list[ToolDef] = [
         method="INTERNAL",
         endpoint="",
     ),
+    # ── Devices (internal: app/devices/tools.py), read-only ─────────────────
+    ToolDef(
+        name="devices",
+        description=(
+            "Pryce's devices (desktop, laptop, phone, display, console) and whether each is on "
+            "right now, and if so whether it is active, idle or locked, with when it was last "
+            "heard from. Read-only."
+        ),
+        input_schema={"type": "object", "properties": {}},
+        method="INTERNAL",
+        endpoint="",
+    ),
     # ── Memory ──────────────────────────────────────────────────────────────
     ToolDef(
         name="memory_update",
@@ -3340,10 +3356,8 @@ def _tool_timeout(name: str) -> float:
 # 2026 they went through Drive under the same name plus ".md".
 _PAST_CHAT = re.compile(r"session-(\d{4}-\d{2}-\d{2})-\d{6}(?:\.md)?")
 
-# The in-process note and board reads are untrusted even if UNTRUSTED_CONTENT_TOOLS on a server
-# replaces the configured list. Their errors are wrapped too: a topic list or a service's detail
-# can carry stored text.
-_ALWAYS_UNTRUSTED: frozenset[str] = BOARD_TOOL_NAMES | NOTES_TOOL_NAMES
+# pinned by test_note_and_board_reads_stay_wrapped_when_the_setting_is_replaced
+_ALWAYS_UNTRUSTED: frozenset[str] = BOARD_TOOL_NAMES | NOTES_TOOL_NAMES | DEVICE_TOOL_NAMES
 _WRAPPER_TAG = re.compile(r"<(/?untrusted_data)", re.I)
 
 
@@ -3560,8 +3574,13 @@ async def _execute_internal(name: str, args: dict[str, Any], t0: float) -> ToolR
             duration_ms=_ms(),
         )
 
-    if name in BOARD_TOOL_NAMES or name in NOTES_TOOL_NAMES:
-        handler = board_tools if name in BOARD_TOOL_NAMES else notes_tools
+    if name in BOARD_TOOL_NAMES or name in NOTES_TOOL_NAMES or name in DEVICE_TOOL_NAMES:
+        if name in BOARD_TOOL_NAMES:
+            handler = board_tools
+        elif name in NOTES_TOOL_NAMES:
+            handler = notes_tools
+        else:
+            handler = device_tools
         content = await handler.handle(name, args)
         is_error = content.startswith("Error")
         return ToolResult(

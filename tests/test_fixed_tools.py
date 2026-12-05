@@ -101,6 +101,16 @@ def test_every_registered_tool_is_declared_in_registry_order():
     assert "request_tools" not in tools._tool_index
 
 
+def test_devices_is_one_argument_free_internal_read_in_its_own_category():
+    declared = next(t for t in tools.CHAT_TOOLS if t["name"] == "devices")
+    assert declared["input_schema"] == {"type": "object", "properties": {}}
+    assert tools._tool_index["devices"].method == "INTERNAL"
+    assert tools.TOOL_CATEGORIES["devices"] == ["devices"]
+    assert "- devices: " in tools.reach_paragraph()
+    assert tools.is_untrusted("devices")
+    assert "devices" not in settings.sensitive_tools
+
+
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.parametrize("mode", ["chat", "voice"])
 async def test_no_tool_is_added_or_removed_during_a_turn(turn_env, monkeypatch, streaming, mode):

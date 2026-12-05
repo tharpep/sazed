@@ -101,7 +101,11 @@ async def test_kb_summary_prompt_carries_the_rule(monkeypatch):
     assert session.KB_SUMMARY_REACH_RULE in seen["prompt"]
 
 
-READ_TOOLS = [*tools.TOOL_CATEGORIES["notes"], *tools.TOOL_CATEGORIES["board"]]
+READ_TOOLS = [
+    *tools.TOOL_CATEGORIES["notes"],
+    *tools.TOOL_CATEGORIES["board"],
+    *tools.TOOL_CATEGORIES["devices"],
+]
 
 
 @pytest.mark.parametrize("name", READ_TOOLS)
