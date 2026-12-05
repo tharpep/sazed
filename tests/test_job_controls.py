@@ -20,7 +20,7 @@ def _job(**overrides):
         "id": JOB_ID,
         "kind": "research",
         "agent": "agy",
-        "model": "gemini-3.8-flash-high",
+        "model": "gemini-4-hydrogen-high",
         "profile": "research",
         "title": "Best NVMe for a homelab",
         "status": "succeeded",
@@ -102,9 +102,9 @@ async def test_job_prompts_tell_the_worker_how_to_ask(monkeypatch):
         for j in created
     ]
     assert runs == [
-        ("agy", "gemini-3.8-flash-high", "research", 300, 30),
-        ("agy", "gemini-3.8-flash-high", "research", 600, 80),
-        ("agy", "gemini-3.8-flash-high", "research", 300, 20),
+        ("agy", "gemini-4-hydrogen-high", "research", 300, 30),
+        ("agy", "gemini-4-hydrogen-xhigh", "research", 600, 80),
+        ("agy", "gemini-4-hydrogen-xhigh", "research", 300, 20),
     ]
 
 
@@ -210,6 +210,15 @@ async def test_other_jobs_cannot_be_continued(monkeypatch, status, session):
 
     monkeypatch.setattr(service.store, "get_job", fake_get_job)
     with pytest.raises(service.JobError):
+        await service.create_follow_up(JOB_ID, "go on", requested_by="mcp")
+
+
+async def test_a_job_on_a_retired_model_cannot_be_continued(monkeypatch):
+    async def fake_get_job(job_id):
+        return _job(status="needs_input", model="gemini-3.8-flash-high")
+
+    monkeypatch.setattr(service.store, "get_job", fake_get_job)
+    with pytest.raises(service.JobError, match="not allowed for agy"):
         await service.create_follow_up(JOB_ID, "go on", requested_by="mcp")
 
 

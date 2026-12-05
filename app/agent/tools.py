@@ -2612,7 +2612,7 @@ TOOLS: list[ToolDef] = [
                 },
                 "model": {
                     "type": "string",
-                    "description": "Optional model override (e.g. 'claude-opus-4-6-thinking'), "
+                    "description": "Optional model override (e.g. 'gemini-4-hydrogen-high'), "
                     "only when Pryce names one.",
                 },
             },
