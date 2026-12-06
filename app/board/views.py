@@ -20,6 +20,8 @@ RESULT_CHARS = 50_000
 # because the card clamps it behind "Show full question".
 _NEED_TEXT = {"title": 300, "next": 300, "repo": 200, "task": 200, "question": 5000}
 _NEEDS_MAX = 50
+_SESSIONS_MAX = 10
+_SESSION_QUESTION_TEXT = 1000
 # The card draws one square per check run.
 _PR_RUNS = 20
 # The card goes whole when it fits; each later pass cuts harder, and past the last only what the
@@ -178,13 +180,45 @@ def _need_view(item: dict) -> dict[str, Any]:
     return out
 
 
+def _session_view(s: dict[str, Any]) -> dict[str, Any]:
+    card = s.get("card") if isinstance(s.get("card"), dict) else None
+    question = s.get("question") if isinstance(s.get("question"), dict) else None
+    return {
+        "id": (_text(s.get("session_id"), 100) or "")[:8],
+        "status": _text(s.get("status"), 50),
+        "doing": _text(s.get("doing"), _ROW_TEXT),
+        "repo": _text(s.get("repo"), 200),
+        "branch": _text(s.get("branch"), 200),
+        "host": _text(s.get("host"), 100),
+        "last_heard_at": _text(s.get("last_heard_at"), 50),
+        "card": (
+            {"id": _text(card.get("id"), 100), "title": _text(card.get("title"), _ROW_TEXT)}
+            if card
+            else None
+        ),
+        "question": (
+            {
+                "text": _text(question.get("text"), _SESSION_QUESTION_TEXT),
+                "asked_at": _text(question.get("asked_at"), 50),
+            }
+            if question
+            else None
+        ),
+    }
+
+
 def command_view(data: dict[str, Any]) -> dict[str, Any]:
-    """The Needs you card: questions first, at most 50 needs and 50 running rows, bounded."""
+    """The Needs you card: questions first, at most 50 needs, 50 running rows and 10 sessions."""
     needs = [n for n in data.get("needs") or [] if isinstance(n, dict)]
     ordered = [n for n in needs if n.get("question")] + [n for n in needs if not n.get("question")]
     working = [w for w in data.get("working") or [] if isinstance(w, dict)]
     done = data.get("done") if isinstance(data.get("done"), dict) else {}
-    sessions = data.get("sessions")
+    sessions = data.get("sessions") if isinstance(data.get("sessions"), list) else []
+    live = sorted(
+        (s for s in sessions if isinstance(s, dict)),
+        key=lambda s: str(s.get("last_heard_at") or ""),
+        reverse=True,
+    )
     out = {
         "needs": [_need_view(n) for n in ordered[:_NEEDS_MAX]],
         "needs_total": len(needs),
@@ -203,7 +237,8 @@ def command_view(data: dict[str, Any]) -> dict[str, Any]:
             "failed": _num(done.get("failed")) or 0,
             "window_hours": _num(done.get("window_hours")),
         },
-        "session_count": len(sessions) if isinstance(sessions, list) else 0,
+        "session_count": len(sessions),
+        "sessions": [_session_view(s) for s in live[:_SESSIONS_MAX]],
         # Sazed has no console address of its own; the chat card is already in the console.
         "open_url": None,
     }

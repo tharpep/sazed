@@ -2996,7 +2996,8 @@ TOOLS: list[ToolDef] = [
         description=(
             "What is waiting on Pryce on his project board right now: questions from jobs, PRs "
             "ready to merge and other needs-me cards, what is running, how many jobs finished "
-            "in the last day, and how many Claude Code sessions are live. Read-only."
+            "in the last day, and the live Claude Code sessions (up to 10): each one's status, "
+            "repo, branch, card, what it is doing and any question it asked. Read-only."
         ),
         input_schema={"type": "object", "properties": {}},
         method="INTERNAL",

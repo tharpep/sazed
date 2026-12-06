@@ -129,6 +129,67 @@ def test_command_view_matches_the_needs_you_card():
     assert out["needs"][1]["pr"]["checks"] == {"state": "success", "passed": 3, "total": 3}
 
 
+def live_session(i, question=None, card=None):
+    return {
+        "session_id": f"{i:08d}-aaaa-bbbb-cccc-dddddddddddd",
+        "role": "main",
+        "host": "desk",
+        "cwd": "/repos/sazed",
+        "repo": "sazed",
+        "branch": f"feature/b{i}",
+        "started_at": NOW,
+        "last_heard_at": datetime(2026, 12, 2, 14, i, tzinfo=UTC),
+        "ended_at": None,
+        "state": "running",
+        "status": "running",
+        "doing": f"Editing views {i}",
+        "doing_source": "hook",
+        "doing_at": NOW,
+        "question": question,
+        "link": {"status": "branch", "card_id": None, "candidates": []},
+        "card": card,
+        "project": None,
+        "pr": None,
+        "agents": [{"steps": ["bulky"]}],
+    }
+
+
+def test_command_view_lists_each_live_session_for_chat():
+    data = command_data()
+    data["sessions"] = [
+        live_session(1),
+        live_session(
+            2,
+            question={"text": "Which repo?", "agent_id": None, "asked_at": NOW},
+            card={"id": "c-1", "title": "See sessions", "stage": "doing", "next": "x"},
+        ),
+    ]
+    out = views.command_view(views.jsonable(data))
+    assert out["session_count"] == 2
+    assert out["sessions"][0] == {
+        "id": "00000002",
+        "status": "running",
+        "doing": "Editing views 2",
+        "repo": "sazed",
+        "branch": "feature/b2",
+        "host": "desk",
+        "last_heard_at": "2026-12-02T14:02:00+00:00",
+        "card": {"id": "c-1", "title": "See sessions"},
+        "question": {"text": "Which repo?", "asked_at": "2026-12-02T15:00:00+00:00"},
+    }
+    assert out["sessions"][1]["card"] is None
+    assert out["sessions"][1]["question"] is None
+    valid("NeedsYouWidget", out)
+
+
+def test_command_view_keeps_the_ten_newest_sessions():
+    data = command_data()
+    data["sessions"] = [live_session(i) for i in range(15)]
+    out = views.command_view(views.jsonable(data))
+    assert out["session_count"] == 15
+    assert [s["id"] for s in out["sessions"]] == [f"{i:08d}" for i in range(14, 4, -1)]
+
+
 def test_a_large_board_command_is_size_bounded():
     data = views.jsonable(command_data(needs=200, working=200, text=5000))
     out = views.command_view(data)
