@@ -1,12 +1,4 @@
-"""Stuck-run reaper (seam 4): every REAPER_INTERVAL_S, end worker jobs and dispatch tasks that
-stopped sending heartbeats, and alert on sessions gone quiet mid-turn.
-
-Before this, a silent job was expired only when some worker called /worker/claim, and a dispatch
-task whose agent died showed as running forever. Each pass is one statement per kind that is safe
-to run from several processes at once (see store.expire_stale and dispatch.reap_silent), so the
-GCP and homelab apps, or two of either, never reap a run twice and need no lock between them.
-Runs wherever there is a database, unlike the CI watcher, because dispatch can mirror to either.
-"""
+"""Every REAPER_INTERVAL_S, end silent jobs and dispatch tasks and alert on quiet sessions."""
 
 import asyncio
 import logging

@@ -895,15 +895,16 @@ async def post_pull_review(repo: str, pr_number: int, review_body: str) -> dict[
 
 
 def should_notify(job: dict[str, Any]) -> bool:
-    """Notify on hand-off, a failure, or a question or pause nobody is waiting on."""
+    """Notify on hand-off, or on a question, pause or failure nobody is waiting on."""
     if job.get("notify"):
         return True
     requested_by = job.get("requested_by") or ""
-    if job["status"] in ("failed", "timed_out"):
-        return not requested_by.startswith("automation")
-    return job["status"] in ("needs_input", "paused") and not requested_by.startswith(
-        ("session:", "automation")
-    )
+    return job["status"] in (
+        "needs_input",
+        "paused",
+        "failed",
+        "timed_out",
+    ) and not requested_by.startswith(("session:", "automation"))
 
 
 async def on_finished(job: dict[str, Any]) -> None:
@@ -917,12 +918,14 @@ async def on_finished(job: dict[str, Any]) -> None:
         await _notify_bakeoff_done(job["requested_by"].removeprefix(store.BAKEOFF_PREFIX))
         return
     if should_notify(job):
-        failure = job["status"] in ("failed", "timed_out")
-        now = _clock()
-        if failure and _failure_push_at is not None and now - _failure_push_at < FAILURE_WINDOW_S:
+        if job["status"] not in ("failed", "timed_out"):
+            await _notify(job)
+        elif _failure_push_at is not None and _clock() - _failure_push_at < FAILURE_WINDOW_S:
             logger.info("Held back the failure push for job %s (one per window)", job["id"])
-        elif await _notify(job) and failure:
-            _failure_push_at = now
+        else:
+            previous, _failure_push_at = _failure_push_at, _clock()
+            if not await _notify(job):
+                _failure_push_at = previous
         _schedule_session_note(job)
 
 
