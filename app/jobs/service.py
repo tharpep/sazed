@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 
 from app import policy
-from app.agent import writer
+from app.agent import conversation, writer
 from app.config import settings
 from app.db import get_pool
 from app.http_client import get_client
@@ -686,8 +686,15 @@ async def _post_to_session(job: dict[str, Any]) -> None:
     except ValueError:
         return
     text = session_note(job)
+    main = await conversation.store.is_main(session_id)
+    if main:
+        lease = conversation.lease(None, writer.SAZED)
+    else:
+        lease = writer.Lease(session_id, None, writer.SAZED)
     # Sazed's own write: it lands after any turn running on the session, never inside one.
-    async with writer.hold(writer.Lease(session_id, None, writer.SAZED)):
+    async with writer.hold(lease):
+        if main:
+            session_id = (await conversation.store.newest()).id
         # Content blocks so it merges cleanly with an adjacent assistant turn on the next load.
         await get_pool().execute(
             "INSERT INTO messages (session_id, role, content) VALUES ($1, 'assistant', $2)",
