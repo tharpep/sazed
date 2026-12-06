@@ -14,7 +14,7 @@ from typing import Any, AsyncIterator
 
 from fastapi import Request
 
-from app.agent import self_sheet, writer
+from app.agent import conversation, self_sheet, writer
 from app.agent.client import (
     CACHE_1H,
     elide_old_tool_results,
@@ -662,20 +662,29 @@ async def run_turn(
     (e.g. "chat", "automation", "claude") — distinct from `mode`, which only affects
     system prompt selection. The turn holds the conversation's writer lease (writer.py):
     by_sazed turns wait behind every user turn, and edit_index truncates under the lease.
-    Raises writer.ConversationBusy when the lease stays held past the wait limit.
+    Raises writer.ConversationBusy when the lease stays held past the wait limit, and
+    conversation.StretchClosed when an edit names a main stretch that is no longer open.
     """
-    if not session_id:
-        session_id = str(uuid.uuid4())
-    lease = writer.Lease(uuid.UUID(session_id), device, writer.SAZED if by_sazed else writer.USER)
-    # Lets job tools post late results back here, and tell Pryce's chats from automations.
-    current_session.set(f"{'session' if session_type == 'chat' else session_type}:{session_id}")
+    kind = writer.SAZED if by_sazed else writer.USER
+    main = await conversation.runs_in_main(session_id, session_type)
+    if main:
+        lease = conversation.lease(device, kind)
+    else:
+        session_id = session_id or str(uuid.uuid4())
+        lease = writer.Lease(uuid.UUID(session_id), device, kind)
+    ran_in = session_id or ""
 
     async def held() -> tuple[str, str]:
+        nonlocal ran_in
         async with writer.hold(lease):
+            if main:
+                edit_of = uuid.UUID(session_id) if edit_index is not None else None
+                ran_in = str(await conversation.stretch_for_turn(not by_sazed, edit_of))
+            current_session.set(f"{'session' if session_type == 'chat' else session_type}:{ran_in}")
             if edit_index is not None:
-                await truncate_session_from_user_message(session_id, edit_index)
+                await truncate_session_from_user_message(ran_in, edit_index)
             return await _run_turn_body(
-                session_id, user_message, mode, timezone, location, interactive, session_type,
+                ran_in, user_message, mode, timezone, location, interactive, session_type,
                 screen, device,
             )
 
@@ -685,7 +694,7 @@ async def run_turn(
         return await turn
     except asyncio.CancelledError:
         if lease.stopped and asyncio.current_task().cancelling() == 0:
-            return session_id, STOPPED_TEXT[lease.stopped]
+            return ran_in, STOPPED_TEXT[lease.stopped]
         raise
 
 
@@ -934,23 +943,32 @@ async def run_turn_stream(
     While the turn waits for the lease it sends `waiting` once; a `: keepalive` comment goes out
     whenever nothing else has for KEEPALIVE_S. Closing this stream cancels the turn.
     """
-    if not session_id:
-        session_id = str(uuid.uuid4())
-    lease = writer.Lease(uuid.UUID(session_id), device, writer.USER)
+    main = await conversation.runs_in_main(session_id, session_type)
+    if main:
+        lease = conversation.lease(device)
+    else:
+        session_id = session_id or str(uuid.uuid4())
+        lease = writer.Lease(uuid.UUID(session_id), device, writer.USER)
     queue: asyncio.Queue[str | None] = asyncio.Queue()
 
     async def produce() -> None:
         try:
             async with writer.hold(lease, on_wait=lambda: queue.put_nowait(_WAITING_EVENT)):
+                ran_in = session_id
+                if main:
+                    edit_of = uuid.UUID(session_id) if edit_index is not None else None
+                    ran_in = str(await conversation.stretch_for_turn(True, edit_of))
                 if edit_index is not None:
-                    await truncate_session_from_user_message(session_id, edit_index)
+                    await truncate_session_from_user_message(ran_in, edit_index)
                 async for chunk in _run_turn_stream_body(
-                    session_id, user_message, mode, timezone, location, interactive,
+                    ran_in, user_message, mode, timezone, location, interactive,
                     session_type, request, screen, device,
                 ):
                     queue.put_nowait(chunk)
         except writer.ConversationBusy:
             queue.put_nowait(_BUSY_EVENT)
+        except conversation.StretchClosed as e:
+            queue.put_nowait(f"event: error\ndata: {json.dumps({'message': str(e)})}\n\n")
         except asyncio.CancelledError:
             if lease.stopped:
                 for event in _stopped_events(lease.stopped):

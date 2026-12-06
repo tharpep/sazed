@@ -6,7 +6,9 @@ import uuid
 from datetime import timezone
 
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
+from app.agent import conversation, writer
 from app.agent.loop import get_session, list_sessions
 from app.agent.session import mark_processed, process_session
 from app.agent.ui_blocks import attach_ui_blocks
@@ -40,6 +42,28 @@ async def list_conversations(
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     return {"conversations": sessions, "next_cursor": next_cursor}
+
+
+@router.get("/current")
+async def get_current_conversation():
+    stretch = await conversation.current()
+    if stretch["session_id"] is None:
+        return {**stretch, "messages": []}
+    messages = await get_session(stretch["session_id"]) or []
+    return {**stretch, "messages": attach_ui_blocks(messages)}
+
+
+class FreshRequest(BaseModel):
+    device: str | None = Field(None, min_length=1, max_length=100)
+
+
+@router.post("/fresh")
+async def fresh_start(body: FreshRequest | None = None):
+    try:
+        closed = await conversation.fresh_start(body.device if body else None)
+    except writer.ConversationBusy:
+        raise HTTPException(409, "Another reply is still running. Try again in a moment.")
+    return {"session_id": str(closed) if closed else None}
 
 
 @router.get("/{session_id}")
