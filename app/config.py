@@ -86,6 +86,9 @@ class Settings(BaseSettings):
     session_idle_silent_s: int = 86_400
     # How far back GET /sessions, /board/command and the cards' session links look.
     session_live_hours: int = 24
+
+    session_quiet_alert_s: int = 7200
+
     # Which agent runs a review task, by who asked (ai-context research/agent-stack.md, D1):
     # automatic PR reviews from the GitHub webhook go to agy; any source not listed runs Claude.
     review_agent_by_source: dict[str, str] = {"webhook": "agy"}
