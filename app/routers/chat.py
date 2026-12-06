@@ -1,12 +1,13 @@
 """Chat endpoint — main agent interface."""
 
 import logging
+import uuid
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agent import writer
+from app.agent import conversation, writer
 from app.agent.loop import edit_cutoff, run_turn, run_turn_stream
 
 router = APIRouter()
@@ -106,7 +107,11 @@ async def _check_edit(body: EditMessageRequest) -> None:
     if not body.message.strip():
         raise HTTPException(400, "Message cannot be empty")
     try:
+        if await conversation.runs_in_main(body.session_id, body.session_type):
+            await conversation.check_editable(uuid.UUID(body.session_id))
         await edit_cutoff(body.session_id, body.message_index)
+    except conversation.StretchClosed as e:
+        raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(404, str(e))
 
@@ -133,6 +138,8 @@ async def edit_message(body: EditMessageRequest):
         )
     except writer.ConversationBusy:
         raise HTTPException(409, _BUSY)
+    except conversation.StretchClosed as e:
+        raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(404, str(e))
     return ChatResponse(session_id=session_id, response=response_text)
