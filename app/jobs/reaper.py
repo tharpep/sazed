@@ -1,5 +1,5 @@
 """Stuck-run reaper (seam 4): every REAPER_INTERVAL_S, end worker jobs and dispatch tasks that
-stopped sending heartbeats.
+stopped sending heartbeats, and alert on sessions gone quiet mid-turn.
 
 Before this, a silent job was expired only when some worker called /worker/claim, and a dispatch
 task whose agent died showed as running forever. Each pass is one statement per kind that is safe
@@ -16,6 +16,7 @@ from app.board import dispatch
 from app.config import settings
 from app.jobs import service, store
 from app.learning import service as learning
+from app.sessions import quiet
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ def hold_s() -> int:
 
 
 async def reap_once() -> bool:
-    """One pass; each kind fails on its own. False when either kind failed."""
+    """One pass; each kind fails on its own. False when job or dispatch reaping failed."""
     ok = True
     try:
         for job in await store.expire_stale(silent_only=True):
@@ -45,6 +46,10 @@ async def reap_once() -> bool:
     except Exception:
         ok = False
         logger.exception("Reaping dispatch tasks failed")
+    try:
+        await quiet.alert_once()
+    except Exception:
+        logger.exception("Checking for quiet sessions failed")
     return ok
 
 
