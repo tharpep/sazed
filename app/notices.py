@@ -2,6 +2,7 @@
 (api-gateway app/notices.py) sets priority, expiry, the button and the console screen it opens.
 No rule lives here or at a call site."""
 
+import asyncio
 import logging
 from typing import Literal
 
@@ -25,6 +26,7 @@ NoticeKind = Literal[
 # Pushover's own limits; the gateway clamps further for a phone's line.
 _TITLE_MAX = 250
 _MESSAGE_MAX = 1024
+RETRY_DELAYS = (1.0, 4.0)
 
 
 async def notify_simple(
@@ -39,16 +41,23 @@ async def notify_simple(
         "message": body[:_MESSAGE_MAX] or "(no details)",
         "refs": refs or {},
     }
-    try:
-        resp = await get_client().post(
-            f"{settings.gateway_url}/notify",
-            json=payload,
-            headers={"X-API-Key": settings.gateway_api_key},
-            timeout=30.0,
-        )
-    except httpx.HTTPError:
-        logger.warning("Notification failed: %s", title, exc_info=True)
-        return False
-    if not resp.is_success:
-        logger.warning("Notification refused (%s): %s", resp.status_code, title)
-    return resp.is_success
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            resp = await get_client().post(
+                f"{settings.gateway_url}/notify",
+                json=payload,
+                headers={"X-API-Key": settings.gateway_api_key},
+                timeout=30.0,
+            )
+        except httpx.HTTPError:
+            logger.warning("Notification failed: %s", title, exc_info=True)
+        else:
+            if resp.is_success:
+                return True
+            logger.warning("Notification refused (%s): %s", resp.status_code, title)
+            if resp.status_code < 500 and resp.status_code != 429:
+                break
+        if delay is not None:
+            await asyncio.sleep(delay)
+    logger.error("Notification lost: %s", title)
+    return False

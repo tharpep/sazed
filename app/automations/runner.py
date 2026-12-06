@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 POLL_SECONDS = 30
 CATCH_UP = timedelta(minutes=15)
 NOTHING = "NOTHING"
+ALERT_LOST = "alert not delivered"
 _NOTHING_HINT = (
     "\n\nIf there is nothing worth telling me, reply with exactly NOTHING and nothing else."
 )
@@ -122,16 +123,14 @@ async def _execute(
         logger.info("Automation '%s' finished: %s", name, status)
     except Exception as e:
         logger.exception("Automation '%s' failed", name)
-        await store.finish_run(run_id, "error", error=f"{type(e).__name__}: {e}"[:2000])
-        # A failure after the run already reached the phone (finish_run raising) is the same
-        # event: one message for it, not a second "failed".
+        error = f"{type(e).__name__}: {e}"[:2000]
+        # pinned by test_no_second_message_when_recording_fails_after_delivery
         if not told:
-            await _alert(
-                "run_failed",
-                f"Automation failed: {name}",
-                f"{type(e).__name__}: {e}"[:500],
-                {"automation": str(automation["id"])},
-            )
+            error = await _alert_failed(automation["id"], name, "failed", error)
+        try:
+            await store.finish_run(run_id, "error", error=error)
+        except Exception:
+            logger.exception("Could not record failed run %s of '%s'", run_id, name)
     finally:
         _running.discard(automation["id"])
 
@@ -172,7 +171,9 @@ async def _run_job(
     kind = action["kind"]
     if kind == "research":
         job = await jobs.create_research(
-            action["input"], action.get("depth") or "quick", requested_by,
+            action["input"],
+            action.get("depth") or "quick",
+            requested_by,
             save_to_kb=bool(action.get("save_to_kb")),
         )
     elif kind == "second_opinion":
@@ -247,7 +248,32 @@ async def _alert(kind: NoticeKind, title: str, message: str, refs: dict[str, str
     True when it reached the gateway."""
     if not settings.automation_alerts:
         return False
-    return await notify_simple(kind, title, message, refs)
+    try:
+        return await notify_simple(kind, title, message, refs)
+    except Exception:
+        logger.exception("Alert raised: %s", title)
+        return False
+
+
+async def _alert_failed(automation_id: uuid.UUID, name: str, verb: str, error: str) -> str:
+    """Alert a failed run; return its error text, marked ALERT_LOST if the alert was lost."""
+    if not settings.automation_alerts:
+        return error
+    if await _alert(
+        "run_failed",
+        f"Automation {verb}: {name}",
+        error[:500],
+        {"automation": str(automation_id)},
+    ):
+        return error
+    logger.error("Failure alert for automation '%s' was not delivered", name)
+    return f"{error} [{ALERT_LOST}]"
+
+
+def _spawn(coro) -> None:
+    task = asyncio.create_task(coro)
+    _run_tasks.add(task)
+    task.add_done_callback(_run_tasks.discard)
 
 
 async def _deliver(
@@ -297,9 +323,36 @@ async def _tick() -> None:
     for automation, scheduled_for in await store.claim_due(now):
         if now - scheduled_for > CATCH_UP:
             run_id = await store.start_run(automation["id"], "schedule", status="missed")
-            await store.finish_run(run_id, "missed", error=f"was due {scheduled_for.isoformat()}")
+            _spawn(_record_missed(automation, run_id, scheduled_for))
             continue
         await trigger_run(automation, "schedule")
+
+
+async def _record_missed(
+    automation: dict[str, Any], run_id: uuid.UUID, scheduled_for: datetime
+) -> None:
+    error = await _alert_failed(
+        automation["id"],
+        automation["name"],
+        "missed",
+        f"was due {scheduled_for.isoformat()}",
+    )
+    try:
+        await store.finish_run(run_id, "missed", error=error)
+    except Exception:
+        logger.exception("Could not record missed run %s", run_id)
+
+
+async def _alert_stale(runs: list[dict[str, Any]]) -> None:
+    for run in runs:
+        error = await _alert_failed(
+            run["automation_id"], run["name"], "interrupted", store.STALE_ERROR
+        )
+        if error != store.STALE_ERROR:
+            try:
+                await store.set_error(run["id"], error)
+            except Exception:
+                logger.exception("Could not record lost alert on run %s", run["id"])
 
 
 async def _loop() -> None:
@@ -319,10 +372,11 @@ async def start() -> None:
     # Automations must never stop Sazed from booting: if the tables are missing (e.g. a database
     # whose migration tracker skipped 003), log it and run without the scheduler.
     try:
-        await store.mark_stale_runs()
+        stale = await store.mark_stale_runs()
     except Exception:
         logger.exception("Automation scheduler not started: automation tables unavailable")
         return
+    _spawn(_alert_stale(stale))
     _task = asyncio.create_task(_loop())
     logger.info("Automation scheduler started (every %ss)", POLL_SECONDS)
 
