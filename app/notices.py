@@ -30,7 +30,12 @@ RETRY_DELAYS = (1.0, 4.0)
 
 
 async def notify_simple(
-    kind: NoticeKind, title: str, body: str, refs: dict[str, str] | None = None
+    kind: NoticeKind,
+    title: str,
+    body: str,
+    refs: dict[str, str] | None = None,
+    *,
+    retry: bool = False,
 ) -> bool:
     """One Pushover message: a short title and a sentence or two (the gateway trims anything
     longer). `refs` are the ids it can link to: job, card, automation. True once the gateway
@@ -41,7 +46,7 @@ async def notify_simple(
         "message": body[:_MESSAGE_MAX] or "(no details)",
         "refs": refs or {},
     }
-    for delay in (*RETRY_DELAYS, None):
+    for delay in (*(RETRY_DELAYS if retry else ()), None):
         try:
             resp = await get_client().post(
                 f"{settings.gateway_url}/notify",
@@ -49,15 +54,18 @@ async def notify_simple(
                 headers={"X-API-Key": settings.gateway_api_key},
                 timeout=30.0,
             )
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            logger.warning("Notification failed: %s", title, exc_info=True)
         except httpx.HTTPError:
             logger.warning("Notification failed: %s", title, exc_info=True)
+            break
         else:
             if resp.is_success:
                 return True
             logger.warning("Notification refused (%s): %s", resp.status_code, title)
             if resp.status_code < 500 and resp.status_code != 429:
                 break
-        if delay is not None:
-            await asyncio.sleep(delay)
-    logger.error("Notification lost: %s", title)
+        if delay is None:
+            break
+        await asyncio.sleep(delay)
     return False

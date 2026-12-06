@@ -201,19 +201,36 @@ def _gateway(monkeypatch, *responses):
     return calls
 
 
-async def test_a_transient_failure_is_retried_until_delivered(monkeypatch, no_wait):
-    calls = _gateway(monkeypatch, httpx.ConnectError("down"), 503, 200)
-    assert await notices.notify_simple("run_failed", "T", "B")
-    assert len(calls) == 3
-
-
-async def test_retries_are_bounded_and_a_refusal_is_not_retried(monkeypatch, no_wait):
-    calls = _gateway(monkeypatch, 503, 503, 503, 503)
-    assert not await notices.notify_simple("run_failed", "T", "B")
-    assert len(calls) == 3
-    calls = _gateway(monkeypatch, 401)
-    assert not await notices.notify_simple("run_failed", "T", "B")
+async def test_a_plain_notice_makes_one_attempt(monkeypatch, no_wait):
+    """Worker requests await job notices, so the default path never waits on a retry."""
+    calls = _gateway(monkeypatch, httpx.ConnectError("down"))
+    assert not await notices.notify_simple("job_done", "T", "B")
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "first", [httpx.ConnectError("down"), httpx.ConnectTimeout("slow"), 503, 429]
+)
+async def test_a_transient_failure_is_retried_until_delivered(monkeypatch, no_wait, first):
+    calls = _gateway(monkeypatch, first, 200)
+    assert await notices.notify_simple("run_failed", "T", "B", retry=True)
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "answer", [httpx.ReadTimeout("late"), httpx.RemoteProtocolError("cut"), 401]
+)
+async def test_a_maybe_delivered_or_refused_notice_is_not_retried(monkeypatch, no_wait, answer):
+    """A read timeout may follow a sent Pushover; a retry would page twice."""
+    calls = _gateway(monkeypatch, answer, 200)
+    assert not await notices.notify_simple("run_failed", "T", "B", retry=True)
+    assert len(calls) == 1
+
+
+async def test_retries_are_bounded(monkeypatch, no_wait):
+    calls = _gateway(monkeypatch, 503, 503, 503, 503)
+    assert not await notices.notify_simple("run_failed", "T", "B", retry=True)
+    assert len(calls) == 3
 
 
 async def test_a_lost_failure_alert_is_recorded_on_the_run(monkeypatch, no_wait):
@@ -248,36 +265,104 @@ async def test_the_failure_alert_is_sent_even_when_recording_the_run_fails(poste
     assert sent["kind"] == "run_failed" and sent["refs"] == {"automation": str(AUTO)}
 
 
+async def test_a_failed_run_is_recorded_on_a_second_try(posted, monkeypatch):
+    """A run left 'running' would page again as interrupted at the next restart."""
+    statuses: list[str] = []
+
+    async def finish_run(run_id, status, **kw):
+        statuses.append(status)
+        if len(statuses) == 1:
+            raise RuntimeError("db blip")
+
+    async def call(action):
+        raise RuntimeError("gateway down")
+
+    monkeypatch.setattr(runner.store, "finish_run", finish_run)
+    monkeypatch.setattr(runner, "_run_gateway_call", call)
+    monkeypatch.setattr(settings, "automation_alerts", True)
+    await runner._execute(_automation({}), uuid.uuid4())
+    assert statuses == ["error", "error"]
+    assert len(posted) == 1
+
+
 async def _drain():
     while runner._run_tasks:
         await asyncio.gather(*list(runner._run_tasks))
 
 
-async def test_a_missed_slot_alerts_once_per_run(posted, monkeypatch):
-    now = datetime.now(UTC)
-    late = now - runner.CATCH_UP - timedelta(minutes=1)
-    finished: list[tuple[str, str]] = []
+@pytest.fixture
+def missed(monkeypatch):
+    """One slot claimed too late, then nothing due."""
+    late = datetime.now(UTC) - runner.CATCH_UP - timedelta(minutes=1)
     claims = [[(_automation({}), late)], []]
+    recorded: list[str] = []
+    noted: list[str] = []
 
     async def claim_due(at):
         return claims.pop(0)
 
-    async def start_run(automation_id, triggered_by, status="running"):
+    async def record_missed(automation_id, error):
+        recorded.append(error)
         return uuid.uuid4()
 
-    async def finish_run(run_id, status, error=None, **kw):
-        finished.append((status, error))
+    async def set_error(run_id, error):
+        noted.append(error)
 
     monkeypatch.setattr(runner.store, "claim_due", claim_due)
-    monkeypatch.setattr(runner.store, "start_run", start_run)
-    monkeypatch.setattr(runner.store, "finish_run", finish_run)
+    monkeypatch.setattr(runner.store, "record_missed", record_missed)
+    monkeypatch.setattr(runner.store, "set_error", set_error)
     monkeypatch.setattr(settings, "automation_alerts", True)
+    return late, recorded, noted
+
+
+async def test_a_missed_slot_alerts_once_per_run(posted, missed):
+    late, recorded, noted = missed
     await runner._tick()
     await runner._tick()
     await _drain()
     (sent,) = posted
     assert sent["kind"] == "run_failed" and sent["title"] == "Automation missed: Morning brief"
-    assert finished == [("missed", f"was due {late.isoformat()}")]
+    assert recorded == [f"was due {late.isoformat()}"] and noted == []
+
+
+async def test_a_lost_missed_slot_alert_is_recorded_on_the_run(monkeypatch, missed, no_wait):
+    late, recorded, noted = missed
+    _gateway(monkeypatch, 503, 503, 503)
+    await runner._tick()
+    await _drain()
+    assert noted == [f"was due {late.isoformat()} [{runner.ALERT_LOST}]"]
+
+
+class _Pool:
+    """Captures the SQL a store call sends."""
+
+    def __init__(self):
+        self.sql: list[str] = []
+
+    async def fetchval(self, sql, *args):
+        self.sql.append(sql)
+        return uuid.uuid4()
+
+    async def fetch(self, sql, *args):
+        self.sql.append(sql)
+        return []
+
+    async def execute(self, sql, *args):
+        self.sql.append(sql)
+
+
+async def test_missed_and_stale_rows_are_closed_before_any_alert(monkeypatch):
+    """Each alert follows a row already finished, so a restart can never alert the row again:
+    a missed row is inserted with finished_at set, and only 'running' rows are marked stale."""
+    from app.automations import store
+
+    pool = _Pool()
+    monkeypatch.setattr(store, "get_pool", lambda: pool)
+    await store.record_missed(AUTO, "was due x")
+    assert "'missed'" in pool.sql[0] and "finished_at" in pool.sql[0]
+    await store.mark_stale_runs()
+    assert "WHERE status = 'running'" in pool.sql[-1]
+    assert "status = 'error'" in pool.sql[-1] and "finished_at = NOW()" in pool.sql[-1]
 
 
 async def test_each_run_interrupted_by_a_restart_alerts_once(posted, monkeypatch):

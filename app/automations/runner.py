@@ -127,10 +127,12 @@ async def _execute(
         # pinned by test_no_second_message_when_recording_fails_after_delivery
         if not told:
             error = await _alert_failed(automation["id"], name, "failed", error)
-        try:
-            await store.finish_run(run_id, "error", error=error)
-        except Exception:
-            logger.exception("Could not record failed run %s of '%s'", run_id, name)
+        for attempt in range(2):
+            try:
+                await store.finish_run(run_id, "error", error=error)
+                break
+            except Exception:
+                logger.exception("Could not record failed run %s (try %d)", run_id, attempt + 1)
     finally:
         _running.discard(automation["id"])
 
@@ -249,7 +251,7 @@ async def _alert(kind: NoticeKind, title: str, message: str, refs: dict[str, str
     if not settings.automation_alerts:
         return False
     try:
-        return await notify_simple(kind, title, message, refs)
+        return await notify_simple(kind, title, message, refs, retry=True)
     except Exception:
         logger.exception("Alert raised: %s", title)
         return False
@@ -322,25 +324,20 @@ async def _tick() -> None:
     now = datetime.now(UTC)
     for automation, scheduled_for in await store.claim_due(now):
         if now - scheduled_for > CATCH_UP:
-            run_id = await store.start_run(automation["id"], "schedule", status="missed")
-            _spawn(_record_missed(automation, run_id, scheduled_for))
+            error = f"was due {scheduled_for.isoformat()}"
+            run_id = await store.record_missed(automation["id"], error)
+            _spawn(_alert_missed(automation, run_id, error))
             continue
         await trigger_run(automation, "schedule")
 
 
-async def _record_missed(
-    automation: dict[str, Any], run_id: uuid.UUID, scheduled_for: datetime
-) -> None:
-    error = await _alert_failed(
-        automation["id"],
-        automation["name"],
-        "missed",
-        f"was due {scheduled_for.isoformat()}",
-    )
-    try:
-        await store.finish_run(run_id, "missed", error=error)
-    except Exception:
-        logger.exception("Could not record missed run %s", run_id)
+async def _alert_missed(automation: dict[str, Any], run_id: uuid.UUID, error: str) -> None:
+    noted = await _alert_failed(automation["id"], automation["name"], "missed", error)
+    if noted != error:
+        try:
+            await store.set_error(run_id, noted)
+        except Exception:
+            logger.exception("Could not record lost alert on run %s", run_id)
 
 
 async def _alert_stale(runs: list[dict[str, Any]]) -> None:

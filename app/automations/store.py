@@ -132,16 +132,26 @@ async def claim_due(now: datetime) -> list[tuple[dict[str, Any], datetime]]:
     return claimed
 
 
-async def start_run(
-    automation_id: uuid.UUID, triggered_by: str, status: str = "running"
-) -> uuid.UUID:
+async def start_run(automation_id: uuid.UUID, triggered_by: str) -> uuid.UUID:
     pool = get_pool()
     run_id = await pool.fetchval(
         "INSERT INTO automation_runs (automation_id, triggered_by, status) "
-        "VALUES ($1, $2, $3) RETURNING id",
+        "VALUES ($1, $2, 'running') RETURNING id",
         automation_id,
         triggered_by,
-        status,
+    )
+    await pool.execute("UPDATE automations SET last_run_at = NOW() WHERE id = $1", automation_id)
+    return run_id
+
+
+async def record_missed(automation_id: uuid.UUID, error: str) -> uuid.UUID:
+    """A scheduled slot that was too late to fire, inserted already finished."""
+    pool = get_pool()
+    run_id = await pool.fetchval(
+        "INSERT INTO automation_runs (automation_id, triggered_by, status, error, finished_at) "
+        "VALUES ($1, 'schedule', 'missed', $2, NOW()) RETURNING id",
+        automation_id,
+        error,
     )
     await pool.execute("UPDATE automations SET last_run_at = NOW() WHERE id = $1", automation_id)
     return run_id
