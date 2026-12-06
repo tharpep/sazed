@@ -190,6 +190,15 @@ def test_command_view_keeps_the_ten_newest_sessions():
     assert [s["id"] for s in out["sessions"]] == [f"{i:08d}" for i in range(14, 4, -1)]
 
 
+def test_command_view_puts_a_session_never_heard_from_last():
+    data = command_data()
+    silent = live_session(9)
+    silent["last_heard_at"] = None
+    data["sessions"] = [silent, live_session(1), live_session(2)]
+    out = views.command_view(views.jsonable(data))
+    assert [s["id"] for s in out["sessions"]] == ["00000002", "00000001", "00000009"]
+
+
 def test_a_large_board_command_is_size_bounded():
     data = views.jsonable(command_data(needs=200, working=200, text=5000))
     out = views.command_view(data)
