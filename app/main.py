@@ -35,6 +35,7 @@ from app.routers import (
     chat,
     claude_usage,
     conversations,
+    devices,
     dispatch,
     events,
     finance,
@@ -227,6 +228,11 @@ app.include_router(
 )
 # The worker authenticates with its own key (X-Worker-Key), checked inside the router.
 app.include_router(worker.router, prefix="/worker", tags=["worker"])
+# pinned by test_main_mounts_the_socket_without_the_api_key_and_the_rest_with_it
+app.include_router(devices.socket_router, prefix="/devices", tags=["devices"])
+app.include_router(
+    devices.router, prefix="/devices", tags=["devices"], dependencies=[Depends(verify_api_key)]
+)
 app.include_router(
     procedures.router,
     prefix="/procedures",
