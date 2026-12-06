@@ -1,10 +1,4 @@
-"""A session that goes quiet mid-work alerts once (card c19b14b6, slice 2, part B).
-
-The reaper's pass alerts when a session's card is in progress, the session was last seen
-mid-turn (running, no open question), it has not ended, and it has been silent for over
-settings.session_quiet_alert_s. It alerts once per silence: the same last_heard_at never alerts
-twice.
-"""
+"""A session that goes quiet mid-work on a card in progress alerts once per silence."""
 
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -17,10 +11,12 @@ from app.config import Settings, settings
 from app.jobs import reaper, service, store
 from app.sessions import quiet
 from app.sessions import service as sessions
+from app.sessions import store as sessions_store
 
 CARD_UUID = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 CARD_ID = f"item:{CARD_UUID}"
 HOUR = timedelta(hours=1)
+MINUTE = timedelta(minutes=1)
 
 
 def _ago(delta):
@@ -65,15 +61,19 @@ def _card(stage="doing", **overrides):
 
 
 class Board:
-    """What board.read() returns: its cards, the live sessions, and each session's link worked
-    out the way the board does it."""
+    """What the board and the sessions store return."""
 
     def __init__(self):
         self.cards = [_card()]
         self.sessions = [_session()]
         self.fail = None
+        self.reads = 0
+
+    async def recent(self, *args, **kwargs):
+        return self.sessions
 
     async def read(self, *args, **kwargs):
+        self.reads += 1
         if self.fail:
             raise self.fail
         candidates = sessions.candidates_from_cards(self.cards)
@@ -85,12 +85,13 @@ class Pushes:
     def __init__(self):
         self.calls = []
         self.fail = None
+        self.sent = True
 
     async def __call__(self, kind, title, body, refs=None, **kwargs):
         if self.fail:
             raise self.fail
         self.calls.append({"kind": kind, "title": title, "body": body, "refs": refs})
-        return True
+        return self.sent
 
 
 @pytest.fixture
@@ -102,8 +103,8 @@ def pushes(monkeypatch):
 
 @pytest.fixture
 def the_board(monkeypatch):
-    """quiet._alerted maps a session id to the last_heard_at it already alerted for."""
     the_board = Board()
+    monkeypatch.setattr(sessions_store, "recent", the_board.recent)
     monkeypatch.setattr(board, "read", the_board.read)
     monkeypatch.setattr(quiet, "_alerted", {})
     return the_board
@@ -157,14 +158,14 @@ async def test_each_quiet_session_alerts_for_its_own_card(the_board, pushes, job
     [
         ({"state": "idle"}, "doing"),
         ({"question": "Merge it?", "question_ts": 100.0, "question_seq": 1}, "doing"),
-        ({"state": "ended", "ended_at": _ago(3 * HOUR)}, "doing"),
+        ({"state": "ended", "ended_at": datetime(2026, 12, 6, tzinfo=UTC)}, "doing"),
         ({"card_id": None, "branch": "main"}, "doing"),
         ({}, "next"),
         ({}, "needs_me"),
         ({}, "done"),
         ({"card_id": uuid.UUID(int=99)}, "doing"),
-        ({"last_heard_at": _ago(timedelta(minutes=10))}, "doing"),
-        ({"last_heard_at": _ago(timedelta(seconds=7000))}, "doing"),
+        ({"silent": timedelta(minutes=10)}, "doing"),
+        ({"silent": timedelta(seconds=7000)}, "doing"),
     ],
     ids=[
         "idle",
@@ -180,8 +181,10 @@ async def test_each_quiet_session_alerts_for_its_own_card(the_board, pushes, job
     ],
 )
 async def test_no_alert_unless_every_condition_holds(the_board, pushes, jobs, session, card_stage):
+    session = dict(session)
+    silent = session.pop("silent", 3 * HOUR)
     the_board.cards = [_card(card_stage)]
-    the_board.sessions = [_session(**session)]
+    the_board.sessions = [_session(last_heard_at=_ago(silent), **session)]
     await reaper.reap_once()
     assert pushes.calls == []
 
@@ -264,3 +267,61 @@ async def test_a_failing_job_pass_does_not_stop_the_quiet_pass(
     monkeypatch.setattr(store, "expire_stale", broken)
     assert await reaper.reap_once() is False
     assert len(pushes.calls) == 1
+
+
+async def test_a_push_that_did_not_go_out_alerts_again_on_the_next_pass(the_board, pushes, jobs):
+    pushes.sent = False
+    await reaper.reap_once()
+    assert len(pushes.calls) == 1
+    pushes.sent = True
+    await reaper.reap_once()
+    await reaper.reap_once()
+    assert len(pushes.calls) == 2
+
+
+async def test_no_alert_while_another_session_on_the_card_was_heard_more_recently(
+    the_board, pushes, jobs
+):
+    the_board.sessions = [
+        _session(),
+        _session(session_id="22222222-2222-2222-2222-222222222222", last_heard_at=_ago(5 * MINUTE)),
+    ]
+    await reaper.reap_once()
+    assert pushes.calls == []
+
+
+async def test_a_quiet_session_alerts_when_the_other_session_on_its_card_was_heard_before_it(
+    the_board, pushes, jobs
+):
+    the_board.sessions = [
+        _session(last_heard_at=_ago(3 * HOUR)),
+        _session(session_id="22222222-2222-2222-2222-222222222222", last_heard_at=_ago(5 * HOUR)),
+    ]
+    await reaper.reap_once()
+    assert len(pushes.calls) == 1
+    assert pushes.calls[0]["refs"]["card"] == str(CARD_UUID)
+
+
+@pytest.mark.parametrize(
+    "sessions_on_file",
+    [
+        [{"state": "idle"}],
+        [{"question": "Merge it?", "question_ts": 100.0, "question_seq": 1}],
+        [{"state": "ended", "ended_at": datetime(2026, 12, 6, tzinfo=UTC)}],
+        [{"last_heard_at": datetime.now(UTC)}],
+        [],
+    ],
+    ids=["idle", "open question", "ended", "heard just now", "no sessions"],
+)
+async def test_the_board_is_not_read_when_no_session_could_alert(
+    the_board, pushes, jobs, sessions_on_file
+):
+    the_board.sessions = [_session(**s) for s in sessions_on_file]
+    await reaper.reap_once()
+    assert the_board.reads == 0
+    assert pushes.calls == []
+
+
+async def test_the_board_is_read_when_a_session_is_quiet(the_board, pushes, jobs):
+    await reaper.reap_once()
+    assert the_board.reads == 1

@@ -2,14 +2,25 @@
 
 import uuid
 
+import pytest
+
 from app.board import dispatch
 from app.config import Settings, settings
 from app.jobs import reaper, service, store
 from app.learning import service as learning
 from app.learning.classes import CLASSES, classify
 from app.routers import dispatch as dispatch_router
+from app.sessions import quiet
 
 JOB_ID = uuid.UUID("44444444-4444-4444-4444-444444444444")
+
+
+@pytest.fixture(autouse=True)
+def no_quiet_pass(monkeypatch):
+    async def nothing():
+        return None
+
+    monkeypatch.setattr(quiet, "alert_once", nothing)
 
 
 class _Pool:
