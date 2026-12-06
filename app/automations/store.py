@@ -9,6 +9,7 @@ from app.automations.models import AutomationCreate, AutomationUpdate, CronSched
 from app.db import get_pool
 
 _JSON_FIELDS = ("trigger", "action", "outputs", "delivered", "steps")
+STALE_ERROR = "interrupted by restart"
 
 
 def _row(rec) -> dict[str, Any]:
@@ -131,16 +132,26 @@ async def claim_due(now: datetime) -> list[tuple[dict[str, Any], datetime]]:
     return claimed
 
 
-async def start_run(
-    automation_id: uuid.UUID, triggered_by: str, status: str = "running"
-) -> uuid.UUID:
+async def start_run(automation_id: uuid.UUID, triggered_by: str) -> uuid.UUID:
     pool = get_pool()
     run_id = await pool.fetchval(
         "INSERT INTO automation_runs (automation_id, triggered_by, status) "
-        "VALUES ($1, $2, $3) RETURNING id",
+        "VALUES ($1, $2, 'running') RETURNING id",
         automation_id,
         triggered_by,
-        status,
+    )
+    await pool.execute("UPDATE automations SET last_run_at = NOW() WHERE id = $1", automation_id)
+    return run_id
+
+
+async def record_missed(automation_id: uuid.UUID, error: str) -> uuid.UUID:
+    """A scheduled slot that was too late to fire, inserted already finished."""
+    pool = get_pool()
+    run_id = await pool.fetchval(
+        "INSERT INTO automation_runs (automation_id, triggered_by, status, error, finished_at) "
+        "VALUES ($1, 'schedule', 'missed', $2, NOW()) RETURNING id",
+        automation_id,
+        error,
     )
     await pool.execute("UPDATE automations SET last_run_at = NOW() WHERE id = $1", automation_id)
     return run_id
@@ -203,9 +214,22 @@ async def list_runs(automation_id: uuid.UUID, limit: int = 20) -> list[dict[str,
     return [_row(r) for r in rows]
 
 
-async def mark_stale_runs() -> None:
-    """Runs left 'running' by a restart can never finish; close them out on startup."""
-    await get_pool().execute(
-        "UPDATE automation_runs SET status = 'error', error = 'interrupted by restart', "
-        "finished_at = NOW() WHERE status = 'running'"
+async def mark_stale_runs() -> list[dict[str, Any]]:
+    """Close out runs a restart left 'running'; return their id, automation_id and name."""
+    rows = await get_pool().fetch(
+        """
+        WITH stale AS (
+            UPDATE automation_runs SET status = 'error', error = $1, finished_at = NOW()
+            WHERE status = 'running'
+            RETURNING id, automation_id
+        )
+        SELECT s.id, s.automation_id, a.name FROM stale s
+        JOIN automations a ON a.id = s.automation_id
+        """,
+        STALE_ERROR,
     )
+    return [dict(r) for r in rows]
+
+
+async def set_error(run_id: uuid.UUID, error: str) -> None:
+    await get_pool().execute("UPDATE automation_runs SET error = $2 WHERE id = $1", run_id, error)
