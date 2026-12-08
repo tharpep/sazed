@@ -1,19 +1,11 @@
-"""Idle-session processing: run process_session on chats once they go quiet.
-
-process_session (fact extraction, summary, KB ingest, reflection, procedure proposals) used to
-run only from the manual /process endpoint and from archiving after 30 idle days, so on a young
-database nothing was ever learned. Every POLL_SECONDS this picks up chat sessions idle for
-settings.idle_session_hours that were never processed, processes them one at a time, and stamps
-processed_at. A session is processed once; activity after that is left to archiving, which
-skips sessions already processed so the KB doesn't get a second summary.
-Runs only where the worker is configured (WORKER_KEY set), like the CI watcher, so not on GCP.
-"""
+"""Idle sweeps: summarise quiet main stretches, then process idle chat sessions once."""
 
 import asyncio
 import logging
 
+from app.agent.carry import SUMMARY_QUIET_MINUTES
 from app.agent.loop import get_session
-from app.agent.session import mark_processed, process_session
+from app.agent.session import mark_processed, process_session, summarize_stretch
 from app.config import settings
 from app.db import get_pool
 
@@ -39,6 +31,37 @@ async def _due_sessions() -> list[dict]:
         BATCH_SIZE,
     )
     return [dict(r) for r in rows]
+
+
+async def _due_summaries() -> list[dict]:
+    rows = await get_pool().fetch(
+        """
+        SELECT s.id FROM sessions s JOIN messages m ON m.session_id = s.id
+        WHERE s.conversation = 'main'
+        GROUP BY s.id
+        HAVING COUNT(*) >= 2
+          AND COUNT(*) IS DISTINCT FROM s.summarized_count
+          AND (s.closed_at IS NOT NULL
+               OR MAX(m.timestamp) < NOW() - make_interval(mins => $1))
+        ORDER BY s.created_at
+        LIMIT $2
+        """,
+        SUMMARY_QUIET_MINUTES,
+        BATCH_SIZE,
+    )
+    return [dict(r) for r in rows]
+
+
+async def _summarise(row: dict) -> None:
+    session_id = str(row["id"])
+    messages = await get_session(session_id)
+    summary = await summarize_stretch(messages, session_id=session_id)
+    await get_pool().execute(
+        "UPDATE sessions SET stretch_summary = $2, summarized_count = $3 WHERE id = $1",
+        row["id"],
+        summary,
+        len(messages),
+    )
 
 
 async def _process(row: dict) -> None:
@@ -67,6 +90,14 @@ async def _process(row: dict) -> None:
 
 async def _loop() -> None:
     while True:
+        try:
+            for row in await _due_summaries():
+                try:
+                    await _summarise(row)
+                except Exception:
+                    logger.exception("Summarising stretch %s failed", row["id"])
+        except Exception:
+            logger.exception("Stretch summary sweep failed")
         try:
             for row in await _due_sessions():
                 try:

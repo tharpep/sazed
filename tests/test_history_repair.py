@@ -454,7 +454,7 @@ async def test_setup_turn_repairs_a_stored_orphan_before_the_first_call(monkeypa
     async def passthrough(pool, sid, messages):
         return messages
 
-    async def system_prompt(mode="chat", user_message=""):
+    async def system_prompt(mode="chat", user_message="", carry=None):
         return []
 
     monkeypatch.setattr(loop, "_save_message", AsyncMock())

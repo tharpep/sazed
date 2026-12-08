@@ -39,7 +39,7 @@ def turn_env(monkeypatch):
     async def noop(*args, **kwargs):
         return None
 
-    async def system_prompt(mode="chat", user_message=""):
+    async def system_prompt(mode="chat", user_message="", carry=None):
         return [{"type": "text", "text": "SYSTEM"}]
 
     monkeypatch.setattr(loop, "get_pool", lambda: pool)

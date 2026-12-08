@@ -1,12 +1,15 @@
 """The main conversation: the server picks its stretch, under one lease for all of it."""
 
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from app.agent import writer
+from app.agent import carry, writer
 from app.config import settings
 from app.db import get_pool
+
+logger = logging.getLogger(__name__)
 
 MAIN = "main"
 LEASE_ID = uuid.UUID("6d61696e-0000-4000-8000-000000000000")
@@ -24,6 +27,7 @@ class Stretch:
     created_at: datetime
     closed_at: datetime | None
     last_user_at: datetime | None
+    closed_by: str | None = None
 
 
 class PgStretchStore:
@@ -36,7 +40,7 @@ class PgStretchStore:
 
     async def newest(self) -> Stretch | None:
         row = await get_pool().fetchrow(
-            "SELECT id, created_at, closed_at, last_user_at FROM sessions"
+            "SELECT id, created_at, closed_at, last_user_at, closed_by FROM sessions"
             " WHERE conversation = 'main' ORDER BY created_at DESC, id DESC LIMIT 1"
         )
         return Stretch(**dict(row)) if row is not None else None
@@ -60,6 +64,12 @@ class PgStretchStore:
             session_id,
             by,
         )
+
+    async def set_carry(self, session_id: uuid.UUID, text: str | None) -> None:
+        await get_pool().execute("UPDATE sessions SET carry = $2 WHERE id = $1", session_id, text)
+
+    async def carry(self, session_id: uuid.UUID) -> str | None:
+        return await get_pool().fetchval("SELECT carry FROM sessions WHERE id = $1", session_id)
 
 
 store = PgStretchStore()
@@ -107,6 +117,11 @@ async def stretch_for_turn(by_user: bool, edit_of: uuid.UUID | None = None) -> u
         await store.close(newest.id, CLOSED_BY_GAP)
     stretch_id = uuid.uuid4()
     await store.open(stretch_id)
+    if newest is not None:
+        try:
+            await carry.write(stretch_id)
+        except Exception:
+            logger.warning("Writing the carry for stretch %s failed", stretch_id, exc_info=True)
     return stretch_id
 
 
