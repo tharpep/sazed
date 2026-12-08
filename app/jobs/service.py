@@ -708,7 +708,8 @@ async def _post_to_session(job: dict[str, Any]) -> None:
             session_id = (await conversation.store.newest()).id
         # Content blocks so it merges cleanly with an adjacent assistant turn on the next load.
         await get_pool().execute(
-            "INSERT INTO messages (session_id, role, content) VALUES ($1, 'assistant', $2)",
+            "INSERT INTO messages (session_id, role, content, kind)"
+            " VALUES ($1, 'assistant', $2, 'note')",
             session_id,
             json.dumps([{"type": "text", "text": text}]),
         )

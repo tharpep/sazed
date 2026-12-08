@@ -190,14 +190,16 @@ Conversation:
     return _parse_json_list(response.content[0].text)
 
 
-async def _summarize(messages: list[dict[str, Any]], session_id: str | None = None) -> str:
+async def _summarize(
+    messages: list[dict[str, Any]], session_id: str | None = None, rule: str = ""
+) -> str:
     """Ask Haiku to summarize the session."""
     conversation = _format_messages(messages)
 
     prompt = f"""Summarize this conversation in 1-3 paragraphs.
 Focus on: key topics discussed, decisions made, action items, and important information shared.
 Be concise and factual.
-
+{rule}
 Conversation:
 {conversation}"""
 
@@ -220,6 +222,11 @@ KB_SUMMARY_REACH_RULE = (
     "on that day; leave them out of every section. Facts about the user's own systems stay, such "
     "as a container he has not built yet."
 )
+
+
+async def summarize_stretch(messages: list[dict[str, Any]], session_id: str | None = None) -> str:
+    """Summarize a main stretch for the next stretch's carry."""
+    return await _summarize(messages, session_id, f"\n{KB_SUMMARY_REACH_RULE}\n")
 
 
 async def _generate_kb_summary(

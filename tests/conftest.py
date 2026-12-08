@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from app.agent import conversation, writer
+from app.agent import carry, conversation, writer
 from app.learning import store
 
 REAL_CLASS_LOCK = store.class_lock
@@ -72,6 +72,7 @@ class MemoryStretchStore:
 
     def __init__(self) -> None:
         self.rows: dict[uuid.UUID, dict] = {}
+        self.carry_writes: list[tuple[uuid.UUID, str | None]] = []
 
     async def is_main(self, session_id: uuid.UUID) -> bool:
         row = self.rows.get(session_id)
@@ -83,7 +84,9 @@ class MemoryStretchStore:
         if not main:
             return None
         sid, row = main[-1]
-        return conversation.Stretch(sid, row["created_at"], row["closed_at"], row["last_user_at"])
+        return conversation.Stretch(
+            sid, row["created_at"], row["closed_at"], row["last_user_at"], row["closed_by"]
+        )
 
     async def open(self, session_id: uuid.UUID) -> None:
         now = datetime.now(UTC)
@@ -95,6 +98,7 @@ class MemoryStretchStore:
             "closed_by": None,
             "last_user_at": now,
             "processed_at": None,
+            "carry": None,
         }
 
     async def touch(self, session_id: uuid.UUID) -> None:
@@ -107,9 +111,36 @@ class MemoryStretchStore:
             row["closed_at"] = datetime.now(UTC)
             row["closed_by"] = by
 
+    async def set_carry(self, session_id: uuid.UUID, text: str | None) -> None:
+        self.carry_writes.append((session_id, text))
+        self.rows[session_id]["carry"] = text
+
+    async def carry(self, session_id: uuid.UUID) -> str | None:
+        row = self.rows.get(session_id)
+        return None if row is None else row.get("carry")
+
 
 @pytest.fixture(autouse=True)
 def stretch_store(monkeypatch):
     mem = MemoryStretchStore()
     monkeypatch.setattr(conversation, "store", mem)
+    return mem
+
+
+class MemoryStretchSource:
+    """carry.source over a list of past stretches, newest first, with the calls it saw."""
+
+    def __init__(self) -> None:
+        self.stretches: list[carry.PastStretch] = []
+        self.calls: list[tuple[uuid.UUID, int]] = []
+
+    async def past(self, before: uuid.UUID, limit: int) -> list[carry.PastStretch]:
+        self.calls.append((before, limit))
+        return self.stretches[:limit]
+
+
+@pytest.fixture(autouse=True)
+def carry_source(monkeypatch):
+    mem = MemoryStretchSource()
+    monkeypatch.setattr(carry, "source", mem)
     return mem

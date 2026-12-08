@@ -209,7 +209,7 @@ async def test_screen_lines_are_capped_and_stored_in_the_prefix(monkeypatch):
     async def passthrough(pool, sid, messages):
         return messages
 
-    async def system_prompt(mode="chat", user_message=""):
+    async def system_prompt(mode="chat", user_message="", carry=None):
         return [{"type": "text", "text": "SYSTEM"}]
 
     async def no_title(*args):

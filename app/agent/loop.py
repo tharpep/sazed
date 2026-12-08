@@ -240,23 +240,28 @@ def base_text(sheet_text: str) -> str:
     )
 
 
-async def _build_system_prompt(mode: str = "chat", user_message: str = "") -> list[dict[str, Any]]:
+async def _build_system_prompt(
+    mode: str = "chat", user_message: str = "", carry: str | None = None
+) -> list[dict[str, Any]]:
     memory_section = format_for_prompt(await load_prompt_memory())
     sheet = await self_sheet.current()
+    facts: dict[str, Any] = {
+        "type": "text",
+        "text": f"## Known facts about the user\n{memory_section}",
+    }
     blocks: list[dict[str, Any]] = [
         {
             "type": "text",
             "text": base_text(self_sheet.render(sheet)),
             "cache_control": CACHE_1H,
         },
-        {
-            "type": "text",
-            "text": f"## Known facts about the user\n{memory_section}",
-            # Tools, base, this block and the message tail are the API's limit of 4 breakpoints,
-            # so the per-message procedures block after it carries none.
-            "cache_control": CACHE_1H,
-        },
+        facts,
     ]
+    # 4 breakpoints in all: pinned by tests/test_stretch_carry.py
+    if carry:
+        blocks.append({"type": "text", "text": carry, "cache_control": CACHE_1H})
+    else:
+        facts["cache_control"] = CACHE_1H
     if settings.procedural_memory_enabled:
         procedures = await load_relevant_procedures(user_message)
         if procedures:
@@ -486,7 +491,7 @@ async def _setup_turn(
     messages = repair_history(messages, sid)
     logger.debug(f"session {sid}: user message='{user_message[:120]}'")
 
-    system = await _build_system_prompt(mode, user_message)
+    system = await _build_system_prompt(mode, user_message, await conversation.store.carry(sid))
 
     return messages, system, CHAT_TOOLS
 
