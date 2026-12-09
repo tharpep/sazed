@@ -19,6 +19,7 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
     "homelab": ("gw.outage", "gw.recovery", "gw.disk", "gw.deploy"),
     "notify": ("gw.notify",),
     "mcp": ("gw.mcp",),
+    "device": ("device",),
 }
 
 

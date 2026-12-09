@@ -73,7 +73,9 @@ def counts_toward_cap(requested_by: str) -> bool:
     return requested_by.startswith(_CAPPED_PREFIXES)
 
 
-_PAUSED_WHEN_TAINTED = frozenset({"memory_update", "create_automation", "update_automation"})
+_PAUSED_WHEN_TAINTED = frozenset(
+    {"memory_update", "create_automation", "update_automation", "send_to_device"}
+)
 
 
 def _tainted_run(action: ToolCall) -> Decision:

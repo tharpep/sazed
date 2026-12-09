@@ -36,15 +36,14 @@ async def notify_simple(
     refs: dict[str, str] | None = None,
     *,
     retry: bool = False,
+    url: str | None = None,
 ) -> bool:
-    """One Pushover message: a short title and a sentence or two (the gateway trims anything
-    longer). `refs` are the ids it can link to: job, card, automation. True once the gateway
-    took it."""
+    """One Pushover message linking to its refs and `url`; True once the gateway took it."""
     payload = {
         "kind": kind,
         "title": title[:_TITLE_MAX],
         "message": body[:_MESSAGE_MAX] or "(no details)",
-        "refs": refs or {},
+        "refs": (refs or {}) | ({"url": url} if url else {}),
     }
     for delay in (*(RETRY_DELAYS if retry else ()), None):
         try:

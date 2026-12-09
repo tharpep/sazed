@@ -114,6 +114,12 @@ class FakeStore:
         if row is not None:
             row["conn_id"] = None
 
+    async def claim(self, device_id: uuid.UUID, conn_id: uuid.UUID) -> list[dict[str, Any]]:
+        return []
+
+    async def requeue_receives(self, device_id: uuid.UUID, conn_id: uuid.UUID) -> None:
+        return None
+
 
 @pytest.fixture
 def fake(monkeypatch) -> FakeStore:
@@ -127,6 +133,8 @@ def fake(monkeypatch) -> FakeStore:
         "touch",
         "set_state",
         "release",
+        "claim",
+        "requeue_receives",
     ):
         monkeypatch.setattr(store, name, getattr(db, name))
     return db
@@ -234,6 +242,7 @@ def test_main_mounts_the_socket_without_the_api_key_and_the_rest_with_it():
         "/devices/register": True,
         "/devices": True,
         "/devices/{device_id}/approve": True,
+        "/devices/{device_id}/send": True,
     }
 
 

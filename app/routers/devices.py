@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from app.devices import service, store
+from app.devices import live, service, store
 
 router = APIRouter()
 socket_router = APIRouter()
@@ -37,6 +37,24 @@ async def approve(device_id: uuid.UUID) -> dict[str, Any]:
     return found
 
 
+class SendIn(BaseModel):
+    kind: service.SendKind
+    url: str | None = Field(None, max_length=service.URL_MAX)
+    text: str | None = Field(None, max_length=service.SEND_TEXT_MAX)
+    title: str | None = Field(None, max_length=service.SEND_TITLE_MAX)
+    source: str = Field("api", min_length=1, max_length=service.SOURCE_MAX)
+
+
+@router.post("/{device_id}/send")
+async def send(device_id: uuid.UUID, body: SendIn) -> dict[str, Any]:
+    try:
+        return await service.send(
+            device_id, body.kind, body.url, body.text, body.title, body.source
+        )
+    except service.SendError as e:
+        raise HTTPException(e.status, e.detail) from None
+
+
 async def _receive(websocket: WebSocket, timeout: float) -> dict[str, Any] | None:
     try:
         message = await asyncio.wait_for(websocket.receive(), timeout)
@@ -47,30 +65,74 @@ async def _receive(websocket: WebSocket, timeout: float) -> dict[str, Any] | Non
     return service.read_frame(message)
 
 
+async def _deliver(websocket: WebSocket, device_id: uuid.UUID, conn_id: uuid.UUID) -> None:
+    for row in await store.claim(device_id, conn_id):
+        await websocket.send_json(service.invoke_frame(row))
+
+
 async def _serve(websocket: WebSocket, device_id: uuid.UUID, conn_id: uuid.UUID) -> None:
     first = await _receive(websocket, service.HELLO_TIMEOUT_S)
     hello = service.parse_hello(first) if first is not None else None
     if hello is None:
         raise service.Close(service.CLOSE_BAD_HELLO)
     await store.hello(device_id, conn_id, hello.platform, hello.version, hello.actions)
-    await websocket.send_json({"type": "welcome", "device_id": str(device_id)})
+    await store.requeue_receives(device_id, conn_id)
+    wake = live.register(device_id, conn_id)
+    try:
+        await websocket.send_json({"type": "welcome", "device_id": str(device_id)})
+        await _deliver(websocket, device_id, conn_id)
+        await _loop(websocket, device_id, conn_id, wake)
+    finally:
+        live.unregister(device_id, conn_id)
+
+
+async def _loop(
+    websocket: WebSocket, device_id: uuid.UUID, conn_id: uuid.UUID, wake: asyncio.Event
+) -> None:
     clock = asyncio.get_running_loop()
     heard = clock.time()
     next_ping = heard + service.DEVICE_PING_S
-    while True:
-        now = clock.time()
-        if now - heard >= service.DEVICE_SILENT_S:
-            raise service.Close(service.CLOSE_SILENT)
-        if now >= next_ping:
-            await websocket.send_json({"type": "ping"})
-            next_ping = now + service.DEVICE_PING_S
-            continue
-        frame = await _receive(websocket, min(next_ping, heard + service.DEVICE_SILENT_S) - now)
-        if frame is None:
-            continue
-        heard = clock.time()
-        if not await service.record(device_id, conn_id, frame):
-            raise service.Close(service.CLOSE_SUPERSEDED)
+    receiving: asyncio.Future | None = None
+    waking: asyncio.Future | None = None
+    try:
+        while True:
+            now = clock.time()
+            if now - heard >= service.DEVICE_SILENT_S:
+                raise service.Close(service.CLOSE_SILENT)
+            if now >= next_ping:
+                await websocket.send_json({"type": "ping"})
+                next_ping = now + service.DEVICE_PING_S
+                await _deliver(websocket, device_id, conn_id)
+                continue
+            receiving = receiving or asyncio.ensure_future(websocket.receive())
+            waking = waking or asyncio.ensure_future(wake.wait())
+            done, _ = await asyncio.wait(
+                {receiving, waking},
+                timeout=min(next_ping, heard + service.DEVICE_SILENT_S) - now,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if waking in done:
+                waking = None
+                wake.clear()
+                await _deliver(websocket, device_id, conn_id)
+            if receiving in done:
+                message = receiving.result()
+                receiving = None
+                if message["type"] == "websocket.disconnect":
+                    raise WebSocketDisconnect(message.get("code", 1000))
+                frame = service.read_frame(message)
+                heard = clock.time()
+                if not await service.record(device_id, conn_id, frame):
+                    raise service.Close(service.CLOSE_SUPERSEDED)
+    finally:
+        pending = [f for f in (receiving, waking) if f is not None]
+        for future in pending:
+            future.cancel()
+        if pending:
+            await asyncio.wait(pending)
+        for future in pending:
+            if not future.cancelled():
+                future.exception()
 
 
 @socket_router.websocket("/socket")

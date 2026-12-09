@@ -1,5 +1,6 @@
-"""Device rules: tokens, who is online, the views, and the socket's frame decisions."""
+"""Device rules: tokens, who is online, the views, the socket's frames and sends to a device."""
 
+import asyncio
 import hashlib
 import json
 import secrets
@@ -7,7 +8,9 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
+from app import notices
 from app.devices import store
 
 DEVICE_PING_S = 20
@@ -145,4 +148,165 @@ async def record(device_id: uuid.UUID, conn_id: uuid.UUID, frame: dict[str, Any]
     state = frame_state(frame)
     if state is not None:
         return await store.set_state(device_id, conn_id, state)
-    return await store.touch(device_id, conn_id)
+    if not await store.touch(device_id, conn_id):
+        return False
+    if (result := frame_result(frame)) is not None:
+        await store.finish(device_id, conn_id, *result)
+    return True
+
+
+SendKind = Literal["link", "text", "notify"]
+URL_MAX = 2048
+SEND_TEXT_MAX = 4000
+SEND_TITLE_MAX = 120
+SOURCE_MAX = 40
+ERROR_MAX = 200
+RECEIVE_TTL_S = 24 * 3600
+NOTIFY_TTL_S = 8
+NOTIFY_WAIT_S = 10.0
+NOTIFY_POLL_S = 0.5
+
+
+class SendError(Exception):
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def url_problem(url: str) -> str | None:
+    if len(url) > URL_MAX:
+        return f"url is longer than {URL_MAX} characters"
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+    except ValueError:
+        return "url is not a valid url"
+    if parts.scheme.lower() not in ("http", "https") or not hostname:
+        return "url must be http or https with a host"
+    return None
+
+
+def send_problem(kind: Any, url: Any, text: Any, title: Any) -> str | None:
+    """Why a send's fields do not fit its kind, or None when they do."""
+    if kind not in ("link", "text", "notify"):
+        return "kind must be link, text or notify"
+    for field, value in (("url", url), ("text", text), ("title", title)):
+        if value is not None and not isinstance(value, str):
+            return f"{field} must be a string"
+    if kind == "link" and not url:
+        return "a link needs url"
+    if kind == "link" and text:
+        return "a link takes url, not text"
+    if kind == "text" and not text:
+        return "text needs text"
+    if kind == "text" and url:
+        return "text takes text, not url; send a link for a url"
+    if kind == "notify" and not (title and text):
+        return "notify needs title and text"
+    if url and (problem := url_problem(url)):
+        return problem
+    if text and len(text) > SEND_TEXT_MAX:
+        return f"text is longer than {SEND_TEXT_MAX} characters"
+    if title and len(title) > SEND_TITLE_MAX:
+        return f"title is longer than {SEND_TITLE_MAX} characters"
+    return None
+
+
+def command_for(
+    kind: str, url: str | None, text: str | None, title: str | None
+) -> tuple[str, dict[str, Any], int]:
+    """(action, args, ttl seconds) for a checked send."""
+    if kind == "notify":
+        args: dict[str, Any] = {"title": title, "body": text} | ({"url": url} if url else {})
+        return "notify", args, NOTIFY_TTL_S
+    args = {"url": url} if kind == "link" else {"text": text}
+    return "receive", args | ({"title": title} if title else {}), RECEIVE_TTL_S
+
+
+def action_for(kind: str) -> str:
+    return "notify" if kind == "notify" else "receive"
+
+
+def phone_body(text: str | None, url: str | None) -> str:
+    return "\n".join(part for part in (text, url) if part)
+
+
+async def _reached_done(command_id: uuid.UUID) -> bool:
+    clock = asyncio.get_running_loop()
+    deadline = clock.time() + NOTIFY_WAIT_S
+    while True:
+        status = await store.command_status(command_id)
+        if status == "done":
+            return True
+        if status == "failed" or clock.time() >= deadline:
+            return False
+        await asyncio.sleep(NOTIFY_POLL_S)
+
+
+async def send(
+    device_id: uuid.UUID,
+    kind: str,
+    url: str | None = None,
+    text: str | None = None,
+    title: str | None = None,
+    source: str = "api",
+) -> dict[str, Any]:
+    """Queue a link, text or notification for a device; a notify falls back to the phone."""
+    if problem := send_problem(kind, url, text, title):
+        raise SendError(422, problem)
+    device = await store.get(device_id)
+    if device is None:
+        raise SendError(404, "Device not found")
+    if device["approved_at"] is None:
+        raise SendError(409, "Device is not approved")
+    action, args, ttl_s = command_for(kind, url, text, title)
+    if action not in device["actions"]:
+        raise SendError(409, f"Device does not take {action}")
+    online = is_online(device, device["db_now"])
+    straight_to_phone = action == "notify" and not online
+    row = await store.insert_command(
+        device_id, action, args, source[:SOURCE_MAX], ttl_s, to_phone=straight_to_phone
+    )
+    out = {"id": str(row["id"]), "status": row["status"], "device_online": online}
+    if action != "notify":
+        return out
+    if not straight_to_phone:
+        if await _reached_done(row["id"]) or not await store.expire_for_fallback(row["id"]):
+            return out | {"status": "done", "delivered": "device"}
+    pushed = await notices.notify_simple("routine", title or "", phone_body(text, url), url=url)
+    return out | {"status": "expired", "delivered": "phone" if pushed else "none"}
+
+
+def frame_result(frame: dict[str, Any]) -> tuple[uuid.UUID, bool, str | None] | None:
+    """(command id, ok, error) from a `result` frame, or None when it is not one."""
+    if frame.get("type") != "result" or not isinstance(frame.get("ok"), bool):
+        return None
+    try:
+        command_id = uuid.UUID(str(frame.get("id")))
+    except ValueError:
+        return None
+    error = frame.get("error")
+    return command_id, frame["ok"], error[:ERROR_MAX] if isinstance(error, str) else None
+
+
+def invoke_frame(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "invoke",
+        "id": str(row["id"]),
+        "action": row["action"],
+        "args": row["args"],
+        "expires_at": row["expires_at"].isoformat(),
+    }
+
+
+def match_device(rows: list[dict[str, Any]], wanted: str) -> dict[str, Any] | None:
+    """The device whose id or name (any case) is `wanted`."""
+    key = wanted.strip().casefold()
+    return next((r for r in rows if str(r["id"]) == key or r["name"].casefold() == key), None)
+
+
+def current_device(rows: list[dict[str, Any]], action: str) -> dict[str, Any] | None:
+    """The online device taking `action` Pryce is most likely at: active, then latest heard."""
+    online = [r for r in rows if is_online(r, r["db_now"]) and action in r["actions"]]
+    return max(online, key=lambda r: (r["state"] == "active", r["last_seen_at"]), default=None)

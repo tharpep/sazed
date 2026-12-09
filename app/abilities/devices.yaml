@@ -1,2 +1,3 @@
 tools:
   devices: {class: read}
+  send_to_device: {class: self}

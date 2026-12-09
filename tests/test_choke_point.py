@@ -1308,9 +1308,11 @@ def test_check_call_pauses_tainted_egress_and_allows_it_untainted():
     assert tools.check_call("fetch_url", PAGE, CHAT).verdict == "allow"
 
 
-@pytest.mark.parametrize("tool", ["memory_update", "create_automation", "update_automation"])
+@pytest.mark.parametrize(
+    "tool", ["memory_update", "create_automation", "update_automation", "send_to_device"]
+)
 def test_check_call_pauses_memory_and_automation_writes_in_a_tainted_chat(tool):
-    """In a tainted chat, memory_update and both automation writes pause; untainted they allow."""
+    """In a tainted chat, memory_update, both automation writes and send_to_device pause."""
     assert tools.check_call(tool, {}, _tainted("chat")) == Decision(
         "pause", f"{tool} in a run that read outside content"
     )

@@ -4,6 +4,7 @@ import pytest
 
 from app.agent import loop, session, tools
 from app.config import settings
+from app.devices.tools import DEVICE_TOOL_NAMES
 from tests.tool_ctx import CHAT_CTX
 
 
@@ -105,7 +106,7 @@ async def test_kb_summary_prompt_carries_the_rule(monkeypatch):
 READ_TOOLS = [
     *tools.TOOL_CATEGORIES["notes"],
     *tools.TOOL_CATEGORIES["board"],
-    *tools.TOOL_CATEGORIES["devices"],
+    *sorted(DEVICE_TOOL_NAMES),
 ]
 
 
