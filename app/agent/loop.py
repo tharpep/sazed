@@ -27,6 +27,7 @@ from app.agent.client import (
 from app.agent.memory import format_for_prompt, load_prompt_memory
 from app.agent.procedures import format_procedures_for_prompt, load_relevant_procedures
 from app.agent.session import compress_context
+from app.agent.context import ToolContext
 from app.agent.tools import CHAT_TOOLS, execute_tool, reach_paragraph
 from app.agent.confirm_card import build_confirm_card
 from app.agent.history import interrupted_result, merge_same_role, repair_history
@@ -117,7 +118,8 @@ async def _handle_pending_actions(
         await pool.execute(
             "UPDATE pending_actions SET status = 'confirmed' WHERE id = $1", row["id"]
         )
-        result = await execute_tool(tool_name, tool_input)
+        ctx = ToolContext("chat", str(sid), None, True, approval=str(row["id"]))
+        result = await execute_tool(tool_name, tool_input, ctx)
         await pool.execute(
             "INSERT INTO action_logs"
             " (session_id, tool_name, input, output, status, error_message, duration_ms)"
@@ -496,12 +498,19 @@ async def _setup_turn(
     return messages, system, CHAT_TOOLS
 
 
+def _tool_context(sid: uuid.UUID, session_type: str, interactive: bool) -> ToolContext:
+    actor = "automation" if session_type == "automation" else "chat"
+    return ToolContext(actor, str(sid), None, interactive)
+
+
 async def _execute_regular_tools(
     pool,
     sid: uuid.UUID,
     regular_blocks: list,
     tool_call_counts: Counter,
     turn: int,
+    session_type: str,
+    interactive: bool,
 ) -> tuple[list[tuple], str | None]:
     """Execute tool blocks concurrently, detect stuck loops, persist action logs.
 
@@ -512,7 +521,10 @@ async def _execute_regular_tools(
     if not regular_blocks:
         return [], None
 
-    raw_results = await asyncio.gather(*[execute_tool(b.name, b.input) for b in regular_blocks])
+    ctx = _tool_context(sid, session_type, interactive)
+    raw_results = await asyncio.gather(
+        *[execute_tool(b.name, b.input, ctx) for b in regular_blocks]
+    )
 
     results = []
     log_coros = []
@@ -551,6 +563,8 @@ async def _execute_regular_tools_streaming(
     regular_blocks: list,
     tool_call_counts: Counter,
     turn: int,
+    session_type: str,
+    interactive: bool,
 ) -> AsyncIterator[tuple[Any, Any, str | None]]:
     """Like _execute_regular_tools, but yields (block, tool_result, stuck_msg) as each
     call resolves instead of only after the whole batch completes.
@@ -569,7 +583,8 @@ async def _execute_regular_tools_streaming(
     if not regular_blocks:
         return
 
-    tasks = {asyncio.create_task(execute_tool(b.name, b.input)): b for b in regular_blocks}
+    ctx = _tool_context(sid, session_type, interactive)
+    tasks = {asyncio.create_task(execute_tool(b.name, b.input, ctx)): b for b in regular_blocks}
     pending = set(tasks)
     stuck = False
 
@@ -819,7 +834,7 @@ async def _run_turn_body(
                     }
 
                 results, stuck_msg = await _execute_regular_tools(
-                    pool, sid, regular_blocks, tool_call_counts, turn
+                    pool, sid, regular_blocks, tool_call_counts, turn, session_type, interactive
                 )
                 for block, tool_result in results:
                     tr: dict[str, Any] = {
@@ -1207,7 +1222,7 @@ async def _run_turn_stream_body(
 
                 stuck_msg = None
                 async for block, tool_result, maybe_stuck_msg in _execute_regular_tools_streaming(
-                    pool, sid, regular_blocks, tool_call_counts, turn
+                    pool, sid, regular_blocks, tool_call_counts, turn, session_type, interactive
                 ):
                     if maybe_stuck_msg:
                         stuck_msg = maybe_stuck_msg
