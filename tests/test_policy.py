@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from app.automations.models import GatewayAction
 from app.config import settings
 from app.jobs import service
-from app.policy import GatewayWrite, StartJob, ToolCall, counts_toward_cap, decide
+from app.policy import Decision, GatewayWrite, StartJob, ToolCall, counts_toward_cap, decide
 
 
 def tool_call(**over) -> ToolCall:
@@ -18,6 +18,7 @@ def tool_call(**over) -> ToolCall:
         "interactive": True,
         "cls": "reversible",
         "outward": False,
+        "egress": False,
         "tainted": False,
         "in_sensitive_tools": False,
     }
@@ -40,6 +41,77 @@ def test_the_confirmation_switch_does_not_change_the_verdict(monkeypatch):
     monkeypatch.setattr(settings, "confirmation_required", False)
     call = tool_call(tool="send_email", in_sensitive_tools=True)
     assert decide(call).verdict == "pause"
+
+
+@pytest.mark.parametrize("actor", ["chat", "think"])
+def test_rule_4_pauses_egress_in_a_tainted_run(actor):
+    """A tainted call that sends data out pauses for chat and think, even a read."""
+    call = tool_call(tool="fetch_url", actor=actor, cls="read", egress=True, tainted=True)
+    assert decide(call) == Decision(
+        "pause", "fetch_url sends data out and this run read outside content"
+    )
+
+
+@pytest.mark.parametrize("actor", ["chat", "automation", "think"])
+def test_rule_4_leaves_egress_alone_when_the_run_is_not_tainted(actor):
+    """The same egress call allows in an untainted run."""
+    call = tool_call(tool="fetch_url", actor=actor, cls="read", egress=True, tainted=False)
+    assert decide(call).verdict == "allow"
+
+
+@pytest.mark.parametrize("actor", ["chat", "automation", "think"])
+@pytest.mark.parametrize(
+    ("tool", "cls"),
+    [
+        ("memory_update", "compensable"),
+        ("create_automation", "reversible"),
+        ("update_automation", "compensable"),
+    ],
+)
+def test_rule_4_pauses_memory_and_automation_writes_for_every_actor(monkeypatch, actor, tool, cls):
+    """memory_update and the automation writes pause in a tainted run, chat included."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    call = tool_call(tool=tool, actor=actor, cls=cls, tainted=True)
+    assert decide(call) == Decision("pause", f"{tool} in a run that read outside content")
+    assert decide(tool_call(tool=tool, actor=actor, cls=cls)).verdict == "allow"
+
+
+@pytest.mark.parametrize("actor", ["automation", "think"])
+@pytest.mark.parametrize("cls", ["reversible", "compensable"])
+def test_rule_4_pauses_a_write_for_think_and_automation(actor, cls):
+    """A tainted think or automation write pauses with the write reason."""
+    call = tool_call(tool="create_event", actor=actor, cls=cls, tainted=True)
+    assert decide(call) == Decision(
+        "pause", "create_event is a write in a run that read outside content"
+    )
+    assert decide(tool_call(tool="create_event", actor=actor, cls=cls)).verdict == "allow"
+
+
+@pytest.mark.parametrize("cls", ["reversible", "compensable"])
+def test_rule_4_lets_a_tainted_chat_write_follow_rules_1_to_3(monkeypatch, cls):
+    """A tainted chat's other non-egress write runs unless rule 3 pauses it."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    assert decide(tool_call(tool="create_event", cls=cls, tainted=True)).verdict == "allow"
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
+    assert decide(tool_call(tool="create_event", cls=cls, tainted=True)) == Decision(
+        "pause", f"create_event is {cls} and autonomy_line_strict is on"
+    )
+
+
+@pytest.mark.parametrize("actor", ["chat", "automation", "think"])
+@pytest.mark.parametrize("cls", ["read", "self"])
+def test_rule_4_lets_read_and_self_run_in_a_tainted_run(actor, cls):
+    """A tainted run's read and self calls still run, including a read that taints."""
+    assert decide(tool_call(tool="get_tasks", actor=actor, cls=cls, tainted=True)).verdict == (
+        "allow"
+    )
+
+
+@pytest.mark.parametrize("actor", ["chat", "automation", "think"])
+def test_rule_4_comes_after_rules_1_to_3(actor):
+    """A tainted irreversible egress call pauses with rule 2's reason, not rule 4's."""
+    call = tool_call(tool="send_thing", actor=actor, cls="irreversible", egress=True, tainted=True)
+    assert decide(call) == Decision("pause", "send_thing is irreversible")
 
 
 def test_model_allowlist_per_agent():
