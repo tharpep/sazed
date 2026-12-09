@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import re
+import typing
 import uuid
 from collections import Counter
 from unittest.mock import AsyncMock
@@ -975,10 +976,13 @@ NOTE = {
     "document": "doc",
     "priority": 0,
 }
-DOWNGRADED_NOTE = {
-    "title": "t",
-    "message": "m\n\nlink\n\nhttps://example.com\n\ndoc",
-    "priority": 0,
+NOTE_FIELDS = {"title", "message", "priority"}
+DEPLOY_ALERT = {
+    "kind": "deploy_failed",
+    "refs": {"url": "https://x"},
+    "attachment_base64": "QUJDREVG",
+    "attachment_type": "text/plain",
+    "priority": 2,
 }
 
 
@@ -1298,65 +1302,170 @@ def test_check_call_pauses_memory_and_automation_writes_in_a_tainted_chat(tool):
 async def test_a_tainted_notification_is_downgraded_in_the_call_and_the_record(
     gateway, memory_record
 ):
-    """With a tainted ctx, send_notification dispatches and records the downgraded args."""
+    """With a tainted ctx, send_notification dispatches and records the same downgraded args."""
     result = await tools.execute_tool("send_notification", NOTE, _tainted("chat"))
     assert result.status == "success"
-    assert gateway.await_args.kwargs["json"] == DOWNGRADED_NOTE
-    assert [r["args"] for r in memory_record.rows] == [DOWNGRADED_NOTE]
+    sent = gateway.await_args.kwargs["json"]
+    assert sent == tools.downgrade_notification(NOTE)
+    assert set(sent) <= NOTE_FIELDS and sent != NOTE
+    assert [r["args"] for r in memory_record.rows] == [sent]
 
 
-async def test_an_untainted_notification_keeps_its_args(gateway, memory_record):
+async def test_a_tainted_alert_with_an_attachment_reaches_the_gateway_downgraded(
+    gateway, memory_record
+):
+    """A tainted alert loses its priority, attachment and extra keys before dispatch."""
+    await tools.execute_tool("send_notification", DEPLOY_ALERT, _tainted("think"))
+    sent = gateway.await_args.kwargs["json"]
+    assert set(sent) <= NOTE_FIELDS and sent["priority"] == 0
+    assert "QUJDREVG" not in json.dumps(sent)
+    assert [r["args"] for r in memory_record.rows] == [sent]
+
+
+@pytest.mark.parametrize("args", [NOTE, DEPLOY_ALERT])
+async def test_an_untainted_notification_keeps_its_args(gateway, memory_record, args):
     """Without taint, send_notification dispatches and records its args as given."""
-    result = await tools.execute_tool("send_notification", NOTE, CHAT)
+    result = await tools.execute_tool("send_notification", args, CHAT)
     assert result.status == "success"
-    assert gateway.await_args.kwargs["json"] == NOTE
-    assert [r["args"] for r in memory_record.rows] == [NOTE]
+    assert gateway.await_args.kwargs["json"] == args
+    assert [r["args"] for r in memory_record.rows] == [args]
 
 
-def test_downgrade_drops_url_title_and_document_into_the_message():
-    """The link and document move into the message as plain text, in that order."""
-    assert tools.downgrade_notification(NOTE) == DOWNGRADED_NOTE
+def _folded(args: dict) -> list[str]:
+    return tools.downgrade_notification(args)["message"].splitlines()
+
+
+def test_downgrade_keeps_only_title_message_and_priority():
+    """The result has no key outside the allow-list, and the rest of NOTE is in the message."""
+    out = tools.downgrade_notification(NOTE)
+    assert set(out) <= NOTE_FIELDS
+    assert (out["title"], out["priority"]) == ("t", 0)
+    assert out["message"].startswith("m")
+    lines = out["message"].splitlines()
+    for line in ("url: hxxps://example.com", "url_title: link", "document: doc"):
+        assert line in lines
 
 
 @pytest.mark.parametrize(
-    ("extra", "message"),
+    ("key", "value", "line"),
     [
-        ({"url": "u"}, "m\n\nu"),
-        ({"url_title": "t"}, "m\n\nt"),
-        ({"document": "d"}, "m\n\nd"),
-        ({"url": "u", "document": "d"}, "m\n\nu\n\nd"),
-        ({"url_title": "t", "url": "u"}, "m\n\nt\n\nu"),
+        ("url", "u", "url: u"),
+        ("url_title", "t", "url_title: t"),
+        ("document", "d", "document: d"),
+        ("kind", "deploy_failed", "kind: deploy_failed"),
+        ("refs", {"a": 1}, "refs: {'a': 1}"),
+        ("attachment_type", "text/plain", "attachment_type: text/plain"),
+        ("unknown", 5, "unknown: 5"),
     ],
 )
-def test_downgrade_appends_only_what_is_present(extra, message):
-    """Only the dropped fields that are present are appended, url_title then url then document."""
-    assert tools.downgrade_notification({"title": "x", "message": "m", **extra}) == {
-        "title": "x",
-        "message": message,
-    }
+def test_downgrade_folds_every_other_key_into_the_message(key, value, line):
+    """Any key outside the allow-list becomes a key: value line, with the value through str()."""
+    out = tools.downgrade_notification({"title": "x", "message": "m", key: value})
+    assert set(out) <= NOTE_FIELDS
+    assert out["message"].startswith("m")
+    assert line in out["message"].splitlines()
 
 
-def test_downgrade_cuts_the_message_to_1024_ending_in_an_ellipsis():
-    """A message longer than 1024 characters after the append is cut to 1024 and ends in …."""
-    cut = tools.downgrade_notification({"message": "x" * 2000, "url": "u"})["message"]
-    assert cut == "x" * 1023 + "…"
-    fits = tools.downgrade_notification({"message": "x" * 1000, "url": "u"})["message"]
-    assert fits == "x" * 1000 + "\n\nu"
+def test_downgrade_folds_in_sorted_key_order():
+    """The folded lines follow sorted key order whatever order the args came in."""
+    args = {"url": "u", "kind": "k", "message": "m", "refs": "r", "document": "d"}
+    assert _folded(args)[-4:] == ["document: d", "kind: k", "refs: r", "url: u"]
 
 
-def test_downgrade_returns_args_without_the_three_fields_unchanged():
-    """Args with no url, url_title or document come back equal, even with a long message."""
-    args = {"title": "t", "message": "x" * 2000, "priority": 1}
+def test_downgrade_withholds_an_attachment():
+    """attachment_base64 is dropped, its content appears nowhere, and a line says withheld."""
+    out = tools.downgrade_notification({"message": "m", "attachment_base64": "QUJDREVG"})
+    assert set(out) <= NOTE_FIELDS
+    assert "QUJDREVG" not in json.dumps(out)
+    lines = out["message"].splitlines()
+    assert "attachment: withheld" in lines
+    assert not any(line.startswith("attachment_base64") for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("priority", "expected"),
+    [(2, 0), (1, 0), (0, 0), (-1, -1), (-2, -2), ("high", 0), (1.5, 0), (None, 0)],
+)
+def test_downgrade_clamps_priority_to_zero_at_most(priority, expected):
+    """A tainted notification never outranks normal; a priority that is no integer becomes 0."""
+    out = tools.downgrade_notification({"title": "t", "message": "m", "priority": priority})
+    assert out["priority"] == expected
+
+
+@pytest.mark.parametrize("priority", [0, -1, -2, None])
+def test_downgrade_leaves_a_plain_notification_unchanged(priority):
+    """With only title, message and a priority of 0 or below, the args come back as they were."""
+    args = {"title": "t", "message": "m"}
+    if priority is not None:
+        args["priority"] = priority
     assert tools.downgrade_notification(args) == args
 
 
-@pytest.mark.real_record
-async def test_run_tainted_with_no_run_sends_no_query(monkeypatch):
-    """A None run_id is untainted and never reaches the database."""
-    pool = StorePool()
-    monkeypatch.setattr(db, "_pool", pool)
-    assert await store.run_tainted(None) is False
-    assert pool.calls == []
+def test_downgrade_defangs_urls_in_the_message_and_the_folded_values():
+    """http:// and https:// become hxxp:// and hxxps:// in any case, in both places."""
+    out = tools.downgrade_notification(
+        {"message": "see HTTPS://a.example and http://b.example", "url": "Http://c.example"}
+    )["message"]
+    assert not re.search(r"(?i)https?://", out)
+    assert len(re.findall(r"(?i)hxxps?://", out)) == 3
+    plain = tools.downgrade_notification({"message": "go to https://a.example"})["message"]
+    assert not re.search(r"(?i)https?://", plain) and "hxxps://a.example" in plain
+
+
+def test_downgrade_cuts_the_message_to_1024_ending_in_an_ellipsis():
+    """A message longer than 1024 characters after folding is cut to 1024 and ends in …."""
+    cut = tools.downgrade_notification({"message": "x" * 2000, "url": "u"})["message"]
+    assert len(cut) == 1024 and cut.endswith("…") and cut.startswith("x" * 1000)
+    long_value = tools.downgrade_notification({"message": "m", "document": "d" * 5000})
+    assert len(long_value["message"]) == 1024 and long_value["message"].endswith("…")
+    fits = tools.downgrade_notification({"message": "x" * 900, "url": "u"})["message"]
+    assert len(fits) < 1024 and not fits.endswith("…")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"message": None, "url": "u"},
+        {"message": 5, "kind": "k"},
+        {"message": {"a": 1}, "kind": "k"},
+        {"title": 7, "message": "m", "kind": "k"},
+        {"message": "m", "url": 123, "refs": None, "document": ["a", "https://b"]},
+        {"message": "m", "priority": "high", "unknown": object()},
+        {"message": None},
+        {"title": None, "message": 5, "priority": [1]},
+    ],
+)
+def test_downgrade_never_raises_on_a_value_that_is_not_a_string(args):
+    """A message, title or field value of any type gives a dict inside the allow-list."""
+    out = tools.downgrade_notification(args)
+    assert set(out) <= NOTE_FIELDS
+    if set(args) - NOTE_FIELDS:
+        assert isinstance(out["message"], str)
+
+
+def test_downgrade_turns_a_deploy_alert_with_an_attachment_into_plain_text():
+    """The deploy alert: priority 0, one allow-listed message, defanged, attachment withheld."""
+    before = json.loads(json.dumps(DEPLOY_ALERT))
+    out = tools.downgrade_notification(DEPLOY_ALERT)
+    assert DEPLOY_ALERT == before
+    assert set(out) <= NOTE_FIELDS and out["priority"] == 0
+    lines = out["message"].splitlines()
+    for line in (
+        "attachment: withheld",
+        "attachment_type: text/plain",
+        "kind: deploy_failed",
+        "refs: {'url': 'hxxps://x'}",
+    ):
+        assert line in lines
+    assert lines.index("attachment_type: text/plain") < lines.index("kind: deploy_failed")
+    assert lines.index("kind: deploy_failed") < lines.index("refs: {'url': 'hxxps://x'}")
+    assert "QUJDREVG" not in out["message"] and "https://" not in out["message"]
+
+
+@pytest.mark.parametrize("function", [store.run_tainted, loop._tool_context])
+def test_a_run_id_is_a_string_not_optional(function):
+    """run_tainted and _tool_context take run_id: str."""
+    assert typing.get_type_hints(function)["run_id"] is str
 
 
 @pytest.mark.real_record

@@ -164,7 +164,7 @@ class MemoryRecord:
         self.consumes: list[tuple] = []
         self.holds: list[str] = []
         self.settled: list[tuple[str, str]] = []
-        self.taint_queries: list[str | None] = []
+        self.taint_queries: list[str] = []
 
     def _add(self, ctx, tool: str, args: dict, c, decision, status: str, approval) -> int:
         self.rows.append(
@@ -250,10 +250,8 @@ class MemoryRecord:
                 return True
         return False
 
-    async def run_tainted(self, run_id: str | None) -> bool:
+    async def run_tainted(self, run_id: str) -> bool:
         self.taint_queries.append(run_id)
-        if run_id is None:
-            return False
         return any(
             row["run_id"] == run_id
             and row["status"] not in ("held", "denied", "expired")
@@ -329,7 +327,7 @@ def memory_record(request, monkeypatch):
     monkeypatch.setattr(record_store, "open_row", mem.open_row)
     monkeypatch.setattr(record_store, "close_row", mem.close_row)
     for name in ("hold", "consume_approval", "settle_held", "held_count", "run_tainted"):
-        monkeypatch.setattr(record_store, name, getattr(mem, name), raising=False)
+        monkeypatch.setattr(record_store, name, getattr(mem, name))
     return mem
 
 

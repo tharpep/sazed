@@ -54,9 +54,8 @@ async def test_a_taints_row_of_another_run_does_not_taint(pool):
     assert await store.run_tainted("run-2") is True
 
 
-async def test_a_run_with_no_rows_is_untainted_and_no_run_is_too(pool):
+async def test_a_run_with_no_rows_is_untainted(pool):
     assert await store.run_tainted("run-1") is False
-    assert await store.run_tainted(None) is False
 
 
 async def test_a_held_taints_call_does_not_taint(pool):
