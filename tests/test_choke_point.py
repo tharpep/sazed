@@ -1,5 +1,6 @@
 """Card c0209fa4, slices 3 and 5: the check holds a pause and approve releases it; taint pauses."""
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -614,6 +615,7 @@ async def test_a_think_hold_pushes_once_without_the_call(gateway, memory_record,
     """A new think hold sends one permission push that names the tool and leaks nothing else."""
     private = {"to": "x@secret.example", "subject": "private subject", "body": "private body"}
     await tools.execute_tool("send_email", private, THINK)
+    await asyncio.sleep(0)
     held_pushes.assert_awaited_once()
     kind, title, body = held_pushes.await_args.args
     assert (kind, title) == ("permission", "Held: send_email")
@@ -628,6 +630,7 @@ async def test_a_second_hold_of_the_same_call_pushes_nothing(gateway, memory_rec
     """The pending twin of a held call returns its approval and sends no second push."""
     first = await tools.execute_tool("send_email", EMAIL, THINK)
     second = await tools.execute_tool("send_email", EMAIL, THINK)
+    await asyncio.sleep(0)
     assert first.content == second.content
     assert memory_record.holds == [_the_one_approval(memory_record)]
     held_pushes.assert_awaited_once()
@@ -641,15 +644,38 @@ async def test_a_failed_push_leaves_the_call_held(gateway, memory_record, held_p
     else:
         held_pushes.return_value = False
     result = await tools.execute_tool("send_email", EMAIL, THINK)
+    await asyncio.sleep(0)
+    held_pushes.assert_awaited_once()
     assert (result.status, result.ran) == ("held", False)
     assert [r["status"] for r in memory_record.rows] == ["held"]
     assert memory_record.approvals[_the_one_approval(memory_record)]["status"] == "pending"
     gateway.assert_not_awaited()
 
 
+async def test_a_push_that_never_returns_does_not_delay_the_held_result(
+    gateway, memory_record, held_pushes
+):
+    """The push runs in the background, so a hung gateway cannot hold up the tool call."""
+
+    async def hang(*args):
+        await asyncio.Event().wait()
+
+    held_pushes.side_effect = hang
+    result = await asyncio.wait_for(tools.execute_tool("send_email", EMAIL, THINK), timeout=1)
+    assert result.status == "held"
+    await asyncio.sleep(0)
+    held_pushes.assert_awaited_once()
+    [hung] = [task for task in tools._push_tasks if not task.done()]
+    hung.cancel()
+    await asyncio.gather(hung, return_exceptions=True)
+    await asyncio.sleep(0)
+    assert hung not in tools._push_tasks
+
+
 async def test_a_non_interactive_chat_hold_pushes(gateway, memory_record, held_pushes):
     """Chat with nobody at the console holds like think does and says so on the phone."""
     await tools.execute_tool("send_email", EMAIL, ToolContext("chat", str(SID), None, False))
+    await asyncio.sleep(0)
     held_pushes.assert_awaited_once()
     assert held_pushes.await_args.args[2].startswith("chat is waiting")
 
@@ -657,6 +683,7 @@ async def test_a_non_interactive_chat_hold_pushes(gateway, memory_record, held_p
 async def test_an_automation_hold_pushes_nothing_from_the_tool(gateway, memory_record, held_pushes):
     """The runner alerts once per run, so a held automation call sends no push of its own."""
     await tools.execute_tool("send_email", EMAIL, AUTOMATION)
+    await asyncio.sleep(0)
     assert [r["status"] for r in memory_record.rows] == ["held"]
     held_pushes.assert_not_awaited()
 
@@ -680,6 +707,7 @@ async def test_a_run_held_on_actions_alerts_once_naming_them(
     action = {"type": "sazed_prompt"}
     automation = {"id": uuid.uuid4(), "name": "Brief", "outputs": {}, "action": action}
     await runner._execute(automation, uuid.uuid4())
+    await asyncio.sleep(0)
     alerts.assert_awaited_once()
     kind, title, body = alerts.await_args.args[:3]
     assert (kind, title) == ("permission", "Needs approval: Brief")
@@ -752,6 +780,27 @@ async def test_the_pending_list_carries_a_held_actions_tool_actor_reason_and_arg
     assert (first["created_at"], first["expires_at"]) == (held["created_at"], held["expires_at"])
     assert "payload" not in first
     assert not {"tool", "actor", "reason", "args", "payload"} & second.keys()
+
+
+async def test_an_older_held_payload_missing_keys_does_not_fail_the_list(router, monkeypatch):
+    """A held_action whose payload lacks keys lists with those fields empty, not as a 500."""
+    old = {
+        "id": APPROVAL,
+        "kind": "held_action",
+        "title": "think wants to run send_email",
+        "requested_by": f"think:{SID}",
+        "status": "pending",
+        "created_at": "2026-12-09T09:00:00Z",
+        "expires_at": "2026-12-10T09:00:00Z",
+        "decided_at": None,
+        "payload": json.dumps({"tool": "send_email", "actor": "think"}),
+    }
+    monkeypatch.setattr(db, "_pool", ListPool([old]))
+    response = await router.get("/approvals?status=pending")
+    assert response.status_code == 200
+    [listed] = response.json()["approvals"]
+    assert (listed["tool"], listed["actor"]) == ("send_email", "think")
+    assert (listed["reason"], listed["args"]) == (None, None)
 
 
 async def test_an_automation_batch_holds_and_never_parks(batch, memory_record):
@@ -993,8 +1042,11 @@ async def test_hold_inserts_the_approval_then_the_held_row_in_one_transaction(mo
     decision = Decision("pause", "send_email needs confirmation")
     held = await store.hold(THINK, "send_email", EMAIL, classification("send_email"), decision)
     assert held == store.HeldCall(str(APPROVAL), is_new=True)
-    [(begin, _), (sql1, params1), (sql2, params2), (end, _)] = pool.calls
+    [(begin, _), (lock, lock_params), (sql1, params1), (sql2, params2), (end, _)] = pool.calls
     assert (begin, end) == ("BEGIN", "COMMIT")
+    assert lock.startswith("SELECT pg_advisory_xact_lock(hashtextextended(")
+    assert "coalesce($1::text, '')" in lock
+    assert lock_params == (str(SID), "send_email", store.args_hash(EMAIL))
     assert sql1.startswith("INSERT INTO approvals")
     assert _written(sql1, params1, "held_action")
     title = "think wants to run send_email"
@@ -1692,7 +1744,7 @@ async def test_hold_writes_the_taint_to_the_row_and_the_payload(monkeypatch, tai
     ctx = ToolContext("think", str(SID), "run-1", False, tainted=tainted)
     pause = Decision("pause", "r")
     await store.hold(ctx, "fetch_url", PAGE, classification("fetch_url"), pause)
-    [(_, _), (sql1, params1), (sql2, params2), (_, _)] = pool.calls
+    [(_, _), (_, _), (sql1, params1), (sql2, params2), (_, _)] = pool.calls
     assert _param_for(sql2, params2, "tainted") is tainted
     payload = next(p for p in params1 if isinstance(p, str) and p.startswith("{"))
     assert json.loads(payload)["tainted"] is tainted

@@ -3475,6 +3475,9 @@ def _error_result(msg: str) -> ToolResult:
     return ToolResult(content=msg, status="error", error=msg, duration_ms=0, ran=False)
 
 
+_push_tasks: set[asyncio.Task] = set()  # strong refs so a push isn't garbage-collected
+
+
 async def _push_held(name: str, ctx: ToolContext) -> None:
     """Tell the phone a call is held; the title names the tool and nothing else of the call."""
     try:
@@ -3497,7 +3500,9 @@ async def _hold(
         logger.exception("held action for %s could not be written", name)
         return _error_result("The change record is unavailable, so the tool was not run.")
     if held.is_new and ctx.actor != "automation":
-        await _push_held(name, ctx)
+        task = asyncio.create_task(_push_held(name, ctx))
+        _push_tasks.add(task)
+        task.add_done_callback(_push_tasks.discard)
     return ToolResult(
         content=(
             f"Held for Pryce: {name} has not run. It runs once if he approves it "

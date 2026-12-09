@@ -24,7 +24,7 @@ def _listed(rec) -> dict[str, Any]:
     row = _row(rec)
     payload = row.pop("payload", None)
     if payload:
-        row |= {k: payload[k] for k in ("tool", "actor", "reason", "args")}
+        row |= {k: payload.get(k) for k in ("tool", "actor", "reason", "args")}
     return row
 
 

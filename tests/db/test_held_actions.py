@@ -557,6 +557,21 @@ async def test_a_twin_hold_is_not_new(pool):
     assert twin.approval_id == first.approval_id
 
 
+async def test_two_identical_holds_at_once_make_one_approval_and_one_new(pool):
+    session_id = await _session(pool)
+    ctx, c = _ctx(session_id), classification("send_email")
+
+    first, second = await asyncio.gather(
+        store.hold(ctx, "send_email", EMAIL, c, PAUSE),
+        store.hold(ctx, "send_email", EMAIL, c, PAUSE),
+    )
+
+    assert sorted([first.is_new, second.is_new]) == [False, True]
+    assert first.approval_id == second.approval_id
+    assert await pool.fetchval("SELECT count(*) FROM approvals") == 1
+    assert await pool.fetchval("SELECT count(*) FROM change_record") == 1
+
+
 async def test_the_pending_list_carries_a_held_actions_tool_actor_reason_and_args(pool, client):
     session_id = await _session(pool)
     approval_id = await _hold(pool, session_id)

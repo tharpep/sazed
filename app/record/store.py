@@ -142,6 +142,13 @@ async def hold(
     """Hold a call for Pryce in one transaction, or return its pending twin (not new)."""
     payload = held_payload(ctx, tool, args, decision)
     async with get_pool().acquire() as conn, conn.transaction():
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended("
+            "coalesce($1::text, '') || ':' || $2::text || ':' || $3::text, 0))",
+            ctx.session_id,
+            tool,
+            payload["args_hash"],
+        )
         approval_id = await conn.fetchval(
             "INSERT INTO approvals (kind, title, requested_by, payload)"
             " SELECT 'held_action', $1::text, $2::text, $3::jsonb"
