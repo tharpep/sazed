@@ -70,7 +70,7 @@ def test_rule_4_leaves_egress_alone_when_the_run_is_not_tainted(actor):
     ],
 )
 def test_rule_4_pauses_memory_and_automation_writes_for_every_actor(monkeypatch, actor, tool, cls):
-    """memory_update, the automation writes and send_to_device pause in a tainted run, chat included."""
+    """memory_update, the automation writes and send_to_device pause when tainted, chat included."""
     monkeypatch.setattr(settings, "autonomy_line_strict", False)
     call = tool_call(tool=tool, actor=actor, cls=cls, tainted=True)
     assert decide(call) == Decision("pause", f"{tool} in a run that read outside content")
