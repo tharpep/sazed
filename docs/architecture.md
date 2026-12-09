@@ -119,7 +119,7 @@ flowchart TB
 | **2. Prompt** | System: base prompt + every stored fact (`format_for_prompt(load_prompt_memory())`, grouped by `fact_type`, capped per type), both cached for 1h. |
 | **3. Model select** | Sonnet; Opus for the rest of the turn once Sonnet calls `request_escalation`. |
 | **4. LLM call** | `AsyncAnthropic.messages.create(tools=CHAT_TOOLS, max_tokens=4096)`, the same fixed list on every call. Streaming variant uses `client.messages.stream`. |
-| **5. tool_use** | For each `tool_use` block: `execute_tool(name, input)` → INTERNAL (`_execute_internal`) or gateway HTTP call. Result appended as `tool_result`. |
+| **5. tool_use** | For each `tool_use` block: `execute_tool(name, input, ctx)` → INTERNAL (`_execute_internal`) or gateway HTTP call. Result appended as `tool_result`. |
 | **6. Persist** | Each assistant turn + tool results saved to `messages` immediately. |
 | **7. Loop** | Repeat until `stop_reason = end_turn` or `agent_max_turns` (20) exceeded. |
 | **8. Finalize** | Update `session.last_activity` and `message_count`. Return text (or SSE: `session`, `tool_start`, `tool_done`, `ui_block`, `text_delta`, `done`). |

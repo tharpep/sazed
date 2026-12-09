@@ -18,6 +18,7 @@ from app.agent.client import (
     tool_sig as _tool_sig,
     with_message_cache,
 )
+from app.agent.context import ToolContext
 from app.agent.history import repair_history
 from app.agent.memory import format_for_prompt, load_memory
 from app.agent.session import compress_context
@@ -240,6 +241,7 @@ async def _run_think_held(
     tools = get_think_tool_schemas()
     client = get_client()
 
+    ctx = ToolContext("think", str(sid), str(uuid.uuid4()), False)
     tool_call_counts: Counter = Counter()
     final_content: list[dict[str, Any]] = []
     write_tools_called: set[str] = set()
@@ -277,7 +279,9 @@ async def _run_think_held(
             tool_blocks = [b for b in response.content if b.type == "tool_use"]
             logger.debug(f"  think turn {turn}: tool calls → {[b.name for b in tool_blocks]}")
 
-            raw_results = await asyncio.gather(*[execute_tool(b.name, b.input) for b in tool_blocks])
+            raw_results = await asyncio.gather(
+                *[execute_tool(b.name, b.input, ctx) for b in tool_blocks]
+            )
 
             tool_results = []
             log_coros = []

@@ -15,6 +15,7 @@ import cachetools
 import httpx
 
 from app.agent.client import CACHE_1H
+from app.agent.context import ToolContext
 from app.agent.memory import upsert_fact
 from app.automations import tools as automation_tools
 from app.automations.tools import AUTOMATION_TOOL_NAMES
@@ -32,6 +33,7 @@ from app.config import settings
 from app.http_client import get_client
 from app.notes import tools as notes_tools
 from app.notes.tools import NOTES_TOOL_NAMES
+from app.record import store
 
 logger = logging.getLogger(__name__)
 
@@ -3386,7 +3388,28 @@ def label_past_chats(body: Any) -> Any:
     return {**body, "results": results}
 
 
-async def execute_tool(name: str, args: dict[str, Any]) -> ToolResult:
+async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    """Run a tool call, recording it first when it is not a GET."""
+    tool = _tool_index.get(name)
+    if tool is None or tool.method == "GET":
+        return await _dispatch(name, args)
+    try:
+        row_id = await store.open_row(ctx, name, args)
+    except Exception:
+        logger.exception("change_record row for %s could not be opened", name)
+        msg = "The change record is unavailable, so the tool was not run."
+        return ToolResult(content=msg, status="error", error=msg, duration_ms=0)
+    try:
+        result = await _dispatch(name, args)
+    except BaseException as e:
+        await asyncio.shield(store.close_row(row_id, "failed", f"raised {type(e).__name__}"))
+        raise
+    status = "done" if result.status == "success" else "failed"
+    await store.close_row(row_id, status, result.content)
+    return result
+
+
+async def _dispatch(name: str, args: dict[str, Any]) -> ToolResult:
     """Dispatch a tool call and return a ToolResult for the LLM and audit log."""
     t0 = time.perf_counter()
 

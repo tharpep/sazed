@@ -151,7 +151,7 @@ async def test_mapped_ui_block_is_emitted_in_voice(stream_env, monkeypatch):
         error=None,
     )
 
-    async def fake_exec(pool, sid, blocks, counts, turn):
+    async def fake_exec(pool, sid, blocks, counts, turn, *_):
         for block in blocks:
             yield block, result, None
 

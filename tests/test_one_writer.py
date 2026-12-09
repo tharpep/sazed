@@ -66,7 +66,7 @@ def env(monkeypatch):
         await save(pool, sid, "user", user_message)
         return [{"role": "user", "content": user_message}], [], []
 
-    async def tools(name, args):
+    async def tools(name, args, ctx):
         tag = args["t"]
         started.setdefault(tag, asyncio.Event()).set()
         if tag in gates:
