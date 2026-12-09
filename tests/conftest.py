@@ -252,11 +252,11 @@ class MemoryRecord:
 
     async def run_tainted(self, run_id: str, session_id: str | None = None) -> bool:
         self.taint_queries.append(run_id)
-        last_row: dict[str, int] = {}
+        first_row: dict[str, int] = {}
         for index, row in enumerate(self.rows):
             if session_id is not None and row["session_id"] == session_id and row["run_id"]:
-                last_row[row["run_id"]] = index
-        others = sorted((r for r in last_row if r != run_id), key=last_row.get, reverse=True)
+                first_row.setdefault(row["run_id"], index)
+        others = sorted((r for r in first_row if r != run_id), key=first_row.get, reverse=True)
         runs = {run_id, *others[:2]}
         return any(
             row["run_id"] in runs

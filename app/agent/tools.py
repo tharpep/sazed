@@ -3426,7 +3426,9 @@ def downgrade_notification(args: dict[str, Any]) -> dict[str, Any]:
     message = _URL_SCHEME.sub(r"hxxp\1://", message)
     if len(message) > _NOTIFICATION_MESSAGE_CHARS:
         message = message[: _NOTIFICATION_MESSAGE_CHARS - 1] + "…"
-    out: dict[str, Any] = {"title": args["title"]} if "title" in args else {}
+    out: dict[str, Any] = {}
+    if "title" in args:
+        out["title"] = _URL_SCHEME.sub(r"hxxp://", str(args["title"]))
     out["message"] = message
     if "priority" in args:
         priority = args["priority"]

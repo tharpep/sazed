@@ -92,7 +92,7 @@ async def open_row(
 
 
 async def run_tainted(run_id: str, session_id: str | None) -> bool:
-    """True when this run or one of the session's two latest other runs read outside content."""
+    """True when this run or one of the session's two latest-started other runs read outside content."""
     names = sorted(name for name, c in CLASSIFICATIONS.items() if c.taints)
     try:
         return await get_pool().fetchval(
@@ -100,7 +100,7 @@ async def run_tainted(run_id: str, session_id: str | None) -> bool:
             " AND status NOT IN ('held', 'denied', 'expired') AND run_id IN ("
             "SELECT $1::text UNION ALL (SELECT run_id FROM change_record"
             " WHERE session_id = $2::uuid AND run_id IS NOT NULL AND run_id <> $1::text"
-            " GROUP BY run_id ORDER BY max(at) DESC LIMIT 2)))",
+            " GROUP BY run_id ORDER BY min(at) DESC LIMIT 2)))",
             run_id,
             session_id,
             names,

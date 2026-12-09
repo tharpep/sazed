@@ -98,16 +98,16 @@ async def test_the_current_run_counts_when_it_has_rows_and_others_do_too(pool):
     assert await store.run_tainted("current", str(SESSION)) is True
 
 
-async def test_recency_is_a_runs_latest_row_not_its_first(pool):
-    await _ran(pool, "get_email", run_id="x", hours_ago=5)
+async def test_a_late_row_does_not_bring_an_old_run_back_into_the_window(pool):
+    await _ran(pool, "create_event", run_id="x", hours_ago=5)
     await _ran(pool, "create_event", run_id="x", hours_ago=0.2)
-    await _ran(pool, "create_event", run_id="y", hours_ago=1)
-    await _ran(pool, "create_event", run_id="z", hours_ago=2)
+    await _ran(pool, "create_event", run_id="y", hours_ago=0.5)
+    await _ran(pool, "get_email", run_id="z", hours_ago=1)
 
     assert await store.run_tainted("current", str(SESSION)) is True
 
 
-async def test_a_run_outside_the_two_most_recent_does_not_count_whatever_its_first_row(pool):
+async def test_a_run_that_started_before_the_two_latest_does_not_count(pool):
     await _ran(pool, "create_event", run_id="x", hours_ago=0.2)
     await _ran(pool, "create_event", run_id="y", hours_ago=1)
     await _ran(pool, "get_email", run_id="z", hours_ago=2)
