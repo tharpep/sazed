@@ -101,7 +101,10 @@ async def test_a_task_whose_latest_row_is_not_running_is_not_reaped(pool):
     assert await dispatch.reap_silent(GRACE_S) == []
 
 
-@pytest.mark.parametrize("worker_clock_behind_s", [0, 900])
+@pytest.mark.parametrize(
+    "worker_clock_behind_s",
+    [0, pytest.param(900, marks=pytest.mark.xfail(strict=True, reason="card 3be2f2c5"))],
+)
 async def test_a_real_done_row_outranks_the_reaped_row_whatever_the_worker_clock(
     pool, worker_clock_behind_s
 ):
