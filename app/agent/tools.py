@@ -7,6 +7,7 @@ import logging
 import re
 import socket
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import quote, urlparse
@@ -3426,11 +3427,16 @@ _URL_SCHEME = re.compile(r"http(s?)://", re.IGNORECASE)
 _NOTIFICATION_MESSAGE_CHARS = 1024
 
 
-def check_call(name: str, args: dict[str, Any], ctx: ToolContext) -> Decision:
+def check_call(
+    name: str,
+    args: dict[str, Any],
+    ctx: ToolContext,
+    classify: Callable[[str], abilities.Classification | None] = abilities.classification,
+) -> Decision:
     """The policy verdict for one tool call; pure, no database."""
     if name not in _tool_index:
         return Decision("allow")
-    c = abilities.classification(name)
+    c = classify(name)
     return decide(
         ToolCall(
             tool=name,
