@@ -22,10 +22,16 @@ _ALLOW = Decision("allow")
 
 @dataclass(frozen=True)
 class ToolCall:
-    """Sazed's agent loop about to run one of its tools."""
+    """Sazed about to run one of its tools, from any caller."""
 
     tool: str
-    interactive: bool  # someone can answer a pause (a chat, or an automation run's approvals)
+    args_hash: str
+    actor: Literal["chat", "automation", "think"]
+    interactive: bool
+    cls: str | None
+    outward: bool
+    tainted: bool
+    in_sensitive_tools: bool
 
 
 @dataclass(frozen=True)
@@ -70,12 +76,17 @@ def counts_toward_cap(requested_by: str) -> bool:
 
 
 def _tool_call(action: ToolCall) -> Decision:
-    if (
-        action.interactive
-        and settings.confirmation_required
-        and action.tool in settings.sensitive_tools
-    ):
-        return Decision("pause", f"{action.tool} needs confirmation")
+    tool = action.tool
+    if action.in_sensitive_tools:
+        return Decision("pause", f"{tool} needs confirmation")
+    if action.cls is None:
+        return Decision("pause", f"{tool} has no class")
+    if action.cls == "irreversible":
+        return Decision("pause", f"{tool} is irreversible")
+    if action.outward:
+        return Decision("pause", f"{tool} is outward")
+    if action.cls in ("reversible", "compensable") and settings.autonomy_line_strict:
+        return Decision("pause", f"{tool} is {action.cls} and autonomy_line_strict is on")
     return _ALLOW
 
 

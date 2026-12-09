@@ -1,13 +1,16 @@
-"""Postgres access for change_record (migration 050)."""
+"""Postgres access for change_record (migration 050) and the approvals it holds or consumes."""
 
+import hashlib
 import json
 import logging
 import re
+import uuid
 from typing import Any, Literal
 
 from app.abilities import Classification
 from app.agent.context import ToolContext
 from app.db import get_pool
+from app.policy import Decision
 
 logger = logging.getLogger(__name__)
 
@@ -15,25 +18,74 @@ SUMMARY_CHARS = 300
 _NUL_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")
 
 
-async def open_row(
-    ctx: ToolContext, tool: str, args: dict[str, Any], c: Classification | None
-) -> int:
-    """Insert a 'checked' row for a call about to run and return its id."""
-    return await get_pool().fetchval(
+def _jsonb(value: Any) -> str:
+    return _NUL_ESCAPE.sub(r"\1", json.dumps(value))
+
+
+def args_hash(args: dict[str, Any]) -> str:
+    canonical = json.dumps(args, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def held_payload(
+    ctx: ToolContext, tool: str, args: dict[str, Any], decision: Decision
+) -> dict[str, Any]:
+    return {
+        "tool": tool,
+        "args": args,
+        "args_hash": args_hash(args),
+        "actor": ctx.actor,
+        "session_id": ctx.session_id,
+        "run_id": ctx.run_id,
+        "interactive": ctx.interactive,
+        "reason": decision.reason,
+    }
+
+
+def _insert_row(status: str) -> str:
+    return (
         "INSERT INTO change_record"
         " (actor, session_id, run_id, interactive, approval_id, tool, args, ability, class,"
-        " outward, status)"
-        " VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, 'checked') RETURNING id",
+        " outward, decision, reason, status)"
+        " VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12,"
+        f" '{status}') RETURNING id"
+    )
+
+
+def _row_params(
+    ctx: ToolContext,
+    approval: str | None,
+    tool: str,
+    args: dict[str, Any],
+    c: Classification | None,
+    decision: Decision,
+) -> tuple:
+    return (
         ctx.actor,
         ctx.session_id,
         ctx.run_id,
         ctx.interactive,
-        ctx.approval,
+        approval,
         tool,
-        _NUL_ESCAPE.sub(r"\1", json.dumps(args)),
+        _jsonb(args),
         c.ability if c else None,
         c.cls if c else None,
         c.outward if c else None,
+        decision.verdict,
+        decision.reason,
+    )
+
+
+async def open_row(
+    ctx: ToolContext,
+    tool: str,
+    args: dict[str, Any],
+    c: Classification | None,
+    decision: Decision,
+) -> int:
+    """Insert a 'checked' row for a call about to run and return its id."""
+    return await get_pool().fetchval(
+        _insert_row("checked"), *_row_params(ctx, ctx.approval, tool, args, c, decision)
     )
 
 
@@ -52,3 +104,76 @@ async def close_row(
         )
     except Exception:
         logger.warning("change_record row %s could not be closed", row_id, exc_info=True)
+
+
+async def hold(
+    ctx: ToolContext,
+    tool: str,
+    args: dict[str, Any],
+    c: Classification | None,
+    decision: Decision,
+) -> str:
+    """Write a held_action approval and its 'held' row in one transaction; return its id."""
+    async with get_pool().acquire() as conn, conn.transaction():
+        approval_id = str(
+            await conn.fetchval(
+                "INSERT INTO approvals (kind, title, requested_by, payload)"
+                " VALUES ('held_action', $1, $2, $3::jsonb) RETURNING id",
+                f"{ctx.actor} wants to run {tool}",
+                f"{ctx.actor}:{ctx.session_id}",
+                _jsonb(held_payload(ctx, tool, args, decision)),
+            )
+        )
+        await conn.fetchval(
+            _insert_row("held"), *_row_params(ctx, approval_id, tool, args, c, decision)
+        )
+    return approval_id
+
+
+async def consume_approval(
+    approval: str, tool: str, args: dict[str, Any], session_id: str | None
+) -> bool:
+    """Use up an approved held action, or a confirmed pending action, for exactly this call."""
+    try:
+        approval_uuid = uuid.UUID(approval)
+    except ValueError:
+        return False
+    used = await get_pool().fetchval(
+        "WITH a AS (UPDATE approvals SET consumed_at = now()"
+        " WHERE id = $1 AND kind = 'held_action' AND status = 'approved'"
+        " AND consumed_at IS NULL AND payload->>'tool' = $2 AND payload->>'args_hash' = $3"
+        " RETURNING id),"
+        " p AS (UPDATE pending_actions SET consumed_at = now()"
+        " WHERE id = $1 AND status = 'confirmed' AND consumed_at IS NULL"
+        " AND tool_name = $2 AND tool_input = $4::jsonb AND session_id = $5::uuid"
+        " RETURNING id)"
+        " SELECT count(*) FROM (SELECT id FROM a UNION ALL SELECT id FROM p) used",
+        approval_uuid,
+        tool,
+        args_hash(args),
+        _jsonb(args),
+        session_id,
+    )
+    return used == 1
+
+
+async def settle_held(
+    approval_id: str, status: Literal["released", "denied", "expired"]
+) -> bool:
+    """End a held row; False when it was already settled."""
+    moved = await get_pool().fetchval(
+        "UPDATE change_record SET status = $2, finished_at = now()"
+        " WHERE approval_id = $1 AND status = 'held' RETURNING id",
+        approval_id,
+        status,
+    )
+    return moved is not None
+
+
+async def held_count(session_id: str) -> int:
+    """The held actions of one session that still wait for Pryce."""
+    return await get_pool().fetchval(
+        "SELECT count(*) FROM approvals WHERE kind = 'held_action' AND status = 'pending'"
+        " AND payload->>'session_id' = $1",
+        session_id,
+    )

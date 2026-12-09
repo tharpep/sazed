@@ -292,7 +292,7 @@ async def _run_think_held(
                     logger.warning(f"  think stuck loop: {block.name} called 3x with same args")
                     stuck = True
 
-                if block.name in _WRITE_TOOLS:
+                if block.name in _WRITE_TOOLS and tool_result.status != "held":
                     write_tools_called.add(block.name)
 
                 logger.debug(

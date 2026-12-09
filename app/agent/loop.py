@@ -28,14 +28,13 @@ from app.agent.memory import format_for_prompt, load_prompt_memory
 from app.agent.procedures import format_procedures_for_prompt, load_relevant_procedures
 from app.agent.session import compress_context
 from app.agent.context import ToolContext
-from app.agent.tools import CHAT_TOOLS, execute_tool, reach_paragraph
+from app.agent.tools import CHAT_TOOLS, check_call, execute_tool, parks_in_chat, reach_paragraph
 from app.agent.confirm_card import build_confirm_card
 from app.agent.history import interrupted_result, merge_same_role, repair_history
 from app.agent.ui_blocks import build_ui_block
 from app.config import settings
 from app.db import get_pool
 from app.jobs.tools import current_session
-from app.policy import ToolCall, decide
 
 logger = logging.getLogger(__name__)
 
@@ -503,6 +502,12 @@ def _tool_context(sid: uuid.UUID, session_type: str, interactive: bool) -> ToolC
     return ToolContext(actor, str(sid), None, interactive)
 
 
+def _asks_in_chat(block, sid: uuid.UUID, session_type: str, interactive: bool) -> bool:
+    """The pre-check: True when execute_tool would leave this call to a chat confirmation."""
+    ctx = _tool_context(sid, session_type, interactive)
+    return parks_in_chat(ctx) and check_call(block.name, block.input, ctx).verdict == "pause"
+
+
 async def _execute_regular_tools(
     pool,
     sid: uuid.UUID,
@@ -812,7 +817,7 @@ async def _run_turn_body(
                         escalated = True
                         expand_results[block.id] = "Switching to enhanced reasoning mode."
                         logger.debug(f"  turn {turn}: request_escalation → escalating to Opus")
-                    elif decide(ToolCall(block.name, interactive)).verdict == "pause":
+                    elif _asks_in_chat(block, sid, session_type, interactive):
                         pending_blocks.append(block)
                     else:
                         regular_blocks.append(block)
@@ -1187,7 +1192,7 @@ async def _run_turn_stream_body(
                         logger.debug(
                             f"  stream turn {turn}: request_escalation → escalating to Opus"
                         )
-                    elif decide(ToolCall(block.name, interactive)).verdict == "pause":
+                    elif _asks_in_chat(block, sid, session_type, interactive):
                         pending_blocks.append(block)
                     else:
                         regular_blocks.append(block)

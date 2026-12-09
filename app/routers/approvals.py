@@ -1,13 +1,16 @@
 """Approvals (plans/12 phase 1): steps waiting on Pryce. Approving an agent's pause step resumes
-its run; declining ends it as skipped. The console's approvals inbox comes with plans/13."""
+its run; declining ends it as skipped. Approving a held action runs it once; declining records it
+as denied. The console's approvals inbox comes with plans/13."""
 
 import uuid
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.agent import holds
 from app.agents import approvals
 from app.automations import runner, store
+from app.record import store as record_store
 
 router = APIRouter()
 
@@ -30,12 +33,20 @@ async def _decide(approval_id: uuid.UUID, verdict: str) -> dict:
 async def approve(approval_id: uuid.UUID):
     row = await _decide(approval_id, "approved")
     run_id = await runner.trigger_resume(row) if row["kind"] == "agent_step" else None
-    return {"id": row["id"], "status": row["status"], "resumed_run": run_id}
+    result = await holds.release(row) if row["kind"] == "held_action" else None
+    released = (
+        None
+        if result is None
+        else {"status": result.status, "content": result.content[: record_store.SUMMARY_CHARS]}
+    )
+    return {"id": row["id"], "status": row["status"], "resumed_run": run_id, "released": released}
 
 
 @router.post("/{approval_id}/deny")
 async def deny(approval_id: uuid.UUID):
     row = await _decide(approval_id, "denied")
+    if row["kind"] == "held_action":
+        await approvals.end_held(row, "denied")
     if row["kind"] == "agent_step":
         run_id = uuid.UUID(row["payload"]["run_id"])
         steps = row["payload"].get("steps") or []

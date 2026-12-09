@@ -8,7 +8,7 @@ import re
 import socket
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote, urlparse
 
 import cachetools
@@ -34,6 +34,7 @@ from app.config import settings
 from app.http_client import get_client
 from app.notes import tools as notes_tools
 from app.notes.tools import NOTES_TOOL_NAMES
+from app.policy import Decision, ToolCall, decide
 from app.record import store
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class ToolResult:
     content: str       # string sent to the LLM as tool result
-    status: str        # "success" | "error"
+    status: Literal["success", "error", "held"]
     error: str | None  # human-readable error cause, None on success
     duration_ms: int
 
@@ -3389,19 +3390,95 @@ def label_past_chats(body: Any) -> Any:
     return {**body, "results": results}
 
 
+def check_call(name: str, args: dict[str, Any], ctx: ToolContext) -> Decision:
+    """The policy verdict for one tool call; pure, no database."""
+    if name not in _tool_index:
+        return Decision("allow")
+    c = abilities.classification(name)
+    return decide(
+        ToolCall(
+            tool=name,
+            args_hash=store.args_hash(args),
+            actor=ctx.actor,
+            interactive=ctx.interactive,
+            cls=c.cls if c else None,
+            outward=c.outward if c else False,
+            tainted=False,
+            in_sensitive_tools=name in settings.sensitive_tools,
+        )
+    )
+
+
+def parks_in_chat(ctx: ToolContext) -> bool:
+    """True when a pause waits in pending_actions for a chat "yes"; False when it is held."""
+    return ctx.actor == "chat" and ctx.interactive and settings.confirmation_required
+
+
+def _error_result(msg: str) -> ToolResult:
+    return ToolResult(content=msg, status="error", error=msg, duration_ms=0)
+
+
+async def _hold(
+    name: str,
+    args: dict[str, Any],
+    ctx: ToolContext,
+    c: abilities.Classification | None,
+    decision: Decision,
+) -> ToolResult:
+    try:
+        approval_id = await store.hold(ctx, name, args, c, decision)
+    except Exception:
+        logger.exception("held action for %s could not be written", name)
+        return _error_result("The change record is unavailable, so the tool was not run.")
+    return ToolResult(
+        content=(
+            f"Held for Pryce: {name} has not run. It runs once if he approves it "
+            f"(approval {approval_id}). Do not call it again in this run."
+        ),
+        status="held",
+        error=None,
+        duration_ms=0,
+    )
+
+
+async def _refusal(
+    name: str, args: dict[str, Any], ctx: ToolContext, decision: Decision
+) -> str | None:
+    if decision.verdict == "allow":
+        return None
+    if decision.verdict == "block":
+        return f"Not run: {decision.reason}."
+    if ctx.approval is None:
+        return f"Not run: {name} needs Pryce's confirmation first."
+    try:
+        valid = await store.consume_approval(ctx.approval, name, args, ctx.session_id)
+    except Exception:
+        logger.exception("approval %s for %s could not be checked", ctx.approval, name)
+        return "Not run: the approval could not be checked."
+    if valid:
+        return None
+    return f"Not run: approval {ctx.approval} is not a valid approval for this {name} call."
+
+
 async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    """Run a tool call, recording it first unless it is a plain read."""
+    """Check, record and run one tool call; a paused call runs only on a valid approval."""
     if name not in _tool_index:
         return await _dispatch(name, args)
     c = abilities.classification(name)
-    if c is not None and c.cls == "read" and not c.taints:
+    decision = check_call(name, args, ctx)
+    if decision.verdict == "allow" and c is not None and c.cls == "read" and not c.taints:
         return await _dispatch(name, args)
+    if decision.verdict == "pause" and ctx.approval is None and not parks_in_chat(ctx):
+        return await _hold(name, args, ctx, c, decision)
     try:
-        row_id = await store.open_row(ctx, name, args, c)
+        row_id = await store.open_row(ctx, name, args, c, decision)
     except Exception:
         logger.exception("change_record row for %s could not be opened", name)
-        msg = "The change record is unavailable, so the tool was not run."
-        return ToolResult(content=msg, status="error", error=msg, duration_ms=0)
+        return _error_result("The change record is unavailable, so the tool was not run.")
+    refusal = await _refusal(name, args, ctx, decision)
+    if refusal is not None:
+        await store.close_row(row_id, "failed", refusal)
+        return _error_result(refusal)
     try:
         result = await _dispatch(name, args)
     except BaseException as e:

@@ -210,6 +210,7 @@ class Settings(BaseSettings):
         "restart_container", "start_container",
         "delete_automation",
     ]
+    autonomy_line_strict: bool = False
     untrusted_content_tools: list[str] = [
         "get_email", "list_emails", "search_emails", "read_file", "fetch_url",
         "web_search", "aggregate_search", "search_knowledge_base", "get_kb_index",

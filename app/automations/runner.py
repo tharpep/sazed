@@ -5,8 +5,9 @@ slot never fires twice), and runs each in its own task. A slot more than CATCH_U
 was down) is recorded as 'missed' instead of firing a burst of stale runs.
 
 Prompt actions run through the normal agent loop with interactive=True in a fresh session per run:
-sensitive tools become pending approvals (status 'needs_approval') rather than running unattended,
-and a fresh session means no later prompt can accidentally approve an earlier run's action.
+a call that needs Pryce becomes a held action and the run ends 'needs_approval' rather than running
+unattended, and a fresh session means no later prompt can accidentally approve an earlier run's
+action.
 """
 
 import asyncio
@@ -20,9 +21,9 @@ import httpx
 
 from app.automations import store
 from app.config import settings
-from app.db import get_pool
 from app.http_client import get_client as get_http_client
 from app.notices import NoticeKind, notify_simple
+from app.record import store as record_store
 
 logger = logging.getLogger(__name__)
 
@@ -148,15 +149,12 @@ async def _run_prompt(automation: dict[str, Any]) -> tuple[str, str, uuid.UUID]:
         None,
         prompt,
         timezone=automation["trigger"].get("timezone"),
-        interactive=True,  # keeps the approval gate on: nothing sensitive runs unattended
+        interactive=True,
         session_type="automation",
         by_sazed=True,
     )
     sid = uuid.UUID(session_id)
-    pending = await get_pool().fetchval(
-        "SELECT COUNT(*) FROM pending_actions WHERE session_id = $1 AND status = 'pending'", sid
-    )
-    if pending:
+    if await record_store.held_count(str(sid)):
         return "needs_approval", text, sid
     if outputs.get("skip_if_nothing") and text.strip().rstrip(".").upper() == NOTHING:
         return "skipped", text, sid

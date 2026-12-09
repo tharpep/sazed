@@ -2,9 +2,11 @@
 
 import json
 import uuid
-from typing import Any
+from typing import Any, Literal
 
+from app.automations import store as run_store
 from app.db import get_pool
+from app.record import store as record_store
 
 
 def _row(rec) -> dict[str, Any]:
@@ -48,8 +50,18 @@ async def decide(approval_id: uuid.UUID, verdict: str) -> dict[str, Any] | None:
     return _row(rec) if rec else None
 
 
+async def end_held(row: dict[str, Any], status: Literal["denied", "expired"]) -> None:
+    """Record a held action as denied or expired, and settle its automation run."""
+    await record_store.settle_held(str(row["id"]), status)
+    if row["payload"]["actor"] == "automation":
+        await run_store.settle_held_run(row["payload"]["session_id"])
+
+
 async def expire_old() -> None:
-    await get_pool().execute(
+    rows = await get_pool().fetch(
         "UPDATE approvals SET status = 'expired', decided_at = NOW() "
-        "WHERE status = 'pending' AND expires_at < NOW()"
+        "WHERE status = 'pending' AND expires_at < NOW() RETURNING id, kind, payload"
     )
+    for rec in rows:
+        if rec["kind"] == "held_action":
+            await end_held(_row(rec), "expired")
