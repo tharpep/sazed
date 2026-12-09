@@ -19,6 +19,15 @@ def _row(rec) -> dict[str, Any]:
     return row
 
 
+def _listed(rec) -> dict[str, Any]:
+    """A listed row; a held action also says which tool, who asked, why it paused and its args."""
+    row = _row(rec)
+    payload = row.pop("payload", None)
+    if payload:
+        row |= {k: payload[k] for k in ("tool", "actor", "reason", "args")}
+    return row
+
+
 async def create(kind: str, title: str, requested_by: str, payload: dict[str, Any]) -> uuid.UUID:
     return await get_pool().fetchval(
         "INSERT INTO approvals (kind, title, requested_by, payload) "
@@ -33,12 +42,13 @@ async def create(kind: str, title: str, requested_by: str, payload: dict[str, An
 async def list_approvals(status: str = "pending", limit: int = 50) -> list[dict[str, Any]]:
     await expire_old()
     rows = await get_pool().fetch(
-        "SELECT id, kind, title, requested_by, status, created_at, expires_at, decided_at "
+        "SELECT id, kind, title, requested_by, status, created_at, expires_at, decided_at,"
+        " CASE WHEN kind = 'held_action' THEN payload END AS payload "
         "FROM approvals WHERE status = $1 ORDER BY created_at DESC LIMIT $2",
         status,
         limit,
     )
-    return [dict(r) for r in rows]
+    return [_listed(r) for r in rows]
 
 
 async def decide(approval_id: uuid.UUID, verdict: str) -> dict[str, Any] | None:

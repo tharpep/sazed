@@ -46,9 +46,9 @@ async def _hold(
     )
     if status != "pending":
         await pool.execute(
-            "UPDATE approvals SET status = $2 WHERE id = $1", uuid.UUID(held), status
+            "UPDATE approvals SET status = $2 WHERE id = $1", uuid.UUID(held.approval_id), status
         )
-    return held
+    return held.approval_id
 
 
 async def _approval(pool, approval_id: str):
@@ -226,6 +226,19 @@ async def test_held_count_counts_the_pending_held_actions_of_one_session(pool):
     assert await store.held_count(first) == 2
     assert await store.held_count(second) == 1
     assert await store.held_count(str(uuid.uuid4())) == 0
+
+
+async def test_held_tools_names_the_pending_tools_of_one_session_in_order(pool):
+    session_id, other = await _session(pool), await _session(pool)
+    ctx, c = _ctx(session_id), classification("create_issue")
+    await store.hold(ctx, "send_email", EMAIL, classification("send_email"), PAUSE)
+    await store.hold(ctx, "create_issue", {"title": "a"}, c, PAUSE)
+    await store.hold(ctx, "create_issue", {"title": "b"}, c, PAUSE)
+    await _hold(pool, session_id, status="approved", args={**EMAIL, "subject": "done"})
+    await _hold(pool, other)
+
+    assert await store.held_tools(session_id) == ["send_email", "create_issue"]
+    assert await store.held_tools(str(uuid.uuid4())) == []
 
 
 async def _run(pool, session_id: str, status: str = "needs_approval") -> uuid.UUID:
@@ -531,3 +544,34 @@ async def test_a_hold_is_new_for_other_args_another_session_or_a_decided_approva
     after_decided = await _held_by_the_tool(pool, session_id)
 
     assert len({first, other_args, other_session, after_decided}) == 4
+
+
+async def test_a_twin_hold_is_not_new(pool):
+    session_id = await _session(pool)
+    ctx, c = _ctx(session_id), classification("send_email")
+
+    first = await store.hold(ctx, "send_email", EMAIL, c, PAUSE)
+    twin = await store.hold(ctx, "send_email", EMAIL, c, PAUSE)
+
+    assert (first.is_new, twin.is_new) == (True, False)
+    assert twin.approval_id == first.approval_id
+
+
+async def test_the_pending_list_carries_a_held_actions_tool_actor_reason_and_args(pool, client):
+    session_id = await _session(pool)
+    approval_id = await _hold(pool, session_id)
+    step = await approvals.create("agent_step", "go on?", "automation-run:x", {"run_id": "x"})
+
+    listed = (await client.get("/approvals?status=pending")).json()["approvals"]
+
+    held = next(a for a in listed if a["id"] == approval_id)
+    assert (held["tool"], held["actor"], held["reason"], held["args"]) == (
+        "send_email",
+        "think",
+        "send_email needs confirmation",
+        EMAIL,
+    )
+    assert held["created_at"] and held["expires_at"]
+    assert "payload" not in held
+    other = next(a for a in listed if a["id"] == str(step))
+    assert not {"tool", "actor", "reason", "args", "payload"} & other.keys()

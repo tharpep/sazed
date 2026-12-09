@@ -308,13 +308,16 @@ async def _run_think_held(
                     f"  think turn {turn}: {block.name} {tool_result.status} in "
                     f"{tool_result.duration_ms}ms"
                 )
-                log_coros.append(pool.execute(
-                    """INSERT INTO action_logs
-                           (session_id, tool_name, input, output, status, error_message, duration_ms)
-                       VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)""",
-                    sid, block.name, json.dumps(block.input), tool_result.content,
-                    tool_result.status, tool_result.error, tool_result.duration_ms,
-                ))
+                # pinned by test_a_held_think_call_writes_no_action_log
+                if tool_result.status != "held":
+                    log_coros.append(pool.execute(
+                        """INSERT INTO action_logs
+                               (session_id, tool_name, input, output, status, error_message,
+                                duration_ms)
+                           VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)""",
+                        sid, block.name, json.dumps(block.input), tool_result.content,
+                        tool_result.status, tool_result.error, tool_result.duration_ms,
+                    ))
                 tr: dict[str, Any] = {
                     "type": "tool_result",
                     "tool_use_id": block.id,

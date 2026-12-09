@@ -124,7 +124,7 @@ async def _execute(
             told = await _alert(
                 "permission",
                 f"Needs approval: {name}",
-                "An action is held for your approval."
+                await _held_body(session_id)
                 if session_id is not None
                 else "A step is waiting for your OK. Open the run in Sazed (Automations, Runs).",
                 refs,
@@ -149,6 +149,18 @@ async def _execute(
                 logger.exception("Could not record failed run %s (try %d)", run_id, attempt + 1)
     finally:
         _running.discard(automation["id"])
+
+
+async def _held_body(session_id: uuid.UUID) -> str:
+    """The alert text for a run held on actions: the tools that wait, or a general line."""
+    try:
+        held = await record_store.held_tools(str(session_id))
+    except Exception:
+        logger.exception("Could not list the held actions of session %s", session_id)
+        held = []
+    if not held:
+        return "An action is held for your approval."
+    return f"Held for your approval: {', '.join(held)}"
 
 
 async def _settle_held(session_id: uuid.UUID) -> None:
