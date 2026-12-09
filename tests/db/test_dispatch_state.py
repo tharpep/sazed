@@ -1,5 +1,4 @@
-"""dispatch_state and the run_rows view (migration 035) executed on Postgres: the mapping per raw
-word, the failed row's reason keys, and the rules for a cleaned row."""
+"""dispatch_state and the run_rows view (migration 035) executed on Postgres."""
 
 import json
 from typing import get_args

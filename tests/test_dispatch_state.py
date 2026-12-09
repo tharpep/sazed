@@ -1,6 +1,4 @@
-"""dispatch_state (migration 035) is the one mapping from a dispatch row's raw word to a run state.
-CI has no Postgres, so these read the function's text: every word the API accepts has a branch,
-and every word it returns is in the run-state vocabulary of migration 017."""
+"""Every raw word the API accepts has a dispatch_state branch, read from migration 035's text."""
 
 import re
 from typing import get_args

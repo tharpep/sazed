@@ -1,6 +1,4 @@
-"""Tests that need a real Postgres. TEST_DATABASE_URL names a server whose role may CREATE
-DATABASE; the session makes a fresh database on it, applies every migration through the repo's
-runner, and drops it at the end. Without the variable these tests skip."""
+"""Postgres-backed tests: a fresh migrated database per session on TEST_DATABASE_URL, else skip."""
 
 import asyncio
 import os
@@ -61,7 +59,6 @@ def database_dsn():
             await conn.execute(f'CREATE DATABASE "{name}"')
         finally:
             await conn.close()
-        await run_migrations(dsn)
 
     async def drop():
         conn = await asyncpg.connect(admin)
@@ -72,6 +69,7 @@ def database_dsn():
 
     _run(create())
     try:
+        _run(run_migrations(dsn))
         yield dsn
     finally:
         _run(drop())

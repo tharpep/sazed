@@ -1,5 +1,4 @@
-"""dispatch.reap_silent (the reaper's SQL) executed on Postgres, and how its failed row sorts
-against rows the worker posts later."""
+"""dispatch.reap_silent executed on Postgres, and how its row sorts against later worker rows."""
 
 import time
 from datetime import UTC, datetime, timedelta
