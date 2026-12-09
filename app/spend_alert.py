@@ -4,12 +4,13 @@ Every CHECK_SECONDS this sums the calendar month's llm_calls (month in
 settings.spend_alert_timezone), prices them with estimate_cost_usd, and sends one Pushover per
 threshold step per month through the gateway. spend_alerts remembers what was sent, so a check
 never repeats within the month and a new month starts clean. Worker jobs aren't per-token and
-aren't in llm_calls, so they're out of scope. Alert only; nothing is blocked.
+aren't in llm_calls, so they're out of scope.
 Runs only where the worker is configured (WORKER_KEY set), like idle-session processing.
 """
 
 import asyncio
 import logging
+import math
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -22,17 +23,33 @@ logger = logging.getLogger(__name__)
 
 CHECK_SECONDS = 3600
 TOP_N = 3
+STOP_CLAIM_PCT = 0
+STOP_SKIP = "Skipped: the monthly spend stop is reached."
 _task: asyncio.Task | None = None
 
 
-def monthly_limit() -> float:
-    """The configured monthly limit in USD; 0 when empty, zero or not a number (= off)."""
-    raw = (settings.spend_alert_monthly_usd or "").strip().lstrip("$")
+def _parse_limit(setting: str, value: str) -> float:
+    """A USD limit from a settings string; 0 when empty, zero or not a number (= off)."""
+    raw = (value or "").strip().lstrip("$")
     try:
-        return max(float(raw), 0.0) if raw else 0.0
+        limit = float(raw) if raw else 0.0
     except ValueError:
-        logger.warning("SPEND_ALERT_MONTHLY_USD %r is not a number; alerts off", raw)
+        logger.warning("%s %r is not a number; off", setting.upper(), raw)
         return 0.0
+    if not math.isfinite(limit):
+        logger.warning("%s %r is not a finite number; off", setting.upper(), raw)
+        return 0.0
+    return max(limit, 0.0)
+
+
+def monthly_limit() -> float:
+    """The configured monthly alert limit in USD; 0 = off."""
+    return _parse_limit("spend_alert_monthly_usd", settings.spend_alert_monthly_usd)
+
+
+def stop_limit() -> float:
+    """The configured monthly stop limit in USD; 0 = off."""
+    return _parse_limit("spend_stop_monthly_usd", settings.spend_stop_monthly_usd)
 
 
 def timezone() -> ZoneInfo:
@@ -156,6 +173,45 @@ async def check_spend(now: datetime | None = None) -> bool:
     await notify_simple("spend_warning", title, body)
     logger.info("Spend alert sent: %s", title)
     return True
+
+
+async def over_stop(now: datetime | None = None) -> bool:
+    """True when month-to-date spend has reached the stop limit; True too when it can't be read."""
+    limit = stop_limit()
+    if limit <= 0:
+        return False
+    try:
+        start, end, _ = month_bounds(now or datetime.now(UTC), timezone())
+        return (await month_spend(start, end))["total"] >= limit
+    except Exception:
+        logger.exception("Spend stop check failed; treating the stop as reached")
+        return True
+
+
+async def announce_stop(now: datetime | None = None) -> None:
+    """Push once per calendar month that the spend stop has paused think and automations."""
+    try:
+        now = now or datetime.now(UTC)
+        start, end, month = month_bounds(now, timezone())
+        total = (await month_spend(start, end))["total"]
+        if not await _claim(month, [STOP_CLAIM_PCT], total):
+            return
+        sent = await notify_simple(
+            "spend_warning",
+            "Spend stop: think and automations paused",
+            f"Month to date ${total:.2f} of the ${stop_limit():.2f} stop. Chat still works. "
+            "The stop lifts at month start or when the limit is raised.",
+            retry=True,
+        )
+        if not sent:
+            await get_pool().execute(
+                "DELETE FROM spend_alerts WHERE month = $1 AND pct = $2", month, STOP_CLAIM_PCT
+            )
+            logger.warning("Spend stop announcement for %s did not send; next skip retries", month)
+            return
+        logger.info("Spend stop announced for %s", month)
+    except Exception:
+        logger.exception("Spend stop announcement failed")
 
 
 async def _loop() -> None:

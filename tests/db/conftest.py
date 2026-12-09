@@ -16,7 +16,7 @@ ENV_VAR = "TEST_DATABASE_URL"
 
 _RESET = (
     "TRUNCATE dispatch_rows, dispatch_plans, dispatch_heartbeats, change_record, approvals,"
-    " pending_actions, automations RESTART IDENTITY CASCADE"
+    " pending_actions, automations, llm_calls, spend_alerts RESTART IDENTITY CASCADE"
 )
 
 

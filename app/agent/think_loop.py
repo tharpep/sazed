@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app import spend_alert
 from app.agent import writer
 from app.agent.client import (
     get_client,
@@ -193,6 +194,10 @@ async def run_think(
     """
     session_id = session_id or _THINK_SESSIONS.get(context or "", _THINK_SESSION_DEFAULT)
     sid = uuid.UUID(session_id)
+    if await spend_alert.over_stop():
+        await spend_alert.announce_stop()
+        logger.info("Think skipped: the monthly spend stop is reached")
+        return session_id, False, spend_alert.STOP_SKIP
     # Sazed's own turn: it waits behind any turn on the session, never cancels one.
     async with writer.hold(writer.Lease(sid, None, writer.SAZED), wait_s=writer.USER_WAIT_S):
         return await _run_think_held(session_id, sid, context, trigger, timezone)
