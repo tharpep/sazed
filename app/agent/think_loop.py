@@ -291,7 +291,6 @@ async def _run_think_held(
                 if tool_call_counts[sig] >= 3:
                     logger.warning(f"  think stuck loop: {block.name} called 3x with same args")
                     stuck = True
-                    break
 
                 if block.name in _WRITE_TOOLS:
                     write_tools_called.add(block.name)
@@ -316,12 +315,11 @@ async def _run_think_held(
                     tr["is_error"] = True
                 tool_results.append(tr)
 
-            if stuck:
-                break
-
             await asyncio.gather(*log_coros)
             messages.append({"role": "user", "content": tool_results})
             await _save_message(pool, sid, "user", tool_results)
+            if stuck:
+                break
         else:
             break
 
