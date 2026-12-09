@@ -1,12 +1,15 @@
 """The approvals table: things waiting on Pryce (migration 009)."""
 
 import json
+import logging
 import uuid
 from typing import Any, Literal
 
 from app.automations import store as run_store
 from app.db import get_pool
 from app.record import store as record_store
+
+logger = logging.getLogger(__name__)
 
 
 def _row(rec) -> dict[str, Any]:
@@ -57,11 +60,25 @@ async def end_held(row: dict[str, Any], status: Literal["denied", "expired"]) ->
         await run_store.settle_held_run(row["payload"]["session_id"])
 
 
+async def reopen(approval_id: uuid.UUID) -> bool:
+    """Put an approved approval nobody has used back to pending; False when it cannot be."""
+    moved = await get_pool().fetchval(
+        "UPDATE approvals SET status = 'pending', decided_at = NULL"
+        " WHERE id = $1 AND status = 'approved' AND consumed_at IS NULL RETURNING id",
+        approval_id,
+    )
+    return moved is not None
+
+
 async def expire_old() -> None:
     rows = await get_pool().fetch(
         "UPDATE approvals SET status = 'expired', decided_at = NOW() "
         "WHERE status = 'pending' AND expires_at < NOW() RETURNING id, kind, payload"
     )
     for rec in rows:
-        if rec["kind"] == "held_action":
+        if rec["kind"] != "held_action":
+            continue
+        try:
             await end_held(_row(rec), "expired")
+        except Exception:
+            logger.exception("held action %s could not be settled as expired", rec["id"])

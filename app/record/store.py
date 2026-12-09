@@ -113,25 +113,42 @@ async def hold(
     c: Classification | None,
     decision: Decision,
 ) -> str:
-    """Write a held_action approval and its 'held' row in one transaction; return its id."""
+    """Hold a call for Pryce in one transaction, or return the id of its pending twin."""
+    payload = held_payload(ctx, tool, args, decision)
     async with get_pool().acquire() as conn, conn.transaction():
-        approval_id = str(
-            await conn.fetchval(
-                "INSERT INTO approvals (kind, title, requested_by, payload)"
-                " VALUES ('held_action', $1, $2, $3::jsonb) RETURNING id",
-                f"{ctx.actor} wants to run {tool}",
-                f"{ctx.actor}:{ctx.session_id}",
-                _jsonb(held_payload(ctx, tool, args, decision)),
+        approval_id = await conn.fetchval(
+            "INSERT INTO approvals (kind, title, requested_by, payload)"
+            " SELECT 'held_action', $1::text, $2::text, $3::jsonb"
+            " WHERE NOT EXISTS (SELECT 1 FROM approvals WHERE kind = 'held_action'"
+            " AND status = 'pending' AND expires_at > now() AND payload->>'session_id' = $4::text"
+            " AND payload->>'tool' = $5::text AND payload->>'args_hash' = $6::text)"
+            " RETURNING id",
+            f"{ctx.actor} wants to run {tool}",
+            f"{ctx.actor}:{ctx.session_id}",
+            _jsonb(payload),
+            ctx.session_id,
+            tool,
+            payload["args_hash"],
+        )
+        if approval_id is None:
+            twin = await conn.fetchval(
+                "SELECT id FROM approvals WHERE kind = 'held_action' AND status = 'pending'"
+                " AND expires_at > now() AND payload->>'session_id' = $1::text"
+                " AND payload->>'tool' = $2::text AND payload->>'args_hash' = $3::text"
+                " ORDER BY created_at LIMIT 1",
+                ctx.session_id,
+                tool,
+                payload["args_hash"],
             )
-        )
+            return str(twin)
         await conn.fetchval(
-            _insert_row("held"), *_row_params(ctx, approval_id, tool, args, c, decision)
+            _insert_row("held"), *_row_params(ctx, str(approval_id), tool, args, c, decision)
         )
-    return approval_id
+    return str(approval_id)
 
 
 async def consume_approval(
-    approval: str, tool: str, args: dict[str, Any], session_id: str | None
+    approval: str, tool: str, args: dict[str, Any], session_id: str | None, actor: str | None = None
 ) -> bool:
     """Use up an approved held action, or a confirmed pending action, for exactly this call."""
     try:
@@ -141,18 +158,20 @@ async def consume_approval(
     used = await get_pool().fetchval(
         "WITH a AS (UPDATE approvals SET consumed_at = now()"
         " WHERE id = $1 AND kind = 'held_action' AND status = 'approved'"
-        " AND consumed_at IS NULL AND payload->>'tool' = $2 AND payload->>'args_hash' = $3"
+        " AND consumed_at IS NULL AND payload->>'tool' = $2 AND payload->'args' = $3::jsonb"
+        " AND ($4::uuid IS NULL OR payload->>'session_id' = $4::uuid::text)"
+        " AND ($5::text IS NULL OR payload->>'actor' = $5::text)"
         " RETURNING id),"
         " p AS (UPDATE pending_actions SET consumed_at = now()"
         " WHERE id = $1 AND status = 'confirmed' AND consumed_at IS NULL"
-        " AND tool_name = $2 AND tool_input = $4::jsonb AND session_id = $5::uuid"
+        " AND tool_name = $2 AND tool_input = $3::jsonb AND session_id = $4::uuid"
         " RETURNING id)"
         " SELECT count(*) FROM (SELECT id FROM a UNION ALL SELECT id FROM p) used",
         approval_uuid,
         tool,
-        args_hash(args),
         _jsonb(args),
         session_id,
+        actor,
     )
     return used == 1
 
@@ -177,3 +196,13 @@ async def held_count(session_id: str) -> int:
         " AND payload->>'session_id' = $1",
         session_id,
     )
+
+
+async def reopen_held(approval_id: str) -> bool:
+    """Put a released row back to held; False when it was not released."""
+    moved = await get_pool().fetchval(
+        "UPDATE change_record SET status = 'held', finished_at = NULL"
+        " WHERE approval_id = $1 AND status = 'released' RETURNING id",
+        approval_id,
+    )
+    return moved is not None

@@ -44,8 +44,9 @@ logger = logging.getLogger(__name__)
 class ToolResult:
     content: str       # string sent to the LLM as tool result
     status: Literal["success", "error", "held"]
-    error: str | None  # human-readable error cause, None on success
+    error: str | None
     duration_ms: int
+    ran: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -3415,7 +3416,7 @@ def parks_in_chat(ctx: ToolContext) -> bool:
 
 
 def _error_result(msg: str) -> ToolResult:
-    return ToolResult(content=msg, status="error", error=msg, duration_ms=0)
+    return ToolResult(content=msg, status="error", error=msg, duration_ms=0, ran=False)
 
 
 async def _hold(
@@ -3438,6 +3439,7 @@ async def _hold(
         status="held",
         error=None,
         duration_ms=0,
+        ran=False,
     )
 
 
@@ -3451,7 +3453,7 @@ async def _refusal(
     if ctx.approval is None:
         return f"Not run: {name} needs Pryce's confirmation first."
     try:
-        valid = await store.consume_approval(ctx.approval, name, args, ctx.session_id)
+        valid = await store.consume_approval(ctx.approval, name, args, ctx.session_id, ctx.actor)
     except Exception:
         logger.exception("approval %s for %s could not be checked", ctx.approval, name)
         return "Not run: the approval could not be checked."

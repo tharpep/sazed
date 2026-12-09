@@ -206,7 +206,6 @@ class Settings(BaseSettings):
         "delete_event", "delete_task", "delete_file",
         "delete_kb_source", "delete_journal_entry", "delete_recurring_charge",
         "delete_income",
-        # Homelab power actions: confirmed via pending_actions before Proxmox ever sees them
         "restart_container", "start_container",
         "delete_automation",
     ]

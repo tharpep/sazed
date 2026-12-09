@@ -828,7 +828,6 @@ async def _run_turn_body(
                     for bid, msg in expand_results.items()
                 })
 
-                # Layer A: gate sensitive tools — insert pending rows, return confirmation prompt
                 for block in pending_blocks:
                     await _park_for_confirmation(pool, sid, block, device)
                     logger.info(f"  turn {turn}: gated '{block.name}' — awaiting confirmation")
@@ -1206,7 +1205,6 @@ async def _run_turn_stream_body(
                     for bid, msg in expand_results.items()
                 })
 
-                # Layer A: gate sensitive tools — emit awaiting_confirmation events
                 for block in pending_blocks:
                     yield f"event: tool_start\ndata: {json.dumps({'name': block.name})}\n\n"
                     await _park_for_confirmation(pool, sid, block, device)

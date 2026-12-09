@@ -115,12 +115,16 @@ async def _execute(
             told = await _alert(
                 "permission",
                 f"Needs approval: {name}",
-                "A step is waiting for your OK. Open the run in Sazed (Automations, Runs).",
+                "An action is held for your approval."
+                if session_id is not None
+                else "A step is waiting for your OK. Open the run in Sazed (Automations, Runs).",
                 refs,
             )
         await store.finish_run(
             run_id, status, output=text[:8000], session_id=session_id, delivered=delivered
         )
+        if status == "needs_approval" and session_id is not None:
+            await _settle_held(session_id)
         logger.info("Automation '%s' finished: %s", name, status)
     except Exception as e:
         logger.exception("Automation '%s' failed", name)
@@ -136,6 +140,14 @@ async def _execute(
                 logger.exception("Could not record failed run %s (try %d)", run_id, attempt + 1)
     finally:
         _running.discard(automation["id"])
+
+
+async def _settle_held(session_id: uuid.UUID) -> None:
+    """Settle a run whose held actions were answered before it was recorded as waiting."""
+    try:
+        await store.settle_held_run(str(session_id))
+    except Exception:
+        logger.exception("Could not settle the held actions of session %s", session_id)
 
 
 async def _run_prompt(automation: dict[str, Any]) -> tuple[str, str, uuid.UUID]:

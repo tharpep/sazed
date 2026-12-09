@@ -56,9 +56,6 @@ class GatewayWrite:
 
 Action = ToolCall | StartJob | GatewayWrite
 
-# Direct gateway calls skip Sazed's approval gate, so writes are limited to harmless endpoints.
-# Anything else (email, deletes, container power) must go through a sazed_prompt action, where
-# sensitive tools become pending approvals instead of running unattended.
 GATEWAY_WRITE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     {
         ("POST", "/notify"),

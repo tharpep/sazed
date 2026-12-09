@@ -34,6 +34,8 @@ async def approve(approval_id: uuid.UUID):
     row = await _decide(approval_id, "approved")
     run_id = await runner.trigger_resume(row) if row["kind"] == "agent_step" else None
     result = await holds.release(row) if row["kind"] == "held_action" else None
+    if result is not None and not result.ran:
+        raise HTTPException(409, f"{result.content} It is waiting for an answer again.")
     released = (
         None
         if result is None
