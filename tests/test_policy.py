@@ -9,16 +9,37 @@ from app.jobs import service
 from app.policy import GatewayWrite, StartJob, ToolCall, counts_toward_cap, decide
 
 
-def test_sensitive_tool_pauses_only_when_someone_can_answer(monkeypatch):
+def tool_call(**over) -> ToolCall:
+    """A ToolCall for an inward, reversible, unsensitive chat call; keywords override a field."""
+    fields = {
+        "tool": "create_event",
+        "args_hash": "h",
+        "actor": "chat",
+        "interactive": True,
+        "cls": "reversible",
+        "outward": False,
+        "tainted": False,
+        "in_sensitive_tools": False,
+    }
+    return ToolCall(**(fields | over))
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_a_sensitive_tool_pauses_whether_or_not_someone_can_answer(monkeypatch, interactive):
+    """A sensitive tool pauses for an interactive and a non-interactive caller alike."""
     monkeypatch.setattr(settings, "confirmation_required", True)
-    assert decide(ToolCall("send_email", interactive=True)).verdict == "pause"
-    assert decide(ToolCall("send_email", interactive=False)).verdict == "allow"
-    assert decide(ToolCall("get_events", interactive=True)).verdict == "allow"
+    call = tool_call(tool="send_email", interactive=interactive, in_sensitive_tools=True)
+    assert decide(call).verdict == "pause"
+    assert decide(tool_call(tool="get_events", interactive=interactive, cls="read")).verdict == (
+        "allow"
+    )
 
 
-def test_confirmation_switch_turns_the_pause_off(monkeypatch):
+def test_the_confirmation_switch_does_not_change_the_verdict(monkeypatch):
+    """With confirmation_required off, a sensitive tool still pauses (the switch is chat's park)."""
     monkeypatch.setattr(settings, "confirmation_required", False)
-    assert decide(ToolCall("send_email", interactive=True)).verdict == "allow"
+    call = tool_call(tool="send_email", in_sensitive_tools=True)
+    assert decide(call).verdict == "pause"
 
 
 def test_model_allowlist_per_agent():

@@ -188,7 +188,6 @@ async def run_think(
     """
     Run one autonomous think turn.
     Returns (session_id, acted, summary).
-    acted=True if any write tool was called.
     """
     session_id = session_id or _THINK_SESSIONS.get(context or "", _THINK_SESSION_DEFAULT)
     sid = uuid.UUID(session_id)
@@ -292,7 +291,7 @@ async def _run_think_held(
                     logger.warning(f"  think stuck loop: {block.name} called 3x with same args")
                     stuck = True
 
-                if block.name in _WRITE_TOOLS:
+                if block.name in _WRITE_TOOLS and tool_result.status == "success":
                     write_tools_called.add(block.name)
 
                 logger.debug(

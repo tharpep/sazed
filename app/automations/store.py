@@ -180,6 +180,21 @@ async def finish_run(
     )
 
 
+async def settle_held_run(session_id: str) -> None:
+    """End a needs_approval run once none of its held actions waits: success if one was approved."""
+    await get_pool().execute(
+        """
+        UPDATE automation_runs r SET finished_at = NOW(), status = CASE WHEN EXISTS (
+            SELECT 1 FROM approvals a WHERE a.kind = 'held_action' AND a.status = 'approved'
+              AND a.payload->>'session_id' = $1) THEN 'success' ELSE 'skipped' END
+        WHERE r.session_id::text = $1 AND r.status = 'needs_approval'
+          AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.kind = 'held_action'
+                          AND a.status = 'pending' AND a.payload->>'session_id' = $1)
+        """,
+        session_id,
+    )
+
+
 async def set_steps(run_id: uuid.UUID, steps: list[dict[str, Any]]) -> None:
     """An agent run's step record so far (migration 009), rewritten after every step."""
     await get_pool().execute(

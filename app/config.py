@@ -206,10 +206,10 @@ class Settings(BaseSettings):
         "delete_event", "delete_task", "delete_file",
         "delete_kb_source", "delete_journal_entry", "delete_recurring_charge",
         "delete_income",
-        # Homelab power actions: confirmed via pending_actions before Proxmox ever sees them
         "restart_container", "start_container",
         "delete_automation",
     ]
+    autonomy_line_strict: bool = False
     untrusted_content_tools: list[str] = [
         "get_email", "list_emails", "search_emails", "read_file", "fetch_url",
         "web_search", "aggregate_search", "search_knowledge_base", "get_kb_index",

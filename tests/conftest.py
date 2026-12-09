@@ -10,6 +10,7 @@ import pytest
 
 from app.agent import carry, conversation, writer
 from app.learning import store
+from app.record import store as record_store
 
 REAL_CLASS_LOCK = store.class_lock
 
@@ -153,12 +154,17 @@ def pytest_configure(config):
 
 
 class MemoryRecord:
-    """app.record.store over a list: open_row inserts as 'checked', close_row sets the outcome."""
+    """app.record.store over dicts, with the SQL's rules for rows, approvals and pending actions."""
 
     def __init__(self) -> None:
         self.rows: list[dict] = []
+        self.approvals: dict[str, dict] = {}
+        self.pending: dict[str, dict] = {}
+        self.consumes: list[tuple] = []
+        self.holds: list[str] = []
+        self.settled: list[tuple[str, str]] = []
 
-    async def open_row(self, ctx, tool: str, args: dict, c) -> int:
+    def _add(self, ctx, tool: str, args: dict, c, decision, status: str, approval) -> int:
         self.rows.append(
             {
                 "id": len(self.rows) + 1,
@@ -166,31 +172,150 @@ class MemoryRecord:
                 "session_id": ctx.session_id,
                 "run_id": ctx.run_id,
                 "interactive": ctx.interactive,
-                "approval": ctx.approval,
+                "approval": approval,
                 "ability": c.ability if c else None,
                 "tool": tool,
                 "args": args,
                 "cls": c.cls if c else None,
                 "outward": c.outward if c else None,
-                "status": "checked",
+                "decision": decision.verdict,
+                "reason": decision.reason,
+                "status": status,
                 "result_summary": None,
             }
         )
         return self.rows[-1]["id"]
 
+    async def open_row(self, ctx, tool: str, args: dict, c, decision) -> int:
+        return self._add(ctx, tool, args, c, decision, "checked", ctx.approval)
+
     async def close_row(self, row_id: int, status: str, result_summary: str | None) -> None:
         self.rows[row_id - 1].update(status=status, result_summary=result_summary)
+
+    async def hold(self, ctx, tool: str, args: dict, c, decision) -> str:
+        approval_id = str(uuid.uuid4())
+        self.approvals[approval_id] = {
+            "kind": "held_action",
+            "status": "pending",
+            "consumed": False,
+            "payload": record_store.held_payload(ctx, tool, args, decision),
+        }
+        self._add(ctx, tool, args, c, decision, "held", approval_id)
+        self.holds.append(approval_id)
+        return approval_id
+
+    async def consume_approval(
+        self, approval: str, tool: str, args: dict, session_id: str | None, actor: str | None = None
+    ) -> bool:
+        self.consumes.append((approval, tool, args, session_id))
+        try:
+            uuid.UUID(approval)
+        except ValueError:
+            return False
+        used = 0
+        held = self.approvals.get(approval)
+        if (
+            held is not None
+            and held["kind"] == "held_action"
+            and held["status"] == "approved"
+            and not held["consumed"]
+            and held["payload"]["tool"] == tool
+            and held["payload"]["args"] == args
+            and held["payload"].get("session_id") == session_id
+            and held["payload"].get("actor") == actor
+        ):
+            held["consumed"] = True
+            used += 1
+        parked = self.pending.get(approval)
+        if (
+            parked is not None
+            and parked["status"] == "confirmed"
+            and not parked["consumed"]
+            and parked["tool_name"] == tool
+            and parked["tool_input"] == args
+            and parked["session_id"] == session_id
+        ):
+            parked["consumed"] = True
+            used += 1
+        return used == 1
+
+    async def settle_held(self, approval_id: str, status: str) -> bool:
+        self.settled.append((approval_id, status))
+        for row in self.rows:
+            if row["approval"] == approval_id and row["status"] == "held":
+                row["status"] = status
+                return True
+        return False
+
+    async def held_count(self, session_id: str) -> int:
+        return sum(
+            1
+            for a in self.approvals.values()
+            if a["kind"] == "held_action"
+            and a["status"] == "pending"
+            and a["payload"]["session_id"] == session_id
+        )
+
+    def seed_held(
+        self,
+        tool: str,
+        args: dict,
+        *,
+        status: str = "approved",
+        consumed: bool = False,
+        actor: str = "chat",
+        session_id: str | None = None,
+    ) -> str:
+        """Add a held_action approval for exactly this call and return its id."""
+        approval_id = str(uuid.uuid4())
+        self.approvals[approval_id] = {
+            "kind": "held_action",
+            "status": status,
+            "consumed": consumed,
+            "payload": {
+                "tool": tool,
+                "args": args,
+                "args_hash": record_store.args_hash(args),
+                "actor": actor,
+                "session_id": session_id,
+                "run_id": None,
+                "interactive": True,
+                "reason": "",
+            },
+        }
+        return approval_id
+
+    def seed_pending(
+        self,
+        tool: str,
+        args: dict,
+        session_id: str,
+        *,
+        status: str = "confirmed",
+        consumed: bool = False,
+        approval_id: str | None = None,
+    ) -> str:
+        """Add a pending_actions row for exactly this call and return its id."""
+        approval_id = approval_id or str(uuid.uuid4())
+        self.pending[approval_id] = {
+            "status": status,
+            "consumed": consumed,
+            "tool_name": tool,
+            "tool_input": args,
+            "session_id": session_id,
+        }
+        return approval_id
 
 
 @pytest.fixture(autouse=True)
 def memory_record(request, monkeypatch):
     if request.node.get_closest_marker("real_record"):
         return None
-    from app.record import store
-
     mem = MemoryRecord()
-    monkeypatch.setattr(store, "open_row", mem.open_row)
-    monkeypatch.setattr(store, "close_row", mem.close_row)
+    monkeypatch.setattr(record_store, "open_row", mem.open_row)
+    monkeypatch.setattr(record_store, "close_row", mem.close_row)
+    for name in ("hold", "consume_approval", "settle_held", "held_count"):
+        monkeypatch.setattr(record_store, name, getattr(mem, name), raising=False)
     return mem
 
 

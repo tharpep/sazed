@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
+from app.agent.context import ToolContext
 from app.agent.tools import (
     _TOOL_CACHE,
     clear_tool_cache,
@@ -94,7 +95,9 @@ async def test_category_invalidation_isolation():
 
 
 @pytest.mark.asyncio
-async def test_delete_204_invalidates_cache():
+async def test_delete_204_invalidates_cache(memory_record):
+    approval = memory_record.seed_held("delete_file", {"file_id": "f-1"})
+    approved = ToolContext("chat", None, None, True, approval=approval)
     with patch("app.agent.tools._send_gateway_request", new_callable=AsyncMock) as mock_send:
         mock_send.side_effect = [
             _mock_response(200, [{"id": "f-1", "name": "doc.txt"}]),
@@ -105,7 +108,7 @@ async def test_delete_204_invalidates_cache():
         await execute_tool("list_files", {}, CHAT_CTX)
         assert mock_send.call_count == 1
 
-        delete_res = await execute_tool("delete_file", {"file_id": "f-1"}, CHAT_CTX)
+        delete_res = await execute_tool("delete_file", {"file_id": "f-1"}, approved)
         assert delete_res.status == "success"
         assert mock_send.call_count == 2
 

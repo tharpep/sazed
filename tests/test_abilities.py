@@ -12,6 +12,7 @@ from app import abilities, db
 from app.abilities import Classification, classification, load_classifications
 from app.agent import tools
 from app.agent.context import ToolContext
+from app.policy import Decision
 from app.record import store
 from tests.test_change_record import RecordingPool
 
@@ -246,10 +247,14 @@ async def test_an_unclassified_read_leaves_a_row(monkeypatch, gateway, recorded_
     assert [r["tool"] for r in recorded_rows] == ["get_tasks"]
 
 
-async def test_a_row_carries_ability_class_and_outward(gateway, recorded_rows):
+async def test_a_row_carries_ability_class_and_outward(gateway, recorded_rows, memory_record):
     """send_email's row holds ability email, class irreversible and outward true."""
     args = {"to": "a@example.com", "subject": "hi", "body": "hi"}
-    await tools.execute_tool("send_email", args, CHAT)
+    approval = memory_record.seed_held("send_email", args)
+    ctx = ToolContext(
+        actor="chat", session_id=str(SID), run_id=None, interactive=True, approval=approval
+    )
+    await tools.execute_tool("send_email", args, ctx)
     [row] = recorded_rows
     assert (row["ability"], row["cls"], row["outward"]) == ("email", "irreversible", True)
 
@@ -267,7 +272,9 @@ async def test_open_row_writes_ability_class_and_outward(monkeypatch):
     pool = RecordingPool()
     monkeypatch.setattr(db, "_pool", pool)
     ctx = ToolContext(actor="chat", session_id=str(SID), run_id=None, interactive=False)
-    await store.open_row(ctx, "send_email", {"to": "a@example.com"}, classification("send_email"))
+    await store.open_row(
+        ctx, "send_email", {"to": "a@example.com"}, classification("send_email"), Decision("allow")
+    )
     sql, params = pool.calls[0]
     columns = sql.split("VALUES")[0]
     assert "ability" in columns and "class" in columns and "outward" in columns
@@ -283,7 +290,7 @@ async def test_open_row_writes_nulls_when_there_is_no_classification(monkeypatch
     ctx = ToolContext(
         actor="chat", session_id=str(SID), run_id="run-1", interactive=True, approval="42"
     )
-    await store.open_row(ctx, "create_task", {"title": "a"}, None)
+    await store.open_row(ctx, "create_task", {"title": "a"}, None, Decision("allow"))
     params = pool.calls[0][1]
     assert sum(p is None for p in params) == 3
     assert not {"email", "tasks", "self"} & set(params)
