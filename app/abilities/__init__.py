@@ -18,12 +18,23 @@ class Classification:
     taints: bool
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        keys = [self.construct_object(key, deep=True) for key, _ in node.value]
+        for key in keys:
+            if keys.count(key) > 1:
+                raise ValueError(f"key {key!r} is repeated")
+        return super().construct_mapping(node, deep)
+
+
 def _parse(path: Path) -> dict[str, Classification]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)
     if not isinstance(data, dict) or set(data) != {"tools"} or not isinstance(data["tools"], dict):
         raise ValueError(f"{path.name}: the only top-level key is a 'tools' mapping")
     parsed: dict[str, Classification] = {}
     for name, entry in data["tools"].items():
+        if not isinstance(name, str):
+            raise ValueError(f"{path.name}: tool name {name!r} is not a string")
         if not isinstance(entry, dict) or not set(entry) <= {"class", *_FLAGS}:
             raise ValueError(f"{path.name}: {name} must be a mapping of class and flags only")
         if entry.get("class") not in CLASSES:

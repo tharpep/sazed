@@ -1,3 +1,3 @@
 tools:
   request_escalation: {class: self}
-  memory_update: {class: self}
+  memory_update: {class: compensable}

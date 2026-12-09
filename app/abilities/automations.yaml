@@ -3,4 +3,4 @@ tools:
   create_automation: {class: reversible}
   update_automation: {class: compensable}
   delete_automation: {class: irreversible}
-  run_automation: {class: self}
+  run_automation: {class: compensable}
