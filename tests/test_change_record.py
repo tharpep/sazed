@@ -1,5 +1,6 @@
 """Card c0209fa4, slice 1: every call that is not a GET leaves a change_record row."""
 
+import asyncio
 import json
 import logging
 import re
@@ -156,6 +157,42 @@ async def test_a_call_a_guard_refuses_leaves_its_row_failed(monkeypatch, gateway
     assert [(r["tool"], r["status"]) for r in recorded_rows] == [("send_email", "failed")]
 
 
+async def test_a_handler_that_raises_leaves_its_row_failed_and_propagates(gateway, recorded_rows):
+    """An exception out of the tool closes its row as failed and still reaches the caller."""
+    gateway.side_effect = RuntimeError("handler blew up")
+    with pytest.raises(RuntimeError, match="handler blew up"):
+        await tools.execute_tool("create_event", EVENT, CHAT)
+    assert [(r["tool"], r["status"]) for r in recorded_rows] == [("create_event", "failed")]
+
+
+async def test_cancelling_a_running_tool_leaves_its_row_failed(gateway, recorded_rows):
+    """Cancelling the task mid-call closes its row as failed and CancelledError propagates."""
+    started = asyncio.Event()
+
+    async def hang(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    gateway.side_effect = hang
+    task = asyncio.create_task(tools.execute_tool("create_event", EVENT, CHAT))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [(r["tool"], r["status"]) for r in recorded_rows] == [("create_event", "failed")]
+
+
+@pytest.mark.real_record
+async def test_args_with_a_nul_character_do_not_stop_the_tool(monkeypatch, gateway):
+    """A NUL in an argument, which JSONB refuses, does not stop the tool from running."""
+    pool = RecordingPool()
+    monkeypatch.setattr(db, "_pool", pool)
+    result = await tools.execute_tool("create_event", {"summary": "a\x00b"}, CHAT)
+    assert result.status == "success"
+    gateway.assert_awaited_once()
+    assert pool.calls[0][0].startswith("INSERT INTO change_record")
+
+
 @pytest.fixture
 def think_env(monkeypatch, gateway):
     async def noop(*args, **kwargs):
@@ -194,6 +231,13 @@ async def test_a_think_write_leaves_a_think_row_with_a_run_id(think_env, recorde
     assert row["session_id"] == session_id == think_loop._THINK_SESSIONS["morning"]
     assert row["interactive"] is False
     assert uuid.UUID(row["run_id"]).version == 4
+
+
+async def test_think_records_the_session_id_in_canonical_form(think_env, recorded_rows):
+    """A think session id given as a urn:uuid: is recorded as the canonical str(UUID)."""
+    think_env(_reply("tool_use", _task("a")), _END)
+    await think_loop.run_think(f"urn:uuid:{SID}", None, None, None)
+    assert [r["session_id"] for r in recorded_rows] == [str(SID)]
 
 
 async def test_two_writes_in_one_think_run_share_a_run_id(think_env, recorded_rows):
@@ -373,6 +417,8 @@ class RecordingPool:
         self.calls.append((" ".join(sql.split()), args))
         if self.fail:
             raise RuntimeError("db down")
+        if any(isinstance(a, str) and ("\x00" in a or "\\u0000" in a) for a in args):
+            raise RuntimeError("unsupported Unicode escape sequence \\u0000 cannot be converted")
 
     async def execute(self, sql, *args):
         await self._query(sql, *args)
@@ -419,6 +465,40 @@ async def test_open_row_inserts_a_checked_row_and_returns_its_id(monkeypatch):
 
 
 @pytest.mark.real_record
+async def test_open_row_persists_the_approval(monkeypatch):
+    """The real open_row writes ctx.approval into the INSERT."""
+    pool = RecordingPool()
+    monkeypatch.setattr(db, "_pool", pool)
+    ctx = ToolContext(
+        actor="chat", session_id=str(SID), run_id=None, interactive=True, approval="42"
+    )
+    await store.open_row(ctx, "restart_container", {"vmid": 104})
+    assert "42" in pool.calls[0][1]
+
+
+@pytest.mark.real_record
+@pytest.mark.parametrize("interactive", [True, False])
+async def test_open_row_persists_interactive(monkeypatch, interactive):
+    """The real open_row writes ctx.interactive into an interactive column."""
+    pool = RecordingPool()
+    monkeypatch.setattr(db, "_pool", pool)
+    ctx = ToolContext(actor="chat", session_id=str(SID), run_id=None, interactive=interactive)
+    await store.open_row(ctx, "create_event", EVENT)
+    sql, params = pool.calls[0]
+    assert "interactive" in sql.split("VALUES")[0]
+    assert any(p is interactive for p in params)
+
+
+@pytest.mark.real_record
+async def test_open_row_sends_no_nul_escape_to_postgres(monkeypatch):
+    """The JSON param for args holds no \\u0000, which JSONB cannot store."""
+    pool = RecordingPool()
+    monkeypatch.setattr(db, "_pool", pool)
+    await store.open_row(CHAT, "create_event", {"summary": "a\x00b"})
+    assert not any(isinstance(p, str) and "\\u0000" in p for p in pool.calls[0][1])
+
+
+@pytest.mark.real_record
 async def test_open_row_raises_when_the_database_fails(monkeypatch):
     """open_row lets a database error out, so execute_tool can refuse to run the tool."""
     monkeypatch.setattr(db, "_pool", RecordingPool(fail=True))
@@ -450,8 +530,9 @@ async def test_close_row_swallows_a_database_error_and_logs_it(monkeypatch, capl
 
 
 COLUMNS = [
-    "id", "at", "actor", "session_id", "run_id", "ability", "tool", "args", "class", "outward",
-    "tainted", "decision", "reason", "status", "approval_id", "result_summary", "finished_at",
+    "id", "at", "actor", "session_id", "run_id", "interactive", "ability", "tool", "args", "class",
+    "outward", "tainted", "decision", "reason", "status", "approval_id", "result_summary",
+    "finished_at",
 ]  # fmt: skip
 
 
@@ -465,8 +546,9 @@ def test_the_migration_creates_change_record_idempotently():
     assert "CREATE TABLE IF NOT EXISTS change_record" in sql
     table = sql.split("CREATE TABLE IF NOT EXISTS change_record", 1)[1].split(");", 1)[0]
     for column in COLUMNS:
-        assert re.search(rf"(?:\(|, ){column} ", table), column
+        assert re.search(rf"(?:\(\s*|,\s*){column} ", table), column
     assert re.search(r"session_id UUID(?: |,)", table)
+    assert "interactive BOOLEAN NOT NULL" in table
     assert "REFERENCES" not in sql.upper()
     for create in re.findall(r"CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?", sql):
         assert "IF NOT EXISTS" in create
