@@ -112,7 +112,7 @@ def test_the_project_bar_weighs_each_step_equally_and_splits_steps_by_cards():
 
 
 def test_a_project_parks_after_21_quiet_days():
-    """PARK_AFTER is 21 days; changing it needs this test changed with it."""
+    """PARK_AFTER is exactly 21 days."""
     assert rollup.PARK_AFTER == timedelta(days=21)
 
 
@@ -197,7 +197,7 @@ def test_last_moves_ignores_what_noise_moves(excluded):
 def test_a_session_on_main_or_master_never_moves_a_card():
     """The sessions arm matches a card's session_branch only past the unmatched-branch list."""
     arm = board_store.MOVE_SOURCES["sessions"]
-    assert "a.card_id = b.id" in arm
+    assert "SELECT a.card_id, a.last_heard_at" in arm
     assert "a.branch = b.session_branch" in arm
     assert "<> ALL($2::text[])" in arm
 
@@ -253,8 +253,7 @@ async def test_a_plan_save_moves_the_project():
 
 
 async def test_card_updated_at_pr_fetched_at_and_latest_update_do_not_unpark():
-    """A rank shift or title edit moves updated_at, a PR refetch moves fetched_at, and a
-    latest_update write moves latest_update_at; none reaches last_activity_at."""
+    """Fresh updated_at, fetched_at and latest_update_at leave last_activity_at unchanged."""
     card_id = uuid.uuid4()
     card = {
         "id": f"item:{card_id}",

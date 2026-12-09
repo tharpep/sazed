@@ -263,6 +263,8 @@ def test_projects_view_matches_the_projects_card(detail):
             "slug",
             "title",
             "state",
+            "tier",
+            "last_activity_at",
             "rank",
             "headline",
             "latest_update",

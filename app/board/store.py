@@ -8,7 +8,6 @@ from typing import Any
 from app.board.autolink import UNMATCHED_BRANCHES
 from app.db import get_pool
 
-# A job chain is the item's job plus every follow-up under it (fix-ups, resumes, continues).
 _CHAIN_CTE = """
     WITH RECURSIVE chain AS (
         SELECT b.id AS item_id, b.job_id, 0 AS depth
@@ -60,7 +59,7 @@ async def items() -> list[dict[str, Any]]:
 
 # pinned by test_last_moves_ignores_what_noise_moves and test_each_counted_source_feeds_moved_at
 MOVE_SOURCES = {
-    "events": "SELECT e.item_id, e.at FROM card_events e",
+    "events": "SELECT e.item_id, e.at FROM card_events e WHERE e.kind <> 'pr_link_ambiguous'",
     "decided": (
         "SELECT b.id, b.decided_at FROM backlog_items b WHERE b.status IN ('approved', 'done')"
     ),
@@ -85,11 +84,14 @@ MOVE_SOURCES = {
                              THEN (j.meta->>'pr_number')::int END
     """,
     "sessions": """
+        SELECT a.card_id, a.last_heard_at
+        FROM agent_sessions a
+        WHERE a.card_id IS NOT NULL
+        UNION ALL
         SELECT b.id, a.last_heard_at
         FROM backlog_items b
-        JOIN agent_sessions a
-          ON a.card_id = b.id
-          OR (a.branch = b.session_branch AND a.branch <> ALL($2::text[]))
+        JOIN agent_sessions a ON a.branch = b.session_branch
+        WHERE a.branch <> ALL($2::text[])
     """,
 }
 

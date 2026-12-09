@@ -260,7 +260,17 @@ def _step_brief(step: dict, cards: bool) -> dict[str, Any]:
 
 def project_brief(project: dict, cards: bool) -> dict[str, Any]:
     out = {
-        k: project.get(k) for k in ("slug", "title", "state", "rank", "headline", "latest_update")
+        k: project.get(k)
+        for k in (
+            "slug",
+            "title",
+            "state",
+            "tier",
+            "last_activity_at",
+            "rank",
+            "headline",
+            "latest_update",
+        )
     }
     out["steps"] = [_step_brief(step, cards) for step in project.get("workstreams", [])]
     return out

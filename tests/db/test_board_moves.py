@@ -116,6 +116,18 @@ async def test_decided_at_moves_an_approved_or_done_card(db, status):
     assert (await board_store.last_moves())[card] == at(4)
 
 
+async def test_an_ambiguous_pr_link_is_not_a_move(db):
+    card = await _card(db)
+    await _event(db, card, at(1))
+    await db.execute(
+        "INSERT INTO card_events (item_id, at, kind, actor)"
+        " VALUES ($1, $2, 'pr_link_ambiguous', 'sazed:github')",
+        card,
+        at(5),
+    )
+    assert (await board_store.last_moves())[card] == at(1)
+
+
 async def test_decided_at_does_not_move_a_card_that_is_back_in_the_inbox(db):
     card = await _card(db, "new", decided_at=at(4))
     assert card not in await board_store.last_moves()
