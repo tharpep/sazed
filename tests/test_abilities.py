@@ -114,6 +114,29 @@ def test_an_unknown_key_is_refused(tmp_path, body):
         load_classifications(tmp_path)
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "tools:\n  a: {class: read}\n  a: {class: self}\n",
+        "tools:\n  a: {class: read, taints: true, taints: false}\n",
+    ],
+    ids=["tool listed twice", "per-tool key repeated"],
+)
+def test_a_key_repeated_inside_one_file_is_refused(tmp_path, body):
+    """A tool listed twice in a file, or a per-tool key repeated, raises ValueError."""
+    _write(tmp_path, "one", body)
+    with pytest.raises(ValueError):
+        load_classifications(tmp_path)
+
+
+@pytest.mark.parametrize("key", ["yes", "123"])
+def test_a_tool_name_that_is_not_a_string_is_refused(tmp_path, key):
+    """A bare yes: or 123: tool key, which YAML reads as a bool or an int, raises ValueError."""
+    _write(tmp_path, "one", f"tools:\n  {key}: {{class: read}}\n")
+    with pytest.raises(ValueError):
+        load_classifications(tmp_path)
+
+
 def test_a_bad_class_is_refused(tmp_path):
     """A class outside the five names raises ValueError."""
     _write(tmp_path, "one", "tools:\n  a: {class: dangerous}\n")
@@ -147,12 +170,19 @@ def test_a_non_boolean_flag_is_refused(tmp_path, flag, value):
         ("get_tasks", Classification("tasks", "read", False, False, False)),
         ("search_knowledge_base", Classification("kb", "read", False, False, False)),
         ("get_email", Classification("email", "read", False, False, True)),
-        ("memory_update", Classification("core", "self", False, False, False)),
+        ("memory_update", Classification("core", "compensable", False, False, False)),
         ("delegate_code_task", Classification("research", "compensable", False, False, False)),
+        ("research", Classification("research", "compensable", False, True, True)),
+        ("second_opinion", Classification("research", "compensable", False, True, True)),
+        ("aggregate_search", Classification("web", "read", False, True, True)),
+        ("search_places", Classification("places", "read", False, True, True)),
+        ("read_sheet", Classification("sheets", "read", False, False, True)),
+        ("delete_kb_source", Classification("kb", "irreversible", False, False, False)),
+        ("run_automation", Classification("automations", "compensable", False, False, False)),
     ],
 )
 def test_the_class_table_rows_that_matter(name, expected):
-    """A spot check of the class table: the stated class, ability and flags for nine tools."""
+    """A spot check of the class table: the stated class, ability and flags for 16 tools."""
     assert classification(name) == expected
 
 
@@ -236,11 +266,13 @@ async def test_open_row_writes_ability_class_and_outward(monkeypatch):
     """The real open_row puts the classification's ability, class and outward into the INSERT."""
     pool = RecordingPool()
     monkeypatch.setattr(db, "_pool", pool)
-    await store.open_row(CHAT, "send_email", {"to": "a@example.com"}, classification("send_email"))
+    ctx = ToolContext(actor="chat", session_id=str(SID), run_id=None, interactive=False)
+    await store.open_row(ctx, "send_email", {"to": "a@example.com"}, classification("send_email"))
     sql, params = pool.calls[0]
     columns = sql.split("VALUES")[0]
     assert "ability" in columns and "class" in columns and "outward" in columns
-    assert {"email", "irreversible", True} <= set(params)
+    assert {"email", "irreversible"} <= set(params)
+    assert [p for p in params if p is True] == [True]
 
 
 @pytest.mark.real_record
