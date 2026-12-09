@@ -1056,17 +1056,34 @@ async def test_chat_does_not_ask_in_the_batch_that_reads(
 
 
 @pytest.mark.parametrize("streamed", [True, False])
-async def test_the_next_chat_turn_is_untainted(
+async def test_a_chat_taint_lasts_the_reading_turn_and_the_next_two(
     monkeypatch, turn, gateway, offline, memory_record, streamed
 ):
-    """A new turn is a new run: fetch_url and memory_update run there and nothing parks."""
+    """After get_email, fetch_url asks on turns 2 and 3 and runs on turn 4; each turn records."""
     await _chat_batches(monkeypatch, [_block("get_email", INBOX, "t1")], streamed=streamed)
-    await _chat_batches(monkeypatch, _later_batch()[:2], streamed=streamed)
     assert turn.pool.parked() == []
-    assert gateway.await_count == 2
-    first, *rest = memory_record.rows
-    assert {r["run_id"] for r in rest} == {rest[0]["run_id"]} != {first["run_id"]}
-    assert [r["tainted"] for r in rest] == [False] * len(rest)
+    asked = []
+    for _ in range(3):
+        batch = [_block("create_task", TASK, "t2"), _block("fetch_url", PAGE, "t3")]
+        await _chat_batches(monkeypatch, batch, streamed=streamed)
+        asked.append(len(turn.pool.parked()))
+    assert asked == [1, 2, 2]
+    assert _parked_calls(turn.pool) == ["fetch_url", "fetch_url"]
+    [fetched] = [r for r in memory_record.rows if r["tool"] == "fetch_url"]
+    assert (fetched["status"], fetched["tainted"]) == ("done", False)
+    assert len({r["run_id"] for r in memory_record.rows}) == 4
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_turn_that_records_nothing_does_not_age_the_taint(
+    monkeypatch, turn, gateway, offline, memory_record, streamed
+):
+    """Turns that leave no row do not count: the taint still holds after three of them."""
+    await _chat_batches(monkeypatch, [_block("get_email", INBOX, "t1")], streamed=streamed)
+    for _ in range(3):
+        await _chat_batches(monkeypatch, [_block("get_tasks", {"list_id": "l"})], streamed=streamed)
+    await _chat_batches(monkeypatch, [_block("fetch_url", PAGE, "t3")], streamed=streamed)
+    assert _parked_calls(turn.pool) == ["fetch_url"]
 
 
 @pytest.mark.parametrize("streamed", [True, False])
@@ -1107,7 +1124,7 @@ async def test_a_tainted_automation_holds_a_later_write(monkeypatch, turn, gatew
 
 
 async def test_a_batch_context_names_the_run_and_reads_its_taint(gateway, memory_record):
-    """_batch_context carries actor, session, run and interactive, and the run's taint."""
+    """_batch_context carries actor, session, run and interactive, and the session's taint."""
     assert await loop._batch_context(SID, "chat", True, "run-9") == ToolContext(
         "chat", str(SID), "run-9", True
     )
@@ -1116,7 +1133,8 @@ async def test_a_batch_context_names_the_run_and_reads_its_taint(gateway, memory
     )
     await tools.execute_tool("get_email", INBOX, ToolContext("chat", str(SID), "run-9", True))
     assert (await loop._batch_context(SID, "chat", True, "run-9")).tainted is True
-    assert (await loop._batch_context(SID, "chat", True, "run-8")).tainted is False
+    assert (await loop._batch_context(SID, "chat", True, "run-8")).tainted is True
+    assert (await loop._batch_context(OTHER_SID, "chat", True, "run-8")).tainted is False
 
 
 @pytest.mark.parametrize("streamed", [True, False])
@@ -1462,6 +1480,7 @@ def test_downgrade_turns_a_deploy_alert_with_an_attachment_into_plain_text():
     assert "QUJDREVG" not in out["message"] and "https://" not in out["message"]
 
 
+@pytest.mark.real_record
 @pytest.mark.parametrize("function", [store.run_tainted, loop._tool_context])
 def test_a_run_id_is_a_string_not_optional(function):
     """run_tainted and _tool_context take run_id: str."""
@@ -1469,20 +1488,24 @@ def test_a_run_id_is_a_string_not_optional(function):
 
 
 @pytest.mark.real_record
+def test_run_tainted_takes_the_session_that_may_be_unknown():
+    """run_tainted takes session_id: str | None."""
+    assert typing.get_type_hints(store.run_tainted)["session_id"] == (str | None)
+
+
+@pytest.mark.real_record
 @pytest.mark.parametrize("scalar", [True, False])
-async def test_run_tainted_is_one_exists_query_over_the_taints_tools(monkeypatch, scalar):
-    """run_tainted asks one EXISTS over a run's rows, with every taints tool sorted as param 2."""
+async def test_run_tainted_is_one_query_over_the_taints_tools(monkeypatch, scalar):
+    """run_tainted asks one statement with the run, the session and every taints tool sorted."""
     pool = StorePool(scalar=scalar)
     monkeypatch.setattr(db, "_pool", pool)
-    assert await store.run_tainted("run-1") is scalar
+    assert await store.run_tainted("run-1", str(SID)) is scalar
     [(sql, params)] = pool.calls
-    assert sql == (
-        "SELECT EXISTS (SELECT 1 FROM change_record WHERE run_id = $1"
-        " AND tool = ANY($2::text[]) AND status NOT IN ('held', 'denied', 'expired'))"
-    )
+    assert "FROM change_record" in sql
+    assert "status NOT IN ('held', 'denied', 'expired')" in sql
     names = sorted(n for n, c in abilities.CLASSIFICATIONS.items() if c.taints)
-    assert params == ("run-1", names)
-    assert {"get_email", "fetch_url", "ingest_url"} <= set(names)
+    assert "run-1" in params and str(SID) in params and names in params
+    assert {"get_email", "fetch_url", "ingest_url", "search_knowledge_base"} <= set(names)
     assert "create_event" not in names
 
 
@@ -1491,7 +1514,7 @@ async def test_run_tainted_fails_closed(monkeypatch, caplog):
     """When the query fails, the run counts as tainted and the failure is logged."""
     monkeypatch.setattr(db, "_pool", StorePool(fail=True))
     with caplog.at_level(logging.WARNING):
-        assert await store.run_tainted("run-1") is True
+        assert await store.run_tainted("run-1", str(SID)) is True
     assert any(r.levelno >= logging.WARNING for r in caplog.records)
 
 
@@ -1557,3 +1580,57 @@ async def test_release_of_a_payload_without_a_taint_runs_untainted(gateway, memo
     assert result.status == "success"
     released, ran = memory_record.rows
     assert ran["tainted"] is False
+
+
+async def test_a_think_taint_lasts_the_reading_run_and_the_next_two(
+    think_env, gateway, offline, memory_record
+):
+    """After a run that read email, the same context holds fetch_url in its next two runs."""
+    think_env(_reply("tool_use", _block("get_email", INBOX, "t1")), _END)
+    await think_loop.run_think(None, "morning", None, None)
+    for _ in range(3):
+        think_env(_reply("tool_use", _block("fetch_url", PAGE, "t2")), _END)
+        await think_loop.run_think(None, "morning", None, None)
+    assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
+        ("get_email", "done"),
+        ("fetch_url", "held"),
+        ("fetch_url", "held"),
+        ("fetch_url", "done"),
+    ]
+    assert len({r["run_id"] for r in memory_record.rows}) == 4
+    assert len({r["session_id"] for r in memory_record.rows}) == 1
+
+
+async def test_a_think_knowledge_base_read_taints_the_run(
+    think_env, gateway, offline, memory_record
+):
+    """After search_knowledge_base, a later fetch_url in the run is held."""
+    think_env(
+        _reply("tool_use", _block("search_knowledge_base", {"query": "q"}, "t1")),
+        _reply("tool_use", _block("fetch_url", PAGE, "t2")),
+        _END,
+    )
+    await think_loop.run_think(None, "morning", None, None)
+    assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
+        ("search_knowledge_base", "done"),
+        ("fetch_url", "held"),
+    ]
+
+
+def test_every_default_untrusted_content_tool_taints():
+    """Each tool whose output is wrapped as untrusted content is a taints tool."""
+    names = Settings.model_fields["untrusted_content_tools"].default
+    assert names
+    for name in names:
+        found = classification(name)
+        assert found is not None and found.taints, name
+
+
+def test_continue_job_is_egress_and_pauses_in_a_tainted_chat(monkeypatch):
+    """continue_job sends model-written text to a worker with web access, so taint pauses it."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    assert classification("continue_job").egress is True
+    assert tools.check_call("continue_job", {}, _tainted("chat")) == Decision(
+        "pause", "continue_job sends data out and this run read outside content"
+    )
+    assert tools.check_call("continue_job", {}, CHAT).verdict == "allow"

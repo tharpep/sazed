@@ -250,10 +250,16 @@ class MemoryRecord:
                 return True
         return False
 
-    async def run_tainted(self, run_id: str) -> bool:
+    async def run_tainted(self, run_id: str, session_id: str | None = None) -> bool:
         self.taint_queries.append(run_id)
+        last_row: dict[str, int] = {}
+        for index, row in enumerate(self.rows):
+            if session_id is not None and row["session_id"] == session_id and row["run_id"]:
+                last_row[row["run_id"]] = index
+        others = sorted((r for r in last_row if r != run_id), key=last_row.get, reverse=True)
+        runs = {run_id, *others[:2]}
         return any(
-            row["run_id"] == run_id
+            row["run_id"] in runs
             and row["status"] not in ("held", "denied", "expired")
             and getattr(classification(row["tool"]), "taints", False)
             for row in self.rows
