@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 
+from app import spend_alert
 from app.automations import store
 from app.config import settings
 from app.http_client import get_client as get_http_client
@@ -77,6 +78,14 @@ async def _execute(
     outputs = automation["outputs"] or {}
     told = False
     try:
+        if (
+            automation["action"]["type"] in ("sazed_prompt", "agent")
+            and resume is None
+            and await spend_alert.over_stop()
+        ):
+            await spend_alert.announce_stop()
+            await store.finish_run(run_id, "skipped", output=spend_alert.STOP_SKIP)
+            return
         notify_text = None
         notify_refs: dict[str, str] | None = None
         if automation["action"]["type"] == "sazed_prompt":
