@@ -16,6 +16,7 @@ import pytest
 from app.agent.ui_blocks import build_ui_block
 from app.board import tools as board_tools
 from app.board import views
+from tests.tool_ctx import CHAT_CTX
 
 SCHEMAS = json.loads((Path(__file__).parent / "fixtures" / "card_schemas.json").read_text())
 
@@ -551,6 +552,6 @@ def huge(monkeypatch):
     ],
 )
 async def test_every_new_tool_stays_under_the_result_bound(huge, name, args):
-    result = await huge.execute_tool(name, args)
+    result = await huge.execute_tool(name, args, CHAT_CTX)
     assert result.content.startswith(f'<untrusted_data source="{name}">')
     assert len(result.content) <= views.RESULT_CHARS + 200

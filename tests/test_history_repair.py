@@ -114,7 +114,7 @@ def install(monkeypatch, responses, tools):
 
 
 def parallel_tools(fast_done: asyncio.Event):
-    async def run(name, args):
+    async def run(name, args, ctx):
         if name == "fast_tool":
             fast_done.set()
             return ok("fast result")
@@ -158,7 +158,7 @@ async def test_cancelled_stream_turn_keeps_finished_results_and_closes_the_rest(
 async def test_cancelled_run_turn_stores_an_interrupted_result(stored, monkeypatch):
     running = asyncio.Event()
 
-    async def hang(name, args):
+    async def hang(name, args, ctx):
         running.set()
         await asyncio.Event().wait()
 
@@ -195,7 +195,7 @@ async def test_a_server_cancel_still_writes_the_cleanup_row(stored, monkeypatch)
 
 
 async def test_a_stream_closed_at_tool_done_stores_the_real_result(stored, monkeypatch):
-    async def fine(name, args):
+    async def fine(name, args, ctx):
         return ok("created")
 
     install(monkeypatch, [_response("tool_use", tool_use("tu1", "fast_tool"))], fine)
@@ -226,7 +226,7 @@ async def test_a_cancel_while_the_results_commit_stores_them_once(
                 return
         stored.append(row)
 
-    async def fine(name, args):
+    async def fine(name, args, ctx):
         return ok()
 
     monkeypatch.setattr(loop, "_save_message", save)
@@ -257,7 +257,7 @@ def test_an_identical_second_result_row_is_dropped_quietly(caplog):
 
 
 async def test_a_tool_that_raises_mid_stream_still_leaves_a_valid_history(stored, monkeypatch):
-    async def boom(name, args):
+    async def boom(name, args, ctx):
         raise RuntimeError("gateway fell over")
 
     install(monkeypatch, [_response("tool_use", tool_use("tu1"))], boom)
@@ -271,7 +271,7 @@ async def test_a_tool_that_raises_mid_stream_still_leaves_a_valid_history(stored
 async def test_stuck_loop_answers_its_tool_calls_before_saying_it_is_stuck(
     stored, monkeypatch, streaming
 ):
-    async def same(name, args):
+    async def same(name, args, ctx):
         return ok()
 
     responses = [_response("tool_use", tool_use(f"tu{i}", "fast_tool", {"q": 1})) for i in range(3)]
@@ -287,7 +287,7 @@ async def test_stuck_loop_answers_its_tool_calls_before_saying_it_is_stuck(
 
 @pytest.mark.parametrize("streaming", [True, False])
 async def test_a_healthy_tool_turn_stores_what_it_always_stored(stored, monkeypatch, streaming):
-    async def fine(name, args):
+    async def fine(name, args, ctx):
         return ok()
 
     install(

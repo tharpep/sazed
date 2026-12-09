@@ -144,3 +144,54 @@ def carry_source(monkeypatch):
     mem = MemoryStretchSource()
     monkeypatch.setattr(carry, "source", mem)
     return mem
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "real_record: keep the real app.record.store instead of the in-memory fake"
+    )
+
+
+class MemoryRecord:
+    """app.record.store over a list: open_row inserts as 'checked', close_row sets the outcome."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+
+    async def open_row(self, ctx, tool: str, args: dict) -> int:
+        self.rows.append(
+            {
+                "id": len(self.rows) + 1,
+                "actor": ctx.actor,
+                "session_id": ctx.session_id,
+                "run_id": ctx.run_id,
+                "interactive": ctx.interactive,
+                "approval": ctx.approval,
+                "tool": tool,
+                "args": args,
+                "status": "checked",
+                "result_summary": None,
+            }
+        )
+        return self.rows[-1]["id"]
+
+    async def close_row(self, row_id: int, status: str, result_summary: str | None) -> None:
+        self.rows[row_id - 1].update(status=status, result_summary=result_summary)
+
+
+@pytest.fixture(autouse=True)
+def memory_record(request, monkeypatch):
+    if request.node.get_closest_marker("real_record"):
+        return None
+    from app.record import store
+
+    mem = MemoryRecord()
+    monkeypatch.setattr(store, "open_row", mem.open_row)
+    monkeypatch.setattr(store, "close_row", mem.close_row)
+    return mem
+
+
+@pytest.fixture
+def recorded_rows(memory_record) -> list[dict]:
+    assert memory_record is not None, "recorded_rows is unavailable under the real_record marker"
+    return memory_record.rows

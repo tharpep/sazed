@@ -44,7 +44,7 @@ def _asked(device: str | None, vmid: int = 1) -> dict:
 def ran(monkeypatch):
     calls = []
 
-    async def fake_execute_tool(name, tool_input):
+    async def fake_execute_tool(name, tool_input, ctx):
         calls.append((name, tool_input))
         return SimpleNamespace(content="done", status="success", error=None, duration_ms=1)
 
