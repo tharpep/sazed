@@ -19,7 +19,7 @@ router = APIRouter()
 DEFAULT_PROFILE = "implement"
 
 # Raw words; dispatch_state (migration 035) maps each onto the run states. Adding one here needs
-# a branch there (pinned by tests/test_dispatch_state.py).
+# a branch there (pinned by tests/test_dispatch_state.py and tests/db/test_dispatch_state.py).
 RowState = Literal[
     "running",
     "done",
