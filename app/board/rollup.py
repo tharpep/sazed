@@ -4,11 +4,14 @@ Pure functions so a project's progress can't drift from the cards. The only stor
 decisions (a workstream closed, a project paused); everything else here is derived.
 """
 
+from collections.abc import Iterable
+from datetime import datetime, timedelta
 from typing import Any
 
 from app.board.stages import STAGES
 
 PROJECT_STATES = ("active", "paused", "done", "dropped")
+PARK_AFTER = timedelta(days=21)
 WORKSTREAM_STATES = ("open", "done", "dropped")
 
 # Ladder statuses, most urgent first. "next" is the first open step nothing blocks.
@@ -124,7 +127,14 @@ def headline(project: dict[str, Any], steps: list[dict[str, Any]]) -> str:
     return f"{lead}{done} of {len(live)} workstreams done."
 
 
-def project(row: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, Any]:
+def project(
+    row: dict[str, Any],
+    steps: list[dict[str, Any]],
+    now: datetime,
+    *,
+    plan_saved_at: datetime | None,
+    card_moves: Iterable[datetime],
+) -> dict[str, Any]:
     counts = {
         s: sum(w["progress"][k] for w in steps)
         for s, k in (
@@ -136,6 +146,10 @@ def project(row: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, Any]:
         )
     }
     current = _current(steps)
+    last_activity_at = max(
+        [row["created_at"], *card_moves, *([plan_saved_at] if plan_saved_at else [])]
+    )
+    parked = now - last_activity_at > PARK_AFTER
     return {
         "bar": _project_bar(steps),
         "id": str(row["id"]),
@@ -143,6 +157,8 @@ def project(row: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, Any]:
         "title": row["title"],
         "summary": row["summary"],
         "state": row["state"],
+        "tier": None if row["state"] != "active" else "parked" if parked else "active",
+        "last_activity_at": last_activity_at,
         "rank": row["rank"],
         "repos": row["repos"],
         "plan": row["plan"],
