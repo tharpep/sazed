@@ -1,0 +1,13 @@
+tools:
+  list_files: {class: read}
+  list_folders: {class: read}
+  get_file_info: {class: read}
+  read_file: {class: read, taints: true}
+  create_folder: {class: reversible}
+  create_file: {class: reversible}
+  copy_file: {class: reversible}
+  copy_file_from_github: {class: reversible}
+  move_file: {class: reversible}
+  delete_file: {class: reversible}
+  update_file: {class: compensable}
+  append_to_file: {class: compensable}

@@ -1,0 +1,53 @@
+"""Every tool's class, read from one YAML file per ability."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+CLASSES = ("read", "self", "reversible", "compensable", "irreversible")
+_FLAGS = ("outward", "egress", "taints")
+
+
+@dataclass(frozen=True)
+class Classification:
+    ability: str
+    cls: str
+    outward: bool
+    egress: bool
+    taints: bool
+
+
+def _parse(path: Path) -> dict[str, Classification]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or set(data) != {"tools"} or not isinstance(data["tools"], dict):
+        raise ValueError(f"{path.name}: the only top-level key is a 'tools' mapping")
+    parsed: dict[str, Classification] = {}
+    for name, entry in data["tools"].items():
+        if not isinstance(entry, dict) or not set(entry) <= {"class", *_FLAGS}:
+            raise ValueError(f"{path.name}: {name} must be a mapping of class and flags only")
+        if entry.get("class") not in CLASSES:
+            raise ValueError(f"{path.name}: {name} has class {entry.get('class')!r}")
+        flags = {flag: entry.get(flag, False) for flag in _FLAGS}
+        if not all(isinstance(value, bool) for value in flags.values()):
+            raise ValueError(f"{path.name}: {name} has a flag that is not true or false")
+        parsed[name] = Classification(path.stem, entry["class"], **flags)
+    return parsed
+
+
+def load_classifications(directory: Path | None = None) -> dict[str, Classification]:
+    """Read every *.yaml in the directory (default: this package); a repeated tool is refused."""
+    loaded: dict[str, Classification] = {}
+    for path in sorted((directory or Path(__file__).parent).glob("*.yaml")):
+        for name, found in _parse(path).items():
+            if name in loaded:
+                raise ValueError(f"{name} is classified in {loaded[name].ability} and {path.stem}")
+            loaded[name] = found
+    return loaded
+
+
+CLASSIFICATIONS: dict[str, Classification] = load_classifications()
+
+
+def classification(name: str) -> Classification | None:
+    return CLASSIFICATIONS.get(name)

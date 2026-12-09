@@ -1,0 +1,25 @@
+tools:
+  list_repos: {class: read}
+  list_branches: {class: read}
+  list_tags: {class: read}
+  list_contributors: {class: read}
+  get_repo: {class: read, taints: true}
+  list_issues: {class: read, taints: true}
+  get_issue: {class: read, taints: true}
+  list_prs: {class: read, taints: true}
+  get_pr: {class: read, taints: true}
+  search_issues: {class: read, taints: true}
+  get_github_file: {class: read, taints: true}
+  search_code: {class: read, taints: true}
+  list_commits: {class: read, taints: true}
+  get_commit: {class: read, taints: true}
+  list_releases: {class: read, taints: true}
+  get_latest_release: {class: read, taints: true}
+  get_pr_reviews: {class: read, taints: true}
+  get_pr_files: {class: read, taints: true}
+  compare_refs: {class: read, taints: true}
+  create_issue: {class: compensable, outward: true}
+  update_issue: {class: compensable, outward: true}
+  create_pr: {class: compensable, outward: true}
+  add_issue_comment: {class: irreversible, outward: true}
+  add_pr_comment: {class: irreversible, outward: true}

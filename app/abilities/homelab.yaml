@@ -1,0 +1,8 @@
+tools:
+  homelab_status: {class: read}
+  homelab_service: {class: read}
+  homelab_host: {class: read}
+  homelab_containers: {class: read}
+  restart_container: {class: compensable}
+  start_container: {class: reversible}
+  set_service_maintenance: {class: reversible}

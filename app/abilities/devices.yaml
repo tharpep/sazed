@@ -1,0 +1,2 @@
+tools:
+  devices: {class: read}
