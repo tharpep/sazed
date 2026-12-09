@@ -1,0 +1,901 @@
+"""Card c0209fa4, slice 3: the check holds an automation's or think's pause; approve releases it."""
+
+import hashlib
+import json
+import uuid
+from collections import Counter
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app import db
+from app.abilities import classification
+from app.agent import loop, think_loop, tools
+from app.agent.context import ToolContext
+from app.agents import approvals
+from app.automations import runner
+from app.automations import store as run_store
+from app.config import Settings, settings
+from app.policy import Decision, decide
+from app.record import store
+from app.routers import approvals as approvals_router
+from tests.test_change_record import _END, RecordingPool, _block, _http, _reply
+from tests.test_conversational_cards import FakePool, FakeStream
+from tests.test_policy import tool_call
+
+SID = uuid.UUID("dddddddd-dddd-dddd-dddd-dddddddddddd")
+OTHER_SID = uuid.UUID("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee")
+APPROVAL = uuid.UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
+DESK = "console:desk"
+
+CHAT = ToolContext("chat", str(SID), None, True)
+AUTOMATION = ToolContext("automation", str(SID), None, True)
+THINK = ToolContext("think", str(SID), "run-1", False)
+
+EMAIL = {"to": "a@example.com", "subject": "hi", "body": "hi"}
+COMMENT = {"owner": "o", "repo": "r", "number": 1, "body": "hi"}
+EVENT = {"summary": "Lunch", "start": "2026-12-09T12:00:00Z"}
+TASK = {"list_id": "l-1", "title": "a"}
+FILE = {"name": "n.md", "content": "x"}
+
+SIX_NEW_ASKS = {
+    "create_issue",
+    "update_issue",
+    "create_pr",
+    "add_issue_comment",
+    "add_pr_comment",
+    "clear_sheet_range",
+}
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    send = AsyncMock(return_value=_http(200, {"id": "ev-1"}))
+    monkeypatch.setattr(tools, "_send_gateway_request", send)
+    monkeypatch.setattr(tools, "get_client", lambda: AsyncMock())
+    tools.clear_tool_cache()
+    yield send
+    tools.clear_tool_cache()
+
+
+@pytest.fixture
+def holds():
+    from app.agent import holds
+
+    return holds
+
+
+@pytest.fixture
+def settle_run(monkeypatch):
+    settle = AsyncMock()
+    monkeypatch.setattr(run_store, "settle_held_run", settle)
+    return settle
+
+
+class SpyPool:
+    """A pool that keeps every statement and finds no pending rows."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple]] = []
+
+    async def execute(self, sql, *args):
+        self.calls.append((sql, args))
+        return "OK"
+
+    async def fetch(self, sql, *args):
+        self.calls.append((sql, args))
+        return []
+
+    def parked(self) -> list[tuple]:
+        return [args for sql, args in self.calls if "INSERT INTO pending_actions" in sql]
+
+
+class ScriptedClient:
+    """A model that answers each call, streamed or not, with its next scripted reply."""
+
+    def __init__(self, replies) -> None:
+        self.messages = self
+        self.replies = list(replies)
+
+    async def create(self, **kwargs):
+        return self.replies.pop(0)
+
+    def stream(self, **kwargs):
+        return FakeStream(self.replies.pop(0))
+
+
+class Turn:
+    """The chat loop over a spy pool, with a model that calls the given tools once, then ends."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.pool = SpyPool()
+        self.monkeypatch = monkeypatch
+
+    def install(self, *blocks) -> None:
+        client = ScriptedClient([_reply("tool_use", *blocks), _END])
+        self.monkeypatch.setattr(loop, "get_client", lambda: client)
+
+    async def run(self, *blocks, streamed=False) -> list[tuple[str, dict]]:
+        self.install(*blocks)
+        events: list[tuple[str, dict]] = []
+        if streamed:
+            async for chunk in loop.run_turn_stream(str(SID), "go", device=DESK):
+                if not chunk.startswith(":"):
+                    name, data = chunk.strip().split("\n", 1)
+                    events.append((name.removeprefix("event: "), json.loads(data[len("data: ") :])))
+        else:
+            await loop.run_turn(str(SID), "go", device=DESK)
+        return events
+
+
+@pytest.fixture
+def turn(monkeypatch, gateway):
+    env = Turn(monkeypatch)
+
+    async def noop(*args, **kwargs):
+        return None
+
+    async def setup_turn(*args, **kwargs):
+        return [{"role": "user", "content": "hi"}], [], []
+
+    monkeypatch.setattr(loop, "get_pool", lambda: env.pool)
+    monkeypatch.setattr(loop, "_setup_turn", setup_turn)
+    for name in ("_save_message", "_save_assistant", "_save_tool_results", "_finalize_turn"):
+        monkeypatch.setattr(loop, name, noop)
+    monkeypatch.setattr(settings, "llm_cost_tracking", False)
+    return env
+
+
+@pytest.fixture
+def think_env(monkeypatch, gateway):
+    async def noop(*args, **kwargs):
+        return None
+
+    async def no_memory():
+        return []
+
+    class Client:
+        def __init__(self, responses):
+            self.responses = list(responses)
+            self.messages = self
+
+        async def create(self, **kwargs):
+            return self.responses.pop(0)
+
+    monkeypatch.setattr(think_loop, "get_pool", lambda: FakePool())
+    monkeypatch.setattr(think_loop, "load_memory", no_memory)
+    monkeypatch.setattr(think_loop, "_save_message", noop)
+    monkeypatch.setattr(settings, "llm_cost_tracking", False)
+
+    def install(*responses):
+        client = Client(responses)
+        monkeypatch.setattr(think_loop, "get_client", lambda: client)
+
+    return install
+
+
+@pytest.fixture(params=["batch", "streaming"])
+def batch(request, gateway):
+    """Run blocks through _execute_regular_tools or its streaming twin; both must act alike."""
+    pool = SpyPool()
+
+    async def run(blocks, *, session_type, interactive):
+        args = (pool, SID, blocks, Counter(), 0, session_type, interactive)
+        if request.param == "batch":
+            results, _ = await loop._execute_regular_tools(*args)
+            return [result for _, result in results], pool
+        return [result async for _, result, _ in loop._execute_regular_tools_streaming(*args)], pool
+
+    return run
+
+
+@pytest.fixture
+async def router(memory_record, monkeypatch):
+    async def decide_over_the_stub(approval_id, verdict):
+        approval = memory_record.approvals.get(str(approval_id))
+        if approval is None or approval["status"] != "pending":
+            return None
+        approval["status"] = verdict
+        return {
+            "id": approval_id,
+            "kind": approval["kind"],
+            "status": verdict,
+            "title": "held",
+            "payload": approval["payload"],
+        }
+
+    monkeypatch.setattr(approvals, "decide", decide_over_the_stub)
+    app = FastAPI()
+    app.include_router(approvals_router.router, prefix="/approvals")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        yield client
+
+
+def _held_row(memory_record, approval_id: str) -> dict:
+    payload = memory_record.approvals[approval_id]["payload"]
+    return {"id": uuid.UUID(approval_id), "payload": payload}
+
+
+def _the_one_approval(memory_record) -> str:
+    [approval_id] = memory_record.approvals
+    return approval_id
+
+
+async def _approve(memory_record, holds, approval_id: str):
+    memory_record.approvals[approval_id]["status"] = "approved"
+    return await holds.release(_held_row(memory_record, approval_id))
+
+
+async def test_a_think_send_email_is_held_and_runs_once_on_approve(
+    think_env, gateway, memory_record, holds
+):
+    """Think's send_email is held with its payload, then an approval runs it once and settles it."""
+    think_env(_reply("tool_use", _block("send_email", EMAIL)), _END)
+    session_id, acted, _ = await think_loop.run_think(None, "morning", None, None)
+    assert acted is False
+    gateway.assert_not_awaited()
+    [row] = memory_record.rows
+    assert (row["actor"], row["tool"], row["status"], row["decision"]) == (
+        "think",
+        "send_email",
+        "held",
+        "pause",
+    )
+    approval_id = _the_one_approval(memory_record)
+    approval = memory_record.approvals[approval_id]
+    assert row["approval"] == approval_id
+    assert (approval["kind"], approval["status"]) == ("held_action", "pending")
+    payload = approval["payload"]
+    assert {k: payload[k] for k in ("tool", "args", "args_hash", "actor", "session_id")} == {
+        "tool": "send_email",
+        "args": EMAIL,
+        "args_hash": store.args_hash(EMAIL),
+        "actor": "think",
+        "session_id": session_id,
+    }
+    assert uuid.UUID(payload["run_id"]).version == 4
+
+    result = await _approve(memory_record, holds, approval_id)
+    assert result.status == "success"
+    gateway.assert_awaited_once()
+    released, ran = memory_record.rows
+    assert released["status"] == "released"
+    assert (ran["actor"], ran["tool"], ran["approval"], ran["status"]) == (
+        "think",
+        "send_email",
+        approval_id,
+        "done",
+    )
+
+
+async def test_a_second_release_of_the_same_row_runs_nothing(gateway, memory_record, holds):
+    """A second release of the same approved row returns None and dispatches nothing."""
+    await tools.execute_tool("send_email", EMAIL, THINK)
+    approval_id = _the_one_approval(memory_record)
+    assert await _approve(memory_record, holds, approval_id) is not None
+    assert await holds.release(_held_row(memory_record, approval_id)) is None
+    gateway.assert_awaited_once()
+
+
+async def test_a_second_approve_of_the_same_row_runs_nothing(router, gateway, memory_record):
+    """The router answers a second approve of the same row with a 409 and runs nothing more."""
+    await tools.execute_tool("send_email", EMAIL, THINK)
+    approval_id = _the_one_approval(memory_record)
+    first = await router.post(f"/approvals/{approval_id}/approve")
+    assert first.status_code == 200
+    assert first.json()["released"]["status"] == "success"
+    second = await router.post(f"/approvals/{approval_id}/approve")
+    assert second.status_code == 409
+    gateway.assert_awaited_once()
+
+
+async def _asks(turn, gateway, name: str, args: dict, streamed: bool) -> None:
+    events = await turn.run(_block(name, args), streamed=streamed)
+    assert turn.pool.parked() == [(SID, name, json.dumps(args), DESK)]
+    gateway.assert_not_awaited()
+    if streamed:
+        names = [n for n, _ in events]
+        done = names.index("tool_done")
+        assert events[done][1]["status"] == "awaiting_confirmation"
+        assert names[done + 1] == "ui_block"
+        assert events[done + 1][1]["component"] == "ConfirmCard"
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_chat_github_comment_asks(turn, gateway, streamed):
+    """A chat add_issue_comment parks in pending_actions and is not dispatched."""
+    await _asks(turn, gateway, "add_issue_comment", COMMENT, streamed)
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_chat_delete_event_still_asks(turn, gateway, streamed):
+    """A chat delete_event still parks in pending_actions and is not dispatched."""
+    await _asks(turn, gateway, "delete_event", {"event_id": "ev-1"}, streamed)
+
+
+@pytest.mark.parametrize(
+    "case", ["no approval", "not a uuid", "in neither table", "still pending", "consumed"]
+)
+async def test_a_call_with_no_valid_approval_is_refused(gateway, memory_record, case):
+    """A paused call without a valid approval is refused, and its row ends failed with pause."""
+    approval = {
+        "no approval": None,
+        "not a uuid": "42",
+        "in neither table": str(uuid.uuid4()),
+        "still pending": memory_record.seed_held("send_email", EMAIL, status="pending"),
+        "consumed": memory_record.seed_held("send_email", EMAIL, consumed=True),
+    }[case]
+    ctx = ToolContext("chat", str(SID), None, True, approval=approval)
+    result = await tools.execute_tool("send_email", EMAIL, ctx)
+    assert result.status == "error"
+    assert result.content.startswith("Not run")
+    gateway.assert_not_awaited()
+    assert [(r["status"], r["decision"]) for r in memory_record.rows] == [("failed", "pause")]
+
+
+@pytest.mark.parametrize("case", ["held args", "pending args", "pending session"])
+async def test_a_mismatched_args_hash_is_refused(gateway, memory_record, case):
+    """An approval for other args, or a pending action from another session, is not consumed."""
+    session = str(SID)
+    if case == "held args":
+        approval = memory_record.seed_held("send_email", {**EMAIL, "to": "a@x"})
+        call = ("send_email", {**EMAIL, "to": "b@x"}, session)
+        table = memory_record.approvals
+    elif case == "pending args":
+        approval = memory_record.seed_pending("restart_container", {"vmid": 104}, session)
+        call = ("restart_container", {"vmid": 105}, session)
+        table = memory_record.pending
+    else:
+        approval = memory_record.seed_pending("restart_container", {"vmid": 104}, session)
+        call = ("restart_container", {"vmid": 104}, str(OTHER_SID))
+        table = memory_record.pending
+    name, args, session_id = call
+    ctx = ToolContext("chat", session_id, None, True, approval=approval)
+    result = await tools.execute_tool(name, args, ctx)
+    assert result.status == "error"
+    assert result.content.startswith("Not run")
+    gateway.assert_not_awaited()
+    assert table[approval]["consumed"] is False
+
+
+async def test_an_automation_with_a_held_action_ends_needs_approval_then_done(
+    turn, gateway, memory_record, holds, settle_run
+):
+    """An automation's add_issue_comment is held, ends needs_approval; approve settles its run."""
+    turn.install(_block("add_issue_comment", COMMENT))
+    automation = {"outputs": {}, "action": {"prompt": "go"}, "trigger": {}}
+    status, text, sid = await runner._run_prompt(automation)
+    assert status == "needs_approval"
+    assert turn.pool.parked() == []
+    gateway.assert_not_awaited()
+    approval_id = _the_one_approval(memory_record)
+    approval = memory_record.approvals[approval_id]
+    assert (approval["status"], approval["payload"]["session_id"]) == ("pending", str(sid))
+
+    await _approve(memory_record, holds, approval_id)
+    settle_run.assert_awaited_once_with(str(sid))
+
+
+async def test_with_the_strict_flag_on_a_chat_create_event_asks(monkeypatch, turn, gateway):
+    """With autonomy_line_strict on, a chat create_event parks and is not dispatched."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
+    await turn.run(_block("create_event", EVENT))
+    assert turn.pool.parked() == [(SID, "create_event", json.dumps(EVENT), DESK)]
+    gateway.assert_not_awaited()
+
+
+async def test_with_the_strict_flag_off_a_chat_create_event_runs(monkeypatch, turn, gateway):
+    """With autonomy_line_strict off, a chat create_event is dispatched and not parked."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    await turn.run(_block("create_event", EVENT))
+    assert turn.pool.parked() == []
+    gateway.assert_awaited_once()
+
+
+@pytest.mark.parametrize("actor", ["chat", "automation", "think"])
+@pytest.mark.parametrize("interactive", [True, False])
+def test_rule_1_pauses_a_sensitive_tool_for_every_actor(monkeypatch, actor, interactive):
+    """A sensitive tool pauses for every actor and both interactive values, switch off or not."""
+    monkeypatch.setattr(settings, "confirmation_required", False)
+    call = tool_call(
+        tool="send_email", actor=actor, interactive=interactive, cls="read", in_sensitive_tools=True
+    )
+    assert decide(call) == Decision("pause", "send_email needs confirmation")
+
+
+@pytest.mark.parametrize(
+    ("tool", "cls", "outward", "reason"),
+    [
+        ("add_issue_comment", "irreversible", True, "add_issue_comment is irreversible"),
+        ("create_issue", "compensable", True, "create_issue is outward"),
+        ("clear_sheet_range", "irreversible", False, "clear_sheet_range is irreversible"),
+        ("create_widget", None, False, "create_widget has no class"),
+    ],
+)
+def test_rule_2_pauses_irreversible_outward_and_unclassified(tool, cls, outward, reason):
+    """An irreversible, outward or unclassified tool pauses with the reason that names why."""
+    call = tool_call(tool=tool, cls=cls, outward=outward)
+    assert decide(call) == Decision("pause", reason)
+
+
+@pytest.mark.parametrize("cls", ["reversible", "compensable"])
+def test_rule_3_follows_the_strict_flag(monkeypatch, cls):
+    """A reversible or compensable inward tool allows with the flag off and pauses with it on."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    assert decide(tool_call(tool="create_event", cls=cls)).verdict == "allow"
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
+    assert decide(tool_call(tool="create_event", cls=cls)) == Decision(
+        "pause", f"create_event is {cls} and autonomy_line_strict is on"
+    )
+
+
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("cls", ["read", "self"])
+def test_rule_3_leaves_read_and_self_alone(monkeypatch, cls, strict):
+    """A read or self tool allows whether the strict flag is on or off."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", strict)
+    assert decide(tool_call(tool="get_tasks", cls=cls)).verdict == "allow"
+
+
+def test_the_strict_flag_defaults_off():
+    """Settings declares autonomy_line_strict with a default of False."""
+    assert Settings.model_fields["autonomy_line_strict"].default is False
+
+
+def test_args_hash_is_canonical_sha256():
+    """args_hash is the sha256 of sorted, compact JSON, so key order is ignored and values count."""
+    args = {"b": 1, "a": [1, {"z": "é"}]}
+    canonical = json.dumps(args, sort_keys=True, separators=(",", ":"))
+    assert store.args_hash(args) == hashlib.sha256(canonical.encode()).hexdigest()
+    assert store.args_hash({"a": 1, "b": 2}) == store.args_hash({"b": 2, "a": 1})
+    assert store.args_hash({"a": 1}) != store.args_hash({"a": 2})
+    assert len(store.args_hash({"a": "\ud800"})) == 64
+
+
+def test_check_call_builds_the_tool_call(monkeypatch):
+    """check_call hands decide a ToolCall with the call's hash, actor, class and sensitivity."""
+    seen = []
+
+    def spy(call):
+        seen.append(call)
+        return Decision("allow")
+
+    monkeypatch.setattr(tools, "decide", spy)
+    tools.check_call("add_issue_comment", COMMENT, CHAT)
+    tools.check_call("send_email", EMAIL, THINK)
+    assert seen[0] == tool_call(
+        tool="add_issue_comment",
+        args_hash=store.args_hash(COMMENT),
+        actor="chat",
+        interactive=True,
+        cls="irreversible",
+        outward=True,
+        tainted=False,
+        in_sensitive_tools=False,
+    )
+    asked = seen[1]
+    assert (asked.actor, asked.interactive, asked.in_sensitive_tools) == ("think", False, True)
+    assert tools.check_call("no_such_tool", {}, CHAT).verdict == "allow"
+    assert len(seen) == 2
+
+
+def test_exactly_six_tools_newly_ask_in_chat(monkeypatch):
+    """With strict off, the only tools that pause in chat beyond sensitive_tools are these six."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    pausing = {t.name for t in tools.TOOLS if tools.check_call(t.name, {}, CHAT).verdict == "pause"}
+    assert pausing - set(settings.sensitive_tools) == SIX_NEW_ASKS
+
+
+@pytest.mark.parametrize(
+    ("ctx", "confirmation", "expected"),
+    [
+        (CHAT, True, True),
+        (CHAT, False, False),
+        (ToolContext("chat", str(SID), None, False), True, False),
+        (AUTOMATION, True, False),
+        (THINK, True, False),
+        (ToolContext("think", str(SID), "run-1", True), True, False),
+    ],
+)
+def test_parks_in_chat(monkeypatch, ctx, confirmation, expected):
+    """Only an interactive chat call with confirmation on parks; every other pause is held."""
+    monkeypatch.setattr(settings, "confirmation_required", confirmation)
+    assert tools.parks_in_chat(ctx) is expected
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_the_pre_check_agrees_with_execute_tool(monkeypatch, strict):
+    """Chat's pre-check asks exactly when check_call pauses for every tool, never in automation."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", strict)
+    for tool in tools.TOOLS:
+        block = _block(tool.name, {})
+        expected = tools.check_call(tool.name, {}, CHAT).verdict == "pause"
+        assert loop._asks_in_chat(block, SID, "chat", True) is expected, tool.name
+        assert loop._asks_in_chat(block, SID, "automation", True) is False, tool.name
+
+
+@pytest.mark.parametrize("who", ["chat", "automation", "think", "approved", "read"])
+async def test_block_binds_for_every_actor(monkeypatch, gateway, memory_record, who):
+    """A block is refused for every actor, with a valid approval, and for a plain read."""
+    monkeypatch.setattr(tools, "check_call", lambda name, args, ctx: Decision("block", "x"))
+    approved = ToolContext(
+        "chat", str(SID), None, True, approval=memory_record.seed_held("create_task", TASK)
+    )
+    name, args, ctx = {
+        "chat": ("create_task", TASK, CHAT),
+        "automation": ("create_task", TASK, AUTOMATION),
+        "think": ("create_task", TASK, THINK),
+        "approved": ("create_task", TASK, approved),
+        "read": ("get_tasks", {"list_id": "l-1"}, CHAT),
+    }[who]
+    result = await tools.execute_tool(name, args, ctx)
+    assert (result.status, result.content) == ("error", "Not run: x.")
+    gateway.assert_not_awaited()
+    assert [(r["decision"], r["status"]) for r in memory_record.rows] == [("block", "failed")]
+    assert memory_record.consumes == []
+
+
+async def test_a_plain_read_touches_no_store(gateway, memory_record):
+    """get_tasks with an approval in its ctx makes no store call at all."""
+    gateway.return_value = _http(200, [{"id": "t-1"}])
+    approval = memory_record.seed_held("get_tasks", {"list_id": "l-1"})
+    ctx = ToolContext("chat", str(SID), None, True, approval=approval)
+    result = await tools.execute_tool("get_tasks", {"list_id": "l-1"}, ctx)
+    assert result.status == "success"
+    assert (memory_record.rows, memory_record.consumes, memory_record.holds) == ([], [], [])
+    assert memory_record.approvals[approval]["consumed"] is False
+
+
+async def test_a_self_write_opens_one_row_only(gateway, memory_record):
+    """create_task opens exactly one row and makes no consume or hold call."""
+    result = await tools.execute_tool("create_task", TASK, CHAT)
+    assert result.status == "success"
+    assert [r["tool"] for r in memory_record.rows] == ["create_task"]
+    assert (memory_record.consumes, memory_record.holds) == ([], [])
+
+
+async def test_an_allowed_call_leaves_its_approval_unused(gateway, memory_record):
+    """A call the rules allow runs and leaves its valid approval unconsumed."""
+    approval = memory_record.seed_held("create_task", TASK)
+    ctx = ToolContext("chat", str(SID), None, True, approval=approval)
+    result = await tools.execute_tool("create_task", TASK, ctx)
+    assert result.status == "success"
+    assert memory_record.consumes == []
+    assert memory_record.approvals[approval]["consumed"] is False
+
+
+async def test_a_held_result_says_held(gateway, memory_record):
+    """A held call returns status held, no error, and text naming the tool and its approval."""
+    result = await tools.execute_tool("send_email", EMAIL, THINK)
+    approval_id = _the_one_approval(memory_record)
+    assert (result.status, result.error, result.duration_ms) == ("held", None, 0)
+    assert "Held" in result.content and "send_email" in result.content
+    assert approval_id in result.content
+    assert "Do not call it again" in result.content
+
+
+@pytest.mark.parametrize(("strict", "acted"), [(True, False), (False, True)])
+async def test_think_counts_a_held_write_as_not_acted(
+    monkeypatch, think_env, gateway, memory_record, strict, acted
+):
+    """Think's create_file is held with strict on and so does not count as acted."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", strict)
+    think_env(_reply("tool_use", _block("create_file", FILE)), _END)
+    _, did_act, _ = await think_loop.run_think(None, "morning", None, None)
+    assert did_act is acted
+    assert gateway.await_count == (0 if strict else 1)
+
+
+async def test_a_failed_hold_runs_nothing(monkeypatch, gateway, memory_record):
+    """When the hold cannot be written the call is not run and no row is left."""
+    hold = AsyncMock(side_effect=RuntimeError("db down"))
+    monkeypatch.setattr(store, "hold", hold)
+    result = await tools.execute_tool("send_email", EMAIL, THINK)
+    hold.assert_awaited_once()
+    assert result.status == "error"
+    assert "record" in result.content.lower()
+    gateway.assert_not_awaited()
+    assert memory_record.rows == []
+
+
+async def test_an_automation_batch_holds_and_never_parks(batch, memory_record):
+    """An automation batch with interactive on holds send_email and writes no pending_actions."""
+    results, pool = await batch(
+        [_block("send_email", EMAIL)], session_type="automation", interactive=True
+    )
+    assert [r.status for r in results] == ["held"]
+    assert [(r["actor"], r["status"]) for r in memory_record.rows] == [("automation", "held")]
+    assert pool.parked() == []
+
+
+async def test_deny_records_denied_and_settles_the_run_for_an_automation(
+    router, gateway, memory_record, settle_run
+):
+    """Denying an automation's held action records denied, settles its run and runs nothing."""
+    await tools.execute_tool("send_email", EMAIL, AUTOMATION)
+    approval_id = _the_one_approval(memory_record)
+    response = await router.post(f"/approvals/{approval_id}/deny")
+    assert response.status_code == 200
+    assert [r["status"] for r in memory_record.rows] == ["denied"]
+    settle_run.assert_awaited_once_with(str(SID))
+    gateway.assert_not_awaited()
+
+
+async def test_deny_records_denied_without_settling_a_run_for_think(
+    router, gateway, memory_record, settle_run
+):
+    """Denying think's held action records denied and settles no automation run."""
+    await tools.execute_tool("send_email", EMAIL, THINK)
+    approval_id = _the_one_approval(memory_record)
+    response = await router.post(f"/approvals/{approval_id}/deny")
+    assert response.status_code == 200
+    assert [r["status"] for r in memory_record.rows] == ["denied"]
+    settle_run.assert_not_awaited()
+    gateway.assert_not_awaited()
+
+
+class ExpiryPool:
+    """A pool whose UPDATE ... RETURNING answers with the rows that just expired."""
+
+    def __init__(self, rows) -> None:
+        self.rows = rows
+
+    async def fetch(self, sql, *args):
+        return self.rows
+
+    async def execute(self, sql, *args):
+        return "UPDATE 2"
+
+
+async def test_expiry_records_expired(monkeypatch, gateway, memory_record, settle_run):
+    """expire_old settles an expired held_action as expired and leaves an agent_step alone."""
+    await tools.execute_tool("send_email", EMAIL, AUTOMATION)
+    approval_id = _the_one_approval(memory_record)
+    held = {
+        "id": uuid.UUID(approval_id),
+        "kind": "held_action",
+        "payload": json.dumps(memory_record.approvals[approval_id]["payload"]),
+    }
+    step = {
+        "id": uuid.uuid4(),
+        "kind": "agent_step",
+        "payload": json.dumps({"run_id": str(uuid.uuid4())}),
+    }
+    monkeypatch.setattr(approvals, "get_pool", lambda: ExpiryPool([held, step]))
+    await approvals.expire_old()
+    assert memory_record.settled == [(approval_id, "expired")]
+    assert [r["status"] for r in memory_record.rows] == ["expired"]
+    settle_run.assert_awaited_once_with(str(SID))
+
+
+class ReplayPool:
+    """A pool that keeps offering one pending restart, as a redelivered 'yes' would see it."""
+
+    def __init__(self, pending_id: uuid.UUID) -> None:
+        self.pending_id = pending_id
+
+    async def fetch(self, sql, *args):
+        return [
+            {
+                "id": self.pending_id,
+                "tool_name": "restart_container",
+                "tool_input": json.dumps({"vmid": 104}),
+                "device": DESK,
+            }
+        ]
+
+    async def execute(self, sql, *args):
+        return "OK"
+
+
+async def test_the_confirmed_replay_consumes_its_pending_action(gateway, memory_record):
+    """A confirmed pending action runs once; a second replay of the same row is refused."""
+    pending_id = uuid.uuid4()
+    memory_record.seed_pending(
+        "restart_container", {"vmid": 104}, str(SID), approval_id=str(pending_id)
+    )
+    pool = ReplayPool(pending_id)
+    first = await loop._handle_pending_actions(pool, SID, "yes", DESK)
+    assert first.startswith("Confirmed.") and "Not run" not in first
+    gateway.assert_awaited_once()
+    second = await loop._handle_pending_actions(pool, SID, "yes", DESK)
+    assert second.startswith("Confirmed. Not run:")
+    gateway.assert_awaited_once()
+
+
+async def test_chat_with_confirmation_off_holds_instead_of_parking(
+    monkeypatch, turn, gateway, memory_record
+):
+    """With confirmation_required off, a chat send_email is held, not parked or run."""
+    monkeypatch.setattr(settings, "confirmation_required", False)
+    await turn.run(_block("send_email", EMAIL))
+    assert turn.pool.parked() == []
+    assert [r["status"] for r in memory_record.rows] == ["held"]
+    gateway.assert_not_awaited()
+
+
+class StorePool(RecordingPool):
+    """A RecordingPool that logs transactions, gives an approvals INSERT its id, answers scalars."""
+
+    def __init__(self, fail: bool = False, scalar: int = 7, empty: bool = False) -> None:
+        super().__init__(fail)
+        self.scalar, self.empty = scalar, empty
+
+    def _answer(self, sql, scalar, row):
+        if "INSERT INTO approvals" in " ".join(sql.split()):
+            return row(APPROVAL)
+        return None if self.empty else scalar
+
+    async def fetchval(self, sql, *args):
+        await self._query(sql, *args)
+        return self._answer(sql, self.scalar, lambda approval: approval)
+
+    async def fetchrow(self, sql, *args):
+        await self._query(sql, *args)
+        return self._answer(sql, {"id": 7}, lambda approval: {"id": approval})
+
+    async def fetch(self, sql, *args):
+        await self._query(sql, *args)
+        return self._answer(sql, [{"id": 7}], lambda approval: [{"id": approval}]) or []
+
+    def transaction(self):
+        pool = self
+
+        class Transaction:
+            async def __aenter__(self):
+                pool.calls.append(("BEGIN", ()))
+
+            async def __aexit__(self, kind, *rest):
+                pool.calls.append(("ROLLBACK" if kind else "COMMIT", ()))
+                return False
+
+        return Transaction()
+
+
+def _written(sql: str, params: tuple, value: str) -> bool:
+    return f"'{value}'" in sql or value in params
+
+
+@pytest.mark.real_record
+async def test_settle_held_run_sql(monkeypatch):
+    """settle_held_run moves a needs_approval run by session text once no held action waits."""
+    pool = StorePool()
+    monkeypatch.setattr(db, "_pool", pool)
+    await run_store.settle_held_run(str(SID))
+    [(sql, params)] = pool.calls
+    low = sql.lower()
+    assert low.startswith("update automation_runs")
+    assert "session_id::text = $1" in low and "$1::uuid" not in low
+    assert "status = 'needs_approval'" in low
+    assert "not exists" in low
+    assert "kind = 'held_action'" in low and "status = 'pending'" in low
+    assert "status = 'approved'" in low
+    assert "'success'" in low and "'skipped'" in low
+    assert params == (str(SID),)
+
+
+def test_held_payload_carries_what_release_needs():
+    """held_payload holds the tool, args, their hash, who asked, the run and the reason."""
+    decision = Decision("pause", "send_email needs confirmation")
+    assert store.held_payload(THINK, "send_email", EMAIL, decision) == {
+        "tool": "send_email",
+        "args": EMAIL,
+        "args_hash": store.args_hash(EMAIL),
+        "actor": "think",
+        "session_id": str(SID),
+        "run_id": "run-1",
+        "interactive": False,
+        "reason": "send_email needs confirmation",
+    }
+
+
+@pytest.mark.real_record
+@pytest.mark.parametrize(("scalar", "expected"), [(1, True), (0, False)])
+async def test_consume_approval_is_one_statement_over_both_tables(monkeypatch, scalar, expected):
+    """consume_approval is one statement that marks a held_action or a pending action consumed."""
+    pool = StorePool(scalar=scalar)
+    monkeypatch.setattr(db, "_pool", pool)
+    got = await store.consume_approval(str(APPROVAL), "send_email", EMAIL, str(SID))
+    assert got is expected
+    [(sql, params)] = pool.calls
+    low = sql.lower()
+    assert "update approvals" in low and "update pending_actions" in low
+    assert low.count("consumed_at = now()") == 2 and low.count("consumed_at is null") == 2
+    for fragment in (
+        "kind = 'held_action'",
+        "status = 'approved'",
+        "payload->>'tool' = $2",
+        "payload->>'args_hash' = $3",
+        "status = 'confirmed'",
+        "tool_name = $2",
+        "tool_input = $4::jsonb",
+        "session_id = $5::uuid",
+    ):
+        assert fragment in low, fragment
+    assert params[:3] == (APPROVAL, "send_email", store.args_hash(EMAIL))
+    assert json.loads(params[3]) == EMAIL
+    assert params[4] == str(SID)
+
+
+@pytest.mark.real_record
+async def test_consume_approval_sends_no_query_for_a_non_uuid(monkeypatch):
+    """An approval id that is not a uuid is refused without touching the database."""
+    pool = StorePool()
+    monkeypatch.setattr(db, "_pool", pool)
+    assert await store.consume_approval("42", "send_email", EMAIL, str(SID)) is False
+    assert pool.calls == []
+
+
+@pytest.mark.real_record
+async def test_hold_inserts_the_approval_then_the_held_row_in_one_transaction(monkeypatch):
+    """hold writes a held_action approval and a held pause row, linked by id, in one transaction."""
+    pool = StorePool()
+    monkeypatch.setattr(db, "_pool", pool)
+    decision = Decision("pause", "send_email needs confirmation")
+    held = await store.hold(THINK, "send_email", EMAIL, classification("send_email"), decision)
+    assert held == str(APPROVAL)
+    [(begin, _), (sql1, params1), (sql2, params2), (end, _)] = pool.calls
+    assert (begin, end) == ("BEGIN", "COMMIT")
+    assert sql1.startswith("INSERT INTO approvals")
+    assert _written(sql1, params1, "held_action")
+    title = "think wants to run send_email"
+    assert title in params1 and f"think:{SID}" in params1
+    assert EMAIL["to"] not in title
+    payload = next(p for p in params1 if isinstance(p, str) and p.startswith("{"))
+    assert json.loads(payload) == store.held_payload(THINK, "send_email", EMAIL, decision)
+    assert sql2.startswith("INSERT INTO change_record")
+    assert _written(sql2, params2, "held") and _written(sql2, params2, "pause")
+    assert str(APPROVAL) in params2
+
+
+@pytest.mark.real_record
+async def test_hold_raises_when_the_database_fails(monkeypatch):
+    """hold lets a database error out, so execute_tool can refuse to run the tool."""
+    monkeypatch.setattr(db, "_pool", StorePool(fail=True))
+    with pytest.raises(RuntimeError, match="db down"):
+        await store.hold(THINK, "send_email", EMAIL, None, Decision("pause", "r"))
+
+
+@pytest.mark.real_record
+async def test_open_row_writes_the_decision_and_reason(monkeypatch):
+    """The real open_row puts the decision's verdict and reason into the INSERT."""
+    pool = StorePool()
+    monkeypatch.setattr(db, "_pool", pool)
+    decision = Decision("pause", "send_email needs confirmation")
+    await store.open_row(CHAT, "send_email", EMAIL, classification("send_email"), decision)
+    [(sql, params)] = pool.calls
+    columns = sql.split("VALUES")[0]
+    assert "decision" in columns and "reason" in columns
+    assert {"pause", "send_email needs confirmation"} <= set(params)
+
+
+@pytest.mark.real_record
+@pytest.mark.parametrize("empty", [False, True])
+async def test_settle_held_moves_only_a_held_row(monkeypatch, empty):
+    """settle_held updates the row for an approval id that is still held and says if one moved."""
+    pool = StorePool(empty=empty)
+    monkeypatch.setattr(db, "_pool", pool)
+    moved = await store.settle_held(str(APPROVAL), "released")
+    assert moved is (not empty)
+    [(sql, params)] = pool.calls
+    assert sql.startswith("UPDATE change_record")
+    assert "approval_id = $1 AND status = 'held'" in sql
+    assert "RETURNING id" in sql
+    assert params == (str(APPROVAL), "released")
+
+
+@pytest.mark.real_record
+async def test_held_count_counts_a_sessions_pending_held_actions(monkeypatch):
+    """held_count counts pending held_action approvals whose payload names the session."""
+    pool = StorePool(scalar=3)
+    monkeypatch.setattr(db, "_pool", pool)
+    assert await store.held_count(str(SID)) == 3
+    [(sql, params)] = pool.calls
+    assert "FROM approvals" in sql
+    assert "kind = 'held_action'" in sql and "status = 'pending'" in sql
+    assert "payload->>'session_id' = $1" in sql
+    assert params == (str(SID),)

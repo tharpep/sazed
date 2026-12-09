@@ -18,6 +18,7 @@ from app.agent import loop, think_loop, tools
 from app.agent.client import tool_sig
 from app.agent.context import ToolContext
 from app.config import settings
+from app.policy import Decision
 from app.record import store
 from tests.test_conversational_cards import FakeClient, FakePool
 
@@ -26,6 +27,7 @@ MIGRATION = Path(__file__).parent.parent / "app" / "migrations" / "050_change_re
 
 CHAT = ToolContext(actor="chat", session_id=str(SID), run_id=None, interactive=True)
 EVENT = {"summary": "Lunch", "start": "2026-12-09T12:00:00Z"}
+ALLOW = Decision("allow")
 
 
 def _http(status: int = 200, body: dict | list | None = None) -> httpx.Response:
@@ -80,6 +82,8 @@ async def test_a_write_leaves_one_row_with_its_caller_and_outcome(gateway, recor
             "args": EVENT,
             "cls": "reversible",
             "outward": False,
+            "decision": "allow",
+            "reason": "",
             "status": "done",
             "result_summary": result.content[:300],
         }
@@ -117,7 +121,7 @@ async def test_when_the_row_cannot_be_opened_the_tool_does_not_run(
     """A failing open_row stops both the gateway call and the internal handler, with an error."""
     upsert = AsyncMock()
 
-    async def refuse(ctx, tool, args, c):
+    async def refuse(ctx, tool, args, c, decision):
         raise RuntimeError("db down")
 
     monkeypatch.setattr(store, "open_row", refuse)
@@ -150,11 +154,17 @@ async def test_a_timed_out_call_leaves_its_row_failed(gateway, recorded_rows):
     assert [r["status"] for r in recorded_rows] == ["failed"]
 
 
-async def test_a_call_a_guard_refuses_leaves_its_row_failed(monkeypatch, gateway, recorded_rows):
+async def test_a_call_a_guard_refuses_leaves_its_row_failed(
+    monkeypatch, gateway, recorded_rows, memory_record
+):
     """The row opens before the guards, so an allowlist refusal is recorded as failed."""
     monkeypatch.setattr(settings, "email_recipient_allowlist", ["me@example.com"])
     args = {"to": "stranger@example.org", "subject": "hi", "body": "hi"}
-    result = await tools.execute_tool("send_email", args, CHAT)
+    approval = memory_record.seed_held("send_email", args)
+    ctx = ToolContext(
+        actor="chat", session_id=str(SID), run_id=None, interactive=True, approval=approval
+    )
+    result = await tools.execute_tool("send_email", args, ctx)
     assert result.status == "error"
     gateway.assert_not_awaited()
     assert [(r["tool"], r["status"]) for r in recorded_rows] == [("send_email", "failed")]
@@ -309,6 +319,8 @@ async def test_a_chat_write_leaves_a_chat_row(run_batch, recorded_rows, interact
             "args": {"list_id": "l-1", "title": "a"},
             "cls": "self",
             "outward": False,
+            "decision": "allow",
+            "reason": "",
             "status": "done",
             "result_summary": recorded_rows[0]["result_summary"],
         }
@@ -381,9 +393,14 @@ async def test_run_turn_stream_hands_its_session_type_and_interactive_to_the_rec
     ]
 
 
-async def test_replaying_a_confirmed_action_records_its_approval(gateway, recorded_rows):
+async def test_replaying_a_confirmed_action_records_its_approval(
+    gateway, recorded_rows, memory_record
+):
     """The pending-action replay leaves a chat row whose approval is the pending action's id."""
     pending_id = uuid.uuid4()
+    memory_record.seed_pending(
+        "restart_container", {"vmid": 104}, str(SID), approval_id=str(pending_id)
+    )
 
     class PendingPool(FakePool):
         async def fetch(self, sql, *args):
@@ -410,6 +427,8 @@ async def test_replaying_a_confirmed_action_records_its_approval(gateway, record
             "args": {"vmid": 104},
             "cls": "compensable",
             "outward": False,
+            "decision": "pause",
+            "reason": "restart_container needs confirmation",
             "status": "done",
             "result_summary": recorded_rows[0]["result_summary"],
         }
@@ -464,7 +483,7 @@ async def test_open_row_inserts_a_checked_row_and_returns_its_id(monkeypatch):
     pool = RecordingPool()
     monkeypatch.setattr(db, "_pool", pool)
     ctx = ToolContext(actor="think", session_id=str(SID), run_id="run-1", interactive=False)
-    row_id = await store.open_row(ctx, "create_event", EVENT, None)
+    row_id = await store.open_row(ctx, "create_event", EVENT, None, ALLOW)
     assert row_id == 7
     sql, params = pool.calls[0]
     assert sql.startswith("INSERT INTO change_record")
@@ -481,7 +500,7 @@ async def test_open_row_persists_the_approval(monkeypatch):
     ctx = ToolContext(
         actor="chat", session_id=str(SID), run_id=None, interactive=True, approval="42"
     )
-    await store.open_row(ctx, "restart_container", {"vmid": 104}, None)
+    await store.open_row(ctx, "restart_container", {"vmid": 104}, None, ALLOW)
     assert "42" in pool.calls[0][1]
 
 
@@ -492,7 +511,7 @@ async def test_open_row_persists_interactive(monkeypatch, interactive):
     pool = RecordingPool()
     monkeypatch.setattr(db, "_pool", pool)
     ctx = ToolContext(actor="chat", session_id=str(SID), run_id=None, interactive=interactive)
-    await store.open_row(ctx, "create_event", EVENT, None)
+    await store.open_row(ctx, "create_event", EVENT, None, ALLOW)
     sql, params = pool.calls[0]
     assert "interactive" in sql.split("VALUES")[0]
     assert any(p is interactive for p in params)
@@ -503,7 +522,7 @@ async def test_open_row_sends_no_nul_escape_to_postgres(monkeypatch):
     """The JSON param for args holds no \\u0000, which JSONB cannot store."""
     pool = RecordingPool()
     monkeypatch.setattr(db, "_pool", pool)
-    await store.open_row(CHAT, "create_event", {"summary": "a\x00b"}, None)
+    await store.open_row(CHAT, "create_event", {"summary": "a\x00b"}, None, ALLOW)
     assert not any(isinstance(p, str) and "\\u0000" in p for p in pool.calls[0][1])
 
 
@@ -511,8 +530,8 @@ async def test_open_row_sends_no_nul_escape_to_postgres(monkeypatch):
 async def test_open_row_raises_when_the_database_fails(monkeypatch):
     """open_row lets a database error out, so execute_tool can refuse to run the tool."""
     monkeypatch.setattr(db, "_pool", RecordingPool(fail=True))
-    with pytest.raises(Exception):
-        await store.open_row(CHAT, "create_event", EVENT, None)
+    with pytest.raises(RuntimeError, match="db down"):
+        await store.open_row(CHAT, "create_event", EVENT, None, ALLOW)
 
 
 @pytest.mark.real_record
