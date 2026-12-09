@@ -211,7 +211,7 @@ TOOL_CATEGORIES: dict[str, list[str]] = {
     "notes":    ["notes_topics", "notes_list", "notes_search", "notes_read"],
     "board":    ["board_command", "board_projects", "board_list", "board_card", "plan_list",
                  "plan_read"],
-    "devices":  ["devices"],
+    "devices":  ["devices", "send_to_device"],
 }
 
 # What each category reaches, in Pryce's words. The system prompt's reach paragraph is built from
@@ -236,7 +236,10 @@ CATEGORY_REACH: dict[str, str] = {
     "backlog": "the backlog of ideas, bugs and planned work",
     "notes": "Pryce's notes, by topic (for example \"Thor Pro\"), read-only",
     "board": "the project board: what waits on Pryce, projects, cards and plans, read-only",
-    "devices": "Pryce's devices and whether each is on, active, idle or locked, read-only",
+    "devices": (
+        "Pryce's devices: whether each is on, active, idle or locked, and sending one a link, "
+        "text or notification"
+    ),
 }
 
 
@@ -3093,7 +3096,6 @@ TOOLS: list[ToolDef] = [
         method="INTERNAL",
         endpoint="",
     ),
-    # ── Devices (internal: app/devices/tools.py), read-only ─────────────────
     ToolDef(
         name="devices",
         description=(
@@ -3102,6 +3104,32 @@ TOOLS: list[ToolDef] = [
             "heard from. Read-only."
         ),
         input_schema={"type": "object", "properties": {}},
+        method="INTERNAL",
+        endpoint="",
+    ),
+    ToolDef(
+        name="send_to_device",
+        description=(
+            "Put a link, a piece of text or a notification in front of Pryce on one of his "
+            "devices. kind=link needs url; kind=text needs text; kind=notify needs title and "
+            "text, url optional. Leave device out to use the device he is at (the online one he "
+            "is active on, else the one heard from last); name it (any case) or give its id to "
+            "pick one. On the PC a link shows as a notification with an Open button and is "
+            "never opened unasked. A link or text waits up to 24 hours for an offline device. "
+            "A notify the device does not show within 10 seconds, or any notify when no device "
+            "is online, goes to his phone instead; `delivered` says where it went."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["link", "text", "notify"]},
+                "device": {"type": "string", "description": "Device name or id"},
+                "url": {"type": "string", "description": "http or https, up to 2048 chars"},
+                "text": {"type": "string", "description": "Up to 4000 chars"},
+                "title": {"type": "string", "description": "Up to 120 chars"},
+            },
+            "required": ["kind"],
+        },
         method="INTERNAL",
         endpoint="",
     ),

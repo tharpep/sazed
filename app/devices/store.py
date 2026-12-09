@@ -1,4 +1,4 @@
-"""SQL for devices and their presence (migration 047)."""
+"""SQL for devices, their presence and the commands sent to them (migrations 047 and 051)."""
 
 import json
 import uuid
@@ -91,3 +91,105 @@ async def release(device_id: uuid.UUID, conn_id: uuid.UUID) -> None:
     await get_pool().execute(
         "UPDATE devices SET conn_id = NULL WHERE id = $1 AND conn_id = $2", device_id, conn_id
     )
+
+
+async def get(device_id: uuid.UUID) -> dict[str, Any] | None:
+    row = await get_pool().fetchrow(f"SELECT {_COLUMNS} FROM devices WHERE id = $1", device_id)
+    return _row(row) if row else None
+
+
+async def insert_command(
+    device_id: uuid.UUID,
+    action: str,
+    args: dict[str, Any],
+    requested_by: str,
+    ttl_s: int,
+    to_phone: bool = False,
+) -> dict[str, Any]:
+    row = await get_pool().fetchrow(
+        """
+        INSERT INTO device_commands
+            (device_id, action, args, requested_by, expires_at, status, fallback)
+        VALUES ($1, $2, $3::jsonb, $4, NOW() + make_interval(secs => $5),
+            CASE WHEN $6 THEN 'expired' ELSE 'pending' END,
+            CASE WHEN $6 THEN 'pushover' END)
+        RETURNING id, status
+        """,
+        device_id,
+        action,
+        json.dumps(args),
+        requested_by,
+        ttl_s,
+        to_phone,
+    )
+    return dict(row)
+
+
+async def requeue_receives(device_id: uuid.UUID, conn_id: uuid.UUID) -> None:
+    await get_pool().execute(
+        """
+        UPDATE device_commands c SET status = 'pending', sent_at = NULL
+        FROM (SELECT id FROM devices WHERE id = $1 AND conn_id = $2 FOR SHARE) owner
+        WHERE c.device_id = owner.id AND c.action = 'receive' AND c.status = 'sent'
+            AND c.expires_at > NOW()
+        """,
+        device_id,
+        conn_id,
+    )
+
+
+async def claim(device_id: uuid.UUID, conn_id: uuid.UUID) -> list[dict[str, Any]]:
+    rows = await get_pool().fetch(
+        """
+        WITH owner AS (
+            SELECT id FROM devices WHERE id = $1 AND conn_id = $2 FOR SHARE
+        ), expired AS (
+            UPDATE device_commands SET status = 'expired'
+            WHERE device_id = $1 AND status = 'pending' AND expires_at <= NOW()
+        ), claimed AS (
+            UPDATE device_commands c SET status = 'sent', sent_at = NOW()
+            FROM owner
+            WHERE c.device_id = owner.id AND c.status = 'pending' AND c.expires_at > NOW()
+            RETURNING c.id, c.action, c.args, c.expires_at, c.created_at
+        )
+        SELECT id, action, args, expires_at FROM claimed ORDER BY created_at, id
+        """,
+        device_id,
+        conn_id,
+    )
+    return [dict(r) | {"args": json.loads(r["args"])} for r in rows]
+
+
+async def finish(
+    device_id: uuid.UUID, conn_id: uuid.UUID, command_id: uuid.UUID, ok: bool, error: str | None
+) -> bool:
+    found = await get_pool().fetchval(
+        """
+        UPDATE device_commands c
+        SET status = CASE WHEN $4 THEN 'done' ELSE 'failed' END, done_at = NOW(),
+            result = $5::jsonb
+        FROM devices d
+        WHERE c.id = $3 AND c.device_id = $1 AND c.status = 'sent'
+            AND d.id = $1 AND d.conn_id = $2
+        RETURNING c.id
+        """,
+        device_id,
+        conn_id,
+        command_id,
+        ok,
+        json.dumps({"ok": ok, "error": error}),
+    )
+    return found is not None
+
+
+async def command_status(command_id: uuid.UUID) -> str | None:
+    return await get_pool().fetchval("SELECT status FROM device_commands WHERE id = $1", command_id)
+
+
+async def expire_for_fallback(command_id: uuid.UUID) -> bool:
+    found = await get_pool().fetchval(
+        "UPDATE device_commands SET status = 'expired', fallback = 'pushover'"
+        " WHERE id = $1 AND status <> 'done' RETURNING id",
+        command_id,
+    )
+    return found is not None

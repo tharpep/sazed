@@ -105,10 +105,23 @@ def test_devices_is_one_argument_free_internal_read_in_its_own_category():
     declared = next(t for t in tools.CHAT_TOOLS if t["name"] == "devices")
     assert declared["input_schema"] == {"type": "object", "properties": {}}
     assert tools._tool_index["devices"].method == "INTERNAL"
-    assert tools.TOOL_CATEGORIES["devices"] == ["devices"]
+    assert tools.TOOL_CATEGORIES["devices"] == ["devices", "send_to_device"]
     assert "- devices: " in tools.reach_paragraph()
     assert tools.is_untrusted("devices")
     assert "devices" not in settings.sensitive_tools
+
+
+def test_send_to_device_is_one_fixed_internal_tool_wrapped_and_not_gated():
+    names = [t["name"] for t in tools.CHAT_TOOLS]
+    assert names.count("send_to_device") == 1
+    declared = next(t for t in tools.CHAT_TOOLS if t["name"] == "send_to_device")
+    assert set(declared["input_schema"]["properties"]) == {"kind", "device", "url", "text", "title"}
+    assert declared["input_schema"]["required"] == ["kind"]
+    assert "Open button" in declared["description"]
+    assert "never opened unasked" in declared["description"]
+    assert tools._tool_index["send_to_device"].method == "INTERNAL"
+    assert tools.is_untrusted("send_to_device")
+    assert "send_to_device" not in settings.sensitive_tools
 
 
 @pytest.mark.parametrize("streaming", [True, False])

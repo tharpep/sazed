@@ -17,6 +17,7 @@ from app.automations import runner as automation_runner
 from app.config import settings
 from app.db import close_pool, init_pool
 from app.dependencies import verify_api_key
+from app.devices import live as device_live
 from app import spend_alert
 from app.http_client import shutdown as http_client_shutdown
 from app.http_client import startup as http_client_startup
@@ -102,7 +103,9 @@ async def lifespan(app: FastAPI):
     await activity_live.start()
     await activity_feed.start()
     await public_map.start()
+    await device_live.start()
     yield
+    await device_live.stop()
     await public_map.stop()
     await activity_feed.stop()
     await activity_live.stop()
