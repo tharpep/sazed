@@ -1,0 +1,8 @@
+tools:
+  get_task_lists: {class: read}
+  get_tasks: {class: read}
+  create_task_list: {class: self}
+  rename_task_list: {class: self}
+  create_task: {class: self}
+  update_task: {class: self}
+  delete_task: {class: irreversible}

@@ -1,0 +1,7 @@
+tools:
+  board_command: {class: read}
+  board_projects: {class: read}
+  board_list: {class: read}
+  board_card: {class: read}
+  plan_list: {class: read}
+  plan_read: {class: read}

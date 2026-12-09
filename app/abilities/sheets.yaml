@@ -1,0 +1,7 @@
+tools:
+  get_spreadsheet_info: {class: read}
+  read_sheet: {class: read, taints: true}
+  create_spreadsheet: {class: reversible}
+  append_sheet_rows: {class: reversible}
+  write_sheet: {class: compensable}
+  clear_sheet_range: {class: irreversible}

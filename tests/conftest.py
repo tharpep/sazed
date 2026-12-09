@@ -158,7 +158,7 @@ class MemoryRecord:
     def __init__(self) -> None:
         self.rows: list[dict] = []
 
-    async def open_row(self, ctx, tool: str, args: dict) -> int:
+    async def open_row(self, ctx, tool: str, args: dict, c) -> int:
         self.rows.append(
             {
                 "id": len(self.rows) + 1,
@@ -167,8 +167,11 @@ class MemoryRecord:
                 "run_id": ctx.run_id,
                 "interactive": ctx.interactive,
                 "approval": ctx.approval,
+                "ability": c.ability if c else None,
                 "tool": tool,
                 "args": args,
+                "cls": c.cls if c else None,
+                "outward": c.outward if c else None,
                 "status": "checked",
                 "result_summary": None,
             }

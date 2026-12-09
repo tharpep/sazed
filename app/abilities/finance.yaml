@@ -1,0 +1,15 @@
+tools:
+  finance_overview: {class: read}
+  get_recurring_charges: {class: read}
+  get_income: {class: read}
+  get_upcoming_bills: {class: read}
+  get_monthly_summary: {class: read}
+  add_balance: {class: reversible}
+  correct_balance: {class: reversible}
+  add_account: {class: reversible}
+  update_account: {class: reversible}
+  add_recurring_charge: {class: reversible}
+  update_recurring_charge: {class: reversible}
+  add_income_source: {class: reversible}
+  delete_recurring_charge: {class: reversible}
+  delete_income: {class: reversible}

@@ -1,0 +1,5 @@
+tools:
+  notes_search: {class: read}
+  notes_topics: {class: read}
+  notes_list: {class: read}
+  notes_read: {class: read}

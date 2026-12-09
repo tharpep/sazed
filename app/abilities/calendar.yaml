@@ -1,0 +1,7 @@
+tools:
+  get_events: {class: read, taints: true}
+  search_events: {class: read, taints: true}
+  check_availability: {class: read}
+  create_event: {class: reversible}
+  update_event: {class: reversible}
+  delete_event: {class: compensable}

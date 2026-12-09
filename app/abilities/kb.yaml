@@ -1,0 +1,9 @@
+tools:
+  search_knowledge_base: {class: read}
+  get_kb_index: {class: read}
+  read_kb_source: {class: read}
+  list_kb_sources: {class: read}
+  search_past_sessions: {class: read}
+  ingest_text: {class: reversible}
+  ingest_url: {class: reversible, egress: true, taints: true}
+  delete_kb_source: {class: irreversible}

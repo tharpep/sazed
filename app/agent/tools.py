@@ -14,6 +14,7 @@ from urllib.parse import quote, urlparse
 import cachetools
 import httpx
 
+from app import abilities
 from app.agent.client import CACHE_1H
 from app.agent.context import ToolContext
 from app.agent.memory import upsert_fact
@@ -3389,12 +3390,14 @@ def label_past_chats(body: Any) -> Any:
 
 
 async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    """Run a tool call, recording it first when it is not a GET."""
-    tool = _tool_index.get(name)
-    if tool is None or tool.method == "GET":
+    """Run a tool call, recording it first unless it is a plain read."""
+    if name not in _tool_index:
+        return await _dispatch(name, args)
+    c = abilities.classification(name)
+    if c is not None and c.cls == "read" and not c.taints:
         return await _dispatch(name, args)
     try:
-        row_id = await store.open_row(ctx, name, args)
+        row_id = await store.open_row(ctx, name, args, c)
     except Exception:
         logger.exception("change_record row for %s could not be opened", name)
         msg = "The change record is unavailable, so the tool was not run."

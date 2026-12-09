@@ -1,0 +1,10 @@
+tools:
+  list_journal_entries: {class: read}
+  get_journal_entry: {class: read}
+  list_journal_subcategories: {class: read}
+  get_journal_summary: {class: read}
+  export_journal: {class: read}
+  create_journal_entry: {class: self}
+  update_journal_entry: {class: compensable}
+  delete_journal_entry: {class: irreversible}
+  sync_journal_to_kb: {class: reversible}

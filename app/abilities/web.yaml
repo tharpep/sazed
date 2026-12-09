@@ -1,0 +1,4 @@
+tools:
+  web_search: {class: read, egress: true, taints: true}
+  fetch_url: {class: read, egress: true, taints: true}
+  aggregate_search: {class: read, egress: true, taints: true}

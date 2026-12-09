@@ -1,0 +1,3 @@
+tools:
+  list_backlog: {class: read}
+  add_backlog_item: {class: self}

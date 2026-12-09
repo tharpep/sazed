@@ -1,0 +1,3 @@
+tools:
+  search_places: {class: read, egress: true, taints: true}
+  get_place_details: {class: read, taints: true}
