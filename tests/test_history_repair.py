@@ -492,6 +492,83 @@ async def test_think_loop_repairs_its_history_before_calling_the_model(monkeypat
     assert api_errors(client.calls[0]) == []
 
 
+class ThinkTable:
+    """The think session's tables in memory: message rows and the action_logs inserts that ran."""
+
+    def __init__(self):
+        self.rows: list[tuple[str, object]] = []
+        self.action_logs: list[tuple[str, str]] = []
+
+    async def fetch(self, sql, *args):
+        return [{"role": r, "content": json.dumps(c)} for r, c in self.rows]
+
+    async def fetchrow(self, sql, *args):
+        return None
+
+    async def execute(self, sql, *args):
+        await asyncio.sleep(0)
+        if sql.lstrip().startswith("INSERT INTO messages"):
+            self.rows.append((args[1], json.loads(args[2])))
+        if sql.lstrip().startswith("INSERT INTO action_logs"):
+            self.action_logs.append((json.loads(args[2])["title"], args[3]))
+        return "OK"
+
+
+async def _stuck_think_run(monkeypatch) -> ThinkTable:
+    table = ThinkTable()
+
+    async def titled(name, args, ctx):
+        return ok(f"made {args['title']}")
+
+    def call(tid, title):
+        return tool_use(tid, "create_task", {"title": title})
+
+    client = FakeClient(
+        [
+            _response("tool_use", call("tu1", "a")),
+            _response("tool_use", call("tu2", "a")),
+            _response("tool_use", call("tu3a", "b"), call("tu3b", "a")),
+        ]
+    )
+
+    async def create(**kwargs):
+        return client.responses.pop(0)
+
+    client.create = create
+    monkeypatch.setattr(think_loop, "get_pool", lambda: table)
+    monkeypatch.setattr(think_loop, "get_client", lambda: client)
+    monkeypatch.setattr(think_loop, "load_memory", AsyncMock(return_value=[]))
+    monkeypatch.setattr(think_loop, "get_think_tool_schemas", lambda: [])
+    monkeypatch.setattr(think_loop, "execute_tool", titled)
+    monkeypatch.setattr(settings, "llm_cost_tracking", False)
+    await think_loop.run_think(str(SID), None, None, "UTC")
+    return table
+
+
+async def test_think_stuck_loop_answers_its_tool_calls(monkeypatch):
+    table = await _stuck_think_run(monkeypatch)
+
+    assert api_errors(reloaded(table.rows)) == []
+
+
+async def test_think_stuck_loop_stores_the_real_result_of_a_call_that_ran(monkeypatch):
+    table = await _stuck_think_run(monkeypatch)
+
+    answered = {
+        b["tool_use_id"]: b["content"]
+        for role, content in table.rows
+        if role == "user" and not isinstance(content, str)
+        for b in content
+    }
+    assert answered["tu3a"] == "made b"
+
+
+async def test_think_stuck_loop_writes_the_action_logs_of_its_last_batch(monkeypatch):
+    table = await _stuck_think_run(monkeypatch)
+
+    assert ("b", "made b") in table.action_logs
+
+
 # The context window never cuts between a tool_use and its result.
 
 
