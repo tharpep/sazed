@@ -180,7 +180,7 @@ class MemoryRecord:
                 "args": args,
                 "cls": c.cls if c else None,
                 "outward": c.outward if c else None,
-                "tainted": getattr(ctx, "tainted", False),
+                "tainted": ctx.tainted,
                 "decision": decision.verdict,
                 "reason": decision.reason,
                 "status": status,

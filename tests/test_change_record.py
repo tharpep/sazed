@@ -291,13 +291,13 @@ def run_batch(request, gateway):
 
     async def run(blocks, counts=None, *, session_type="chat", interactive=True):
         pool, counts = FakePool(), counts if counts is not None else Counter()
-        kwargs = {"session_type": session_type, "interactive": interactive}
+        ctx = loop._tool_context(SID, session_type, interactive, None)
         if request.param == "batch":
-            return await loop._execute_regular_tools(pool, SID, blocks, counts, 0, **kwargs)
+            return await loop._execute_regular_tools(pool, SID, blocks, counts, 0, ctx)
         return [
             item
             async for item in loop._execute_regular_tools_streaming(
-                pool, SID, blocks, counts, 0, **kwargs
+                pool, SID, blocks, counts, 0, ctx
             )
         ]
 
