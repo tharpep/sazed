@@ -140,7 +140,15 @@ async def hold(
                 tool,
                 payload["args_hash"],
             )
-            return str(twin)
+            if twin is not None:
+                return str(twin)
+            approval_id = await conn.fetchval(
+                "INSERT INTO approvals (kind, title, requested_by, payload)"
+                " VALUES ('held_action', $1, $2, $3::jsonb) RETURNING id",
+                f"{ctx.actor} wants to run {tool}",
+                f"{ctx.actor}:{ctx.session_id}",
+                _jsonb(payload),
+            )
         await conn.fetchval(
             _insert_row("held"), *_row_params(ctx, str(approval_id), tool, args, c, decision)
         )

@@ -29,11 +29,11 @@ async def release(approval: dict[str, Any]) -> ToolResult | None:
     try:
         if not await record_store.settle_held(approval_id, "released"):
             return None
-        result = await execute_tool(p["tool"], p["args"], ctx)
     except Exception:
         logger.exception("release of approval %s failed", approval_id)
         await _recover(approval_id)
         raise
+    result = await execute_tool(p["tool"], p["args"], ctx)
     if not result.ran:
         await _recover(approval_id)
         return result
