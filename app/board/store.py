@@ -1,12 +1,14 @@
 """Reads for the board: items with their job chains, and active jobs that have no item."""
 
 import json
+import uuid
+from datetime import datetime
 from typing import Any
 
+from app.board.autolink import UNMATCHED_BRANCHES
 from app.db import get_pool
 
-# A job chain is the item's job plus every follow-up under it (fix-ups, resumes, continues).
-_CHAINS = """
+_CHAIN_CTE = """
     WITH RECURSIVE chain AS (
         SELECT b.id AS item_id, b.job_id, 0 AS depth
         FROM backlog_items b
@@ -15,11 +17,17 @@ _CHAINS = """
         SELECT c.item_id, j.id, c.depth + 1
         FROM chain c JOIN jobs j ON j.parent_id = c.job_id
     )
+"""
+
+_CHAINS = (
+    _CHAIN_CTE
+    + """
     SELECT c.item_id, c.depth, j.id, j.status, j.title, j.kind, j.requested_by, j.params, j.meta,
            j.created_at, j.started_at, j.finished_at
     FROM chain c JOIN jobs j ON j.id = c.job_id
     ORDER BY c.item_id, c.depth, j.created_at
 """
+)
 
 _ACTIVE = ("queued", "running", "needs_approval", "needs_input", "paused")
 
@@ -47,6 +55,67 @@ async def items() -> list[dict[str, Any]]:
         list(OFF_BOARD),
     )
     return [dict(r) for r in rows]
+
+
+# pinned by test_last_moves_ignores_what_noise_moves and test_each_counted_source_feeds_moved_at
+MOVE_SOURCES = {
+    "events": "SELECT e.item_id, e.at FROM card_events e WHERE e.kind <> 'pr_link_ambiguous'",
+    "decided": (
+        "SELECT b.id, b.decided_at FROM backlog_items b WHERE b.status IN ('approved', 'done')"
+    ),
+    "jobs": """
+        SELECT c.item_id, t.moved_at
+        FROM chain c JOIN jobs j ON j.id = c.job_id
+        CROSS JOIN LATERAL (VALUES (j.created_at), (j.started_at), (j.finished_at)) AS t (moved_at)
+    """,
+    "pr_merged": """
+        SELECT b.id, s.merged_at
+        FROM backlog_items b
+        JOIN pr_snapshots s ON s.repo = lower(b.pr_repo) AND s.number = b.pr_number
+        UNION ALL
+        SELECT c.item_id, s.merged_at
+        FROM chain c
+        JOIN jobs j ON j.id = c.job_id
+        JOIN backlog_items b ON b.id = c.item_id
+        LEFT JOIN jobs r ON r.id = b.job_id
+        JOIN pr_snapshots s
+          ON s.repo = lower(COALESCE(j.params->>'repo', r.params->>'repo'))
+         AND s.number = CASE WHEN j.meta->>'pr_number' ~ '^[0-9]{1,9}$'
+                             THEN (j.meta->>'pr_number')::int END
+    """,
+    "sessions": """
+        SELECT a.card_id, a.last_heard_at
+        FROM agent_sessions a
+        WHERE a.card_id IS NOT NULL
+        UNION ALL
+        SELECT b.id, a.last_heard_at
+        FROM backlog_items b
+        JOIN agent_sessions a ON a.branch = b.session_branch
+        WHERE a.branch <> ALL($2::text[])
+    """,
+}
+
+_ARMS = " UNION ALL ".join(
+    f"SELECT item_id, moved_at FROM ({arm}) AS {name} (item_id, moved_at)"
+    for name, arm in MOVE_SOURCES.items()
+)
+
+MOVES = (
+    _CHAIN_CTE
+    + f"""
+    SELECT m.item_id, MAX(m.moved_at) AS moved_at
+    FROM ({_ARMS}) m
+    JOIN backlog_items b ON b.id = m.item_id AND b.status <> ALL($1::text[])
+    WHERE m.moved_at IS NOT NULL
+    GROUP BY m.item_id
+"""
+)
+
+
+async def last_moves() -> dict[uuid.UUID, datetime]:
+    """Each on-board card's newest move, by card id; a card that never moved is absent."""
+    rows = await get_pool().fetch(MOVES, list(OFF_BOARD), sorted(UNMATCHED_BRANCHES))
+    return {r["item_id"]: r["moved_at"] for r in rows}
 
 
 async def chains() -> dict[Any, list[dict[str, Any]]]:

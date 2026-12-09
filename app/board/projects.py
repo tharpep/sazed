@@ -2,9 +2,11 @@
 and the console use to keep them current."""
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from app.board import rollup, service
+from app.board import store as board_store
 from app.db import get_pool
 
 
@@ -39,6 +41,24 @@ async def _workstreams(project_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[dic
     return result
 
 
+async def _plan_saves(project_ids: list[uuid.UUID]) -> dict[uuid.UUID, datetime]:
+    rows = await get_pool().fetch(
+        """
+        SELECT p.project_id, MAX(v.created_at) AS saved_at
+        FROM plans p JOIN plan_versions v ON v.plan_id = p.id
+        WHERE p.project_id = ANY($1::uuid[])
+        GROUP BY p.project_id
+        """,
+        project_ids,
+    )
+    return {r["project_id"]: r["saved_at"] for r in rows}
+
+
+def _card_uuid(card: dict[str, Any]) -> uuid.UUID | None:
+    kind, _, raw = card["id"].partition(":")
+    return uuid.UUID(raw) if kind == "item" else None
+
+
 def _by_workstream(cards: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     result: dict[str, list[dict[str, Any]]] = {}
     for card in cards:
@@ -48,15 +68,29 @@ def _by_workstream(cards: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]
 
 
 async def _build(rows: list[dict[str, Any]], with_cards: bool) -> list[dict[str, Any]]:
-    streams = await _workstreams([r["id"] for r in rows])
+    ids = [r["id"] for r in rows]
+    streams = await _workstreams(ids)
     by_ws = _by_workstream(await service.cards(all_done=True))
+    moves = await board_store.last_moves()
+    plan_saves = await _plan_saves(ids)
+    now = datetime.now(UTC)
     result = []
     for row in rows:
         steps = rollup.workstreams(streams.get(row["id"], []), by_ws)
+        moved = [
+            moves[card_id]
+            for step in steps
+            for card in step["cards"]
+            if (card_id := _card_uuid(card)) in moves
+        ]
         if not with_cards:
             for step in steps:
                 step.pop("cards")
-        result.append(rollup.project(row, steps))
+        result.append(
+            rollup.project(
+                row, steps, now, plan_saved_at=plan_saves.get(row["id"]), card_moves=moved
+            )
+        )
     return result
 
 
