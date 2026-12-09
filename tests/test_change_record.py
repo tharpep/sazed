@@ -228,7 +228,7 @@ async def test_a_think_stuck_batch_records_every_call_that_ran(think_env, record
 
 
 @pytest.fixture(params=["batch", "streaming"])
-def run_batch(request):
+def run_batch(request, gateway):
     """Run blocks through _execute_regular_tools or its streaming twin; both must record alike."""
 
     async def run(blocks, counts=None, *, session_type="chat", interactive=True):
