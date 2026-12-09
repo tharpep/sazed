@@ -188,7 +188,7 @@ def test_every_suggested_branch_reads_back_to_its_card():
     for title in titles:
         card = _card(uuid.UUID(int=rng.getrandbits(128)))
         branch = autolink.suggested_branch(card["id"], title)
-        assert re.fullmatch(r"feature/[0-9a-f]{8}(-[a-z0-9-]{1,40})?", branch), branch
+        assert re.fullmatch(r"^feature/[0-9a-f]{8}(-[a-z0-9]+){0,3}$", branch), branch
         short = autolink.branch_id(branch)
         out = _choose(short=short, by_short=[card], by_branch=[])
         assert out.link == [card["id"]], (title, branch)
