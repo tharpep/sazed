@@ -1,9 +1,6 @@
 """Board and plan reads shaped for a chat tool result: reordered, trimmed and size-bounded.
 
-Ported from the api-gateway's MCP board tools (app/mcp_server.py) so Sazed's chat reads its own
-board in-process. The shapes match the gateway's, because the console validates the same cards
-(NeedsYouWidget, ProjectsWidget, PullRequestWidget) against sazed-frontend's card-schemas.json.
-Every function here takes the JSON form of a REST answer (`jsonable`), as the gateway did.
+Every function here takes the JSON form of a REST answer (`jsonable`).
 """
 
 import json

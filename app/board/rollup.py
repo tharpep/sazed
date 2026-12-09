@@ -130,12 +130,10 @@ def headline(project: dict[str, Any], steps: list[dict[str, Any]]) -> str:
 StepHomes = dict[str, tuple[str, str]]
 
 _READY_STEPS = (_NEXT, _IN_FLIGHT, _NEEDS_ME)
-_APPROVAL_COUNTS_ON = (_PLANNED, _BLOCKED)
 
 
 def step_homes(projects: list[dict[str, Any]]) -> StepHomes:
-    """Each step's id to its project's card tier and its own status. A project that is not
-    active-tier (parked, paused, done or dropped) parks its cards."""
+    """Each step's id to its card tier (parked unless its project is active-tier) and status."""
     return {
         step["id"]: ("active" if p["tier"] == "active" else "parked", step["status"])
         for p in projects
@@ -152,7 +150,7 @@ def card_tier_and_ready(card: dict[str, Any], homes: StepHomes) -> dict[str, Any
     if home is None or status in _READY_STEPS:
         return {"tier": tier, "ready": True}
     approved = card["plan_approval"] is not None
-    return {"tier": tier, "ready": approved and status in _APPROVAL_COUNTS_ON}
+    return {"tier": tier, "ready": approved and status == _PLANNED}
 
 
 def project(

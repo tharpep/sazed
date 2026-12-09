@@ -8,9 +8,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from app.board import projects, rollup, service, stages, views
 from app.board import tools as board_tools
+from app.routers import board as router
 
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
 APPROVAL = {"at": NOW, "by": "pryce", "plan": "p1", "version": 1, "section": None}
@@ -111,6 +114,12 @@ def test_an_approved_card_whose_plan_changed_on_a_planned_step_is_ready():
     steps = [_ws(1), _ws(2)]
     card = _card(ws=steps[1], approval=APPROVAL | {"changed_since": True})
     assert _verdict(card, steps)["ready"] is True
+
+
+def test_an_approved_card_on_a_blocked_step_is_not_ready():
+    first, second = _first_blocks_second()
+    card = _card(ws=second, approval=APPROVAL | {"changed_since": False})
+    assert _verdict(card, [first, second])["ready"] is False
 
 
 @pytest.mark.parametrize("state", ["done", "dropped"])
@@ -293,3 +302,15 @@ def test_a_large_next_column_stays_under_the_result_bound():
     assert views.result_chars(out) <= views.RESULT_CHARS
     assert len(out["cards"]) + out["cards_omitted"] == 200
     assert out["not_ready"] == 200
+
+
+def test_get_board_returns_the_projects_board_shape():
+    app = FastAPI()
+    app.include_router(router.router, prefix="/board")
+    card = {"id": "item:a", "stage": "next", "tier": "active", "ready": True, "moved_at": None}
+    shape = service.board([card]) | {"next_ready": 1}
+    with patch.object(projects, "board", AsyncMock(return_value=shape)):
+        body = TestClient(app).get("/board").json()
+    assert body["next_ready"] == 1
+    assert body["counts"]["next"] == 1
+    assert (body["cards"][0]["tier"], body["cards"][0]["ready"]) == ("active", True)
