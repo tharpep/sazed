@@ -15,8 +15,8 @@ from app.migrations import run_migrations
 ENV_VAR = "TEST_DATABASE_URL"
 
 _RESET = (
-    "TRUNCATE dispatch_rows, dispatch_plans, dispatch_heartbeats, change_record"
-    " RESTART IDENTITY CASCADE"
+    "TRUNCATE dispatch_rows, dispatch_plans, dispatch_heartbeats, change_record, approvals,"
+    " pending_actions, automations RESTART IDENTITY CASCADE"
 )
 
 
