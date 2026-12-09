@@ -7,7 +7,7 @@ import re
 import uuid
 from typing import Any, Literal
 
-from app.abilities import Classification
+from app.abilities import CLASSIFICATIONS, Classification
 from app.agent.context import ToolContext
 from app.db import get_pool
 from app.policy import Decision
@@ -39,6 +39,7 @@ def held_payload(
         "run_id": ctx.run_id,
         "interactive": ctx.interactive,
         "reason": decision.reason,
+        "tainted": ctx.tainted,
     }
 
 
@@ -46,8 +47,8 @@ def _insert_row(status: str) -> str:
     return (
         "INSERT INTO change_record"
         " (actor, session_id, run_id, interactive, approval_id, tool, args, ability, class,"
-        " outward, decision, reason, status)"
-        " VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12,"
+        " outward, decision, reason, tainted, status)"
+        " VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13,"
         f" '{status}') RETURNING id"
     )
 
@@ -73,6 +74,7 @@ def _row_params(
         c.outward if c else None,
         decision.verdict,
         decision.reason,
+        ctx.tainted,
     )
 
 
@@ -87,6 +89,23 @@ async def open_row(
     return await get_pool().fetchval(
         _insert_row("checked"), *_row_params(ctx, ctx.approval, tool, args, c, decision)
     )
+
+
+async def run_tainted(run_id: str | None) -> bool:
+    """True when a call that read outside content ran in this run; True when it cannot tell."""
+    if run_id is None:
+        return False
+    names = sorted(name for name, c in CLASSIFICATIONS.items() if c.taints)
+    try:
+        return await get_pool().fetchval(
+            "SELECT EXISTS (SELECT 1 FROM change_record WHERE run_id = $1"
+            " AND tool = ANY($2::text[]) AND status NOT IN ('held', 'denied', 'expired'))",
+            run_id,
+            names,
+        )
+    except Exception:
+        logger.warning("run %s could not be checked for taint", run_id, exc_info=True)
+        return True
 
 
 async def close_row(

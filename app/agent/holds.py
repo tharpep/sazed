@@ -24,7 +24,12 @@ async def release(approval: dict[str, Any]) -> ToolResult | None:
     approval_id = str(approval["id"])
     p = approval["payload"]
     ctx = ToolContext(
-        p["actor"], p["session_id"], p["run_id"], p["interactive"], approval=approval_id
+        p["actor"],
+        p["session_id"],
+        p["run_id"],
+        p["interactive"],
+        approval=approval_id,
+        tainted=p.get("tainted", False),
     )
     try:
         if not await record_store.settle_held(approval_id, "released"):

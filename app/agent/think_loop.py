@@ -1,6 +1,7 @@
 """Think loop — autonomous proactive reasoning cycle."""
 
 import asyncio
+import dataclasses
 import json
 import logging
 import time
@@ -25,6 +26,7 @@ from app.agent.session import compress_context
 from app.agent.tools import execute_tool, get_think_tool_schemas
 from app.config import settings
 from app.db import get_pool
+from app.record import store as record_store
 
 logger = logging.getLogger(__name__)
 
@@ -278,6 +280,7 @@ async def _run_think_held(
             tool_blocks = [b for b in response.content if b.type == "tool_use"]
             logger.debug(f"  think turn {turn}: tool calls → {[b.name for b in tool_blocks]}")
 
+            ctx = dataclasses.replace(ctx, tainted=await record_store.run_tainted(ctx.run_id))
             raw_results = await asyncio.gather(
                 *[execute_tool(b.name, b.input, ctx) for b in tool_blocks]
             )

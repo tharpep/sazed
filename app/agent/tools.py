@@ -3391,6 +3391,10 @@ def label_past_chats(body: Any) -> Any:
     return {**body, "results": results}
 
 
+_NOTIFICATION_RICH_FIELDS = ("url", "url_title", "document")
+_NOTIFICATION_MESSAGE_CHARS = 1024
+
+
 def check_call(name: str, args: dict[str, Any], ctx: ToolContext) -> Decision:
     """The policy verdict for one tool call; pure, no database."""
     if name not in _tool_index:
@@ -3404,10 +3408,23 @@ def check_call(name: str, args: dict[str, Any], ctx: ToolContext) -> Decision:
             interactive=ctx.interactive,
             cls=c.cls if c else None,
             outward=c.outward if c else False,
-            tainted=False,
+            egress=c.egress if c else False,
+            tainted=ctx.tainted,
             in_sensitive_tools=name in settings.sensitive_tools,
         )
     )
+
+
+def downgrade_notification(args: dict[str, Any]) -> dict[str, Any]:
+    """Fold a notification's link and document into its message, cut to Pushover's 1024."""
+    if not any(k in args for k in _NOTIFICATION_RICH_FIELDS):
+        return args
+    moved = [args[k] for k in ("url_title", "url", "document") if args.get(k)]
+    message = "\n\n".join([args.get("message", ""), *moved])
+    if len(message) > _NOTIFICATION_MESSAGE_CHARS:
+        message = message[: _NOTIFICATION_MESSAGE_CHARS - 1] + "…"
+    kept = {k: v for k, v in args.items() if k not in _NOTIFICATION_RICH_FIELDS}
+    return {**kept, "message": message}
 
 
 def parks_in_chat(ctx: ToolContext) -> bool:
@@ -3468,6 +3485,8 @@ async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> Too
         return await _dispatch(name, args)
     c = abilities.classification(name)
     decision = check_call(name, args, ctx)
+    if ctx.tainted and name == "send_notification":
+        args = downgrade_notification(args)
     if decision.verdict == "allow" and c is not None and c.cls == "read" and not c.taints:
         return await _dispatch(name, args)
     if decision.verdict == "pause" and ctx.approval is None and not parks_in_chat(ctx):
