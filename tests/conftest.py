@@ -363,6 +363,7 @@ def held_pushes(monkeypatch) -> AsyncMock:
     """Every phone push a held action sends, captured; nothing reaches the gateway."""
     push = AsyncMock(return_value=True)
     monkeypatch.setattr(tools, "notify_simple", push)
+    tools._push_tasks.clear()
     return push
 
 

@@ -3475,7 +3475,7 @@ def _error_result(msg: str) -> ToolResult:
     return ToolResult(content=msg, status="error", error=msg, duration_ms=0, ran=False)
 
 
-_push_tasks: set[asyncio.Task] = set()  # strong refs so a push isn't garbage-collected
+_push_tasks: set[asyncio.Task] = set()
 
 
 async def _push_held(name: str, ctx: ToolContext) -> None:
