@@ -166,10 +166,13 @@ def test_a_closed_card_on_the_same_branch_is_silent():
     assert _choose(by_branch=[_card(status="done")]).notes() == []
 
 
-def test_the_slug_is_cut_on_a_word_edge():
+def test_the_slug_keeps_three_words_within_the_character_limit():
     title = "Link pull requests to their board cards automatically on open"
-    assert autolink.slug(title) == "link-pull-requests-to-their-board-cards"
+    assert autolink.slug(title) == "link-pull-requests"
+    assert autolink.slug("a-b-c-d") == "a-b-c"
     assert autolink.slug("x" * 60) == "x" * 40
+    assert autolink.slug("a" * 20 + " " + "b" * 20 + " c") == "a" * 20
+    assert autolink.slug("") == ""
     assert autolink.slug("Café déjà vu!") == "cafe-deja-vu"
     assert autolink.suggested_branch(A, "日本語") == "feature/3fa9c1b2"
 
@@ -191,6 +194,27 @@ def test_every_suggested_branch_reads_back_to_its_card():
         assert out.link == [card["id"]], (title, branch)
 
 
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Suggested branches pass branch-gate: cap the slug at three words",
+        "Café déjà vu: naïve Zoë über résumé",
+        "日本語のタイトル",
+        "!!! ??? ---",
+        "",
+        "Fix typo",
+        "Bump 2 to 3 and 4 to 5 in 2026",
+        "12345 67890 11121 31415",
+        "x" * 200,
+    ],
+)
+def test_suggested_branch_matches_the_branch_gate_format(title):
+    """Pins ai-context's branch-gate format: the 8-hex id plus at most three slug words."""
+    assert re.fullmatch(
+        r"feature/[0-9a-f]{8}(-[a-z0-9]+){0,3}", autolink.suggested_branch(A, title)
+    )
+
+
 def test_the_server_actor_is_barred_from_the_api():
     assert not re.match(events.ACTOR, events.SERVER_ACTOR)
     assert {"pr_linked", "pr_link_ambiguous"} <= set(events.KINDS)
@@ -204,5 +228,5 @@ async def test_post_backlog_returns_the_suggested_branch():
         patch.object(router.store, "find_duplicate", AsyncMock(return_value=None)),
     ):
         out = await router.create_item(body)
-    assert out["suggested_branch"] == "feature/3fa9c1b2-link-prs-to-cards"
+    assert out["suggested_branch"] == "feature/3fa9c1b2-link-prs-to"
     assert autolink.branch_id(out["suggested_branch"]) == str(A)[:8]

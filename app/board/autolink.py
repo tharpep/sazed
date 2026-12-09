@@ -22,6 +22,7 @@ BODY_LIMIT = 8000
 MAX_CARD_LINES = 10
 BRANCH_LIMIT = 255
 SLUG_LIMIT = 40
+SLUG_WORDS = 3
 
 UNMATCHED_BRANCHES = frozenset({"main", "master"})
 
@@ -65,12 +66,10 @@ def branch_id(branch: str | None) -> str | None:
 def slug(title: str) -> str:
     ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
     s = _NOT_SLUG.sub("-", ascii_title.lower()).strip("-")
-    if len(s) <= SLUG_LIMIT:
-        return s
-    cut = s[:SLUG_LIMIT]
-    if s[SLUG_LIMIT] != "-" and "-" in cut:
-        cut = cut.rsplit("-", 1)[0]
-    return cut.strip("-")
+    words = s.split("-")[:SLUG_WORDS]
+    while len(words) > 1 and len("-".join(words)) > SLUG_LIMIT:
+        words.pop()
+    return "-".join(words)[:SLUG_LIMIT]
 
 
 def suggested_branch(item_id: uuid.UUID | str, title: str) -> str:
