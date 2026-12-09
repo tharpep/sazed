@@ -558,13 +558,15 @@ async def _execute_regular_tools(
             f"  turn {turn}: {block.name} {tool_result.status} in "
             f"{tool_result.duration_ms}ms, {len(tool_result.content)} chars"
         )
-        log_coros.append(pool.execute(
-            """INSERT INTO action_logs
-                   (session_id, tool_name, input, output, status, error_message, duration_ms)
-               VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)""",
-            sid, block.name, json.dumps(block.input), tool_result.content,
-            tool_result.status, tool_result.error, tool_result.duration_ms,
-        ))
+        # pinned by test_a_held_automation_batch_writes_no_action_log
+        if tool_result.status != "held":
+            log_coros.append(pool.execute(
+                """INSERT INTO action_logs
+                       (session_id, tool_name, input, output, status, error_message, duration_ms)
+                   VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)""",
+                sid, block.name, json.dumps(block.input), tool_result.content,
+                tool_result.status, tool_result.error, tool_result.duration_ms,
+            ))
         results.append((block, tool_result))
 
     await asyncio.gather(*log_coros)
@@ -625,13 +627,16 @@ async def _execute_regular_tools_streaming(
                 f"  turn {turn}: {block.name} {tool_result.status} in "
                 f"{tool_result.duration_ms}ms, {len(tool_result.content)} chars"
             )
-            await pool.execute(
-                """INSERT INTO action_logs
-                       (session_id, tool_name, input, output, status, error_message, duration_ms)
-                   VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)""",
-                sid, block.name, json.dumps(block.input), tool_result.content,
-                tool_result.status, tool_result.error, tool_result.duration_ms,
-            )
+            # pinned by test_a_held_automation_batch_writes_no_action_log
+            if tool_result.status != "held":
+                await pool.execute(
+                    """INSERT INTO action_logs
+                           (session_id, tool_name, input, output, status, error_message,
+                            duration_ms)
+                       VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)""",
+                    sid, block.name, json.dumps(block.input), tool_result.content,
+                    tool_result.status, tool_result.error, tool_result.duration_ms,
+                )
             yield block, tool_result, None
 
         if stuck and pending:

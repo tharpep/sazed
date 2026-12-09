@@ -1,5 +1,6 @@
 """Card c0209fa4, slices 3 and 5: the check holds a pause and approve releases it; taint pauses."""
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -610,6 +611,198 @@ async def test_a_failed_hold_runs_nothing(monkeypatch, gateway, memory_record):
     assert memory_record.rows == []
 
 
+async def test_a_think_hold_pushes_once_without_the_call(gateway, memory_record, held_pushes):
+    """A new think hold sends one permission push that names the tool and leaks nothing else."""
+    private = {"to": "x@secret.example", "subject": "private subject", "body": "private body"}
+    await tools.execute_tool("send_email", private, THINK)
+    await asyncio.sleep(0)
+    held_pushes.assert_awaited_once()
+    kind, title, body = held_pushes.await_args.args
+    assert (kind, title) == ("permission", "Held: send_email")
+    assert body == "think is waiting for your approval in the console."
+    sent = json.dumps(held_pushes.await_args.args) + json.dumps(held_pushes.await_args.kwargs)
+    approval = memory_record.approvals[_the_one_approval(memory_record)]["payload"]
+    for secret in (*private.values(), approval["args_hash"], _the_one_approval(memory_record)):
+        assert secret not in sent
+
+
+async def test_a_second_hold_of_the_same_call_pushes_nothing(gateway, memory_record, held_pushes):
+    """The pending twin of a held call returns its approval and sends no second push."""
+    first = await tools.execute_tool("send_email", EMAIL, THINK)
+    second = await tools.execute_tool("send_email", EMAIL, THINK)
+    await asyncio.sleep(0)
+    assert first.content == second.content
+    assert memory_record.holds == [_the_one_approval(memory_record)]
+    held_pushes.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("gateway down"), None])
+async def test_a_failed_push_leaves_the_call_held(gateway, memory_record, held_pushes, failure):
+    """A push that raises or is refused neither fails nor undoes the hold."""
+    if failure:
+        held_pushes.side_effect = failure
+    else:
+        held_pushes.return_value = False
+    result = await tools.execute_tool("send_email", EMAIL, THINK)
+    await asyncio.sleep(0)
+    held_pushes.assert_awaited_once()
+    assert (result.status, result.ran) == ("held", False)
+    assert [r["status"] for r in memory_record.rows] == ["held"]
+    assert memory_record.approvals[_the_one_approval(memory_record)]["status"] == "pending"
+    gateway.assert_not_awaited()
+
+
+async def test_a_push_that_never_returns_does_not_delay_the_held_result(
+    gateway, memory_record, held_pushes
+):
+    """The push runs in the background, so a hung gateway cannot hold up the tool call."""
+
+    async def hang(*args):
+        await asyncio.Event().wait()
+
+    held_pushes.side_effect = hang
+    result = await asyncio.wait_for(tools.execute_tool("send_email", EMAIL, THINK), timeout=1)
+    assert result.status == "held"
+    await asyncio.sleep(0)
+    held_pushes.assert_awaited_once()
+    [hung] = [task for task in tools._push_tasks if not task.done()]
+    hung.cancel()
+    await asyncio.gather(hung, return_exceptions=True)
+    await asyncio.sleep(0)
+    assert hung not in tools._push_tasks
+
+
+async def test_a_non_interactive_chat_hold_pushes(gateway, memory_record, held_pushes):
+    """Chat with nobody at the console holds like think does and says so on the phone."""
+    await tools.execute_tool("send_email", EMAIL, ToolContext("chat", str(SID), None, False))
+    await asyncio.sleep(0)
+    held_pushes.assert_awaited_once()
+    assert held_pushes.await_args.args[2].startswith("chat is waiting")
+
+
+async def test_an_automation_hold_pushes_nothing_from_the_tool(gateway, memory_record, held_pushes):
+    """The runner alerts once per run, so a held automation call sends no push of its own."""
+    await tools.execute_tool("send_email", EMAIL, AUTOMATION)
+    await asyncio.sleep(0)
+    assert [r["status"] for r in memory_record.rows] == ["held"]
+    held_pushes.assert_not_awaited()
+
+
+async def test_a_run_held_on_actions_alerts_once_naming_them(
+    gateway, memory_record, held_pushes, settle_run, monkeypatch
+):
+    """The run's one alert lists the tools held in its session, in the order they were held."""
+    alerts = AsyncMock(return_value=True)
+    monkeypatch.setattr(runner, "notify_simple", alerts)
+    monkeypatch.setattr(settings, "automation_alerts", True)
+    monkeypatch.setattr(run_store, "finish_run", AsyncMock())
+
+    async def prompt(automation):
+        await tools.execute_tool("send_email", EMAIL, AUTOMATION)
+        await tools.execute_tool("add_issue_comment", COMMENT, AUTOMATION)
+        await tools.execute_tool("send_email", EMAIL, AUTOMATION)
+        return "needs_approval", "held", SID
+
+    monkeypatch.setattr(runner, "_run_prompt", prompt)
+    action = {"type": "sazed_prompt"}
+    automation = {"id": uuid.uuid4(), "name": "Brief", "outputs": {}, "action": action}
+    await runner._execute(automation, uuid.uuid4())
+    await asyncio.sleep(0)
+    alerts.assert_awaited_once()
+    kind, title, body = alerts.await_args.args[:3]
+    assert (kind, title) == ("permission", "Needs approval: Brief")
+    assert body == "Held for your approval: send_email, add_issue_comment"
+    held_pushes.assert_not_awaited()
+
+
+async def test_a_held_automation_batch_writes_no_action_log(batch, memory_record):
+    """A held call is not an error: its action_logs row would show in Activity as one."""
+    results, pool = await batch(
+        [_block("send_email", EMAIL)], session_type="automation", interactive=True
+    )
+    assert [r.status for r in results] == ["held"]
+    assert [sql for sql, _ in pool.calls if "INSERT INTO action_logs" in sql] == []
+
+
+async def test_a_held_think_call_writes_no_action_log(
+    monkeypatch, think_env, gateway, memory_record
+):
+    """Think logs the calls that ran, not the one it held."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
+    think_env(_reply("tool_use", _block("create_file", FILE)), _END)
+    pool = SpyPool()
+    monkeypatch.setattr(think_loop, "get_pool", lambda: pool)
+    await think_loop.run_think(None, "morning", None, None)
+    assert [r["status"] for r in memory_record.rows] == ["held"]
+    assert [sql for sql, _ in pool.calls if "INSERT INTO action_logs" in sql] == []
+
+
+async def test_a_ran_call_still_writes_its_action_log(batch, gateway, memory_record):
+    """The held-call skip leaves a call that ran logged."""
+    results, pool = await batch([_block("get_events", {})], session_type="chat", interactive=True)
+    assert [r.status for r in results] == ["success"]
+    assert len([sql for sql, _ in pool.calls if "INSERT INTO action_logs" in sql]) == 1
+
+
+class ListPool:
+    """A pool whose approvals SELECT answers with the given rows, as asyncpg would."""
+
+    def __init__(self, rows: list[dict]) -> None:
+        self.rows = rows
+
+    async def fetch(self, sql, *args):
+        return self.rows if sql.lstrip().startswith("SELECT id, kind") else []
+
+
+async def test_the_pending_list_carries_a_held_actions_tool_actor_reason_and_args(
+    router, monkeypatch
+):
+    """GET /approvals gives a held_action row what the console's detail panel shows."""
+    decision = Decision("pause", "send_email needs confirmation")
+    held = {
+        "id": APPROVAL,
+        "kind": "held_action",
+        "title": "think wants to run send_email",
+        "requested_by": f"think:{SID}",
+        "status": "pending",
+        "created_at": "2026-12-09T09:00:00Z",
+        "expires_at": "2026-12-10T09:00:00Z",
+        "decided_at": None,
+        "payload": json.dumps(store.held_payload(THINK, "send_email", EMAIL, decision)),
+    }
+    step = {**held, "id": OTHER_SID, "kind": "agent_step", "payload": None}
+    monkeypatch.setattr(db, "_pool", ListPool([held, step]))
+    body = (await router.get("/approvals?status=pending")).json()["approvals"]
+    first, second = body
+    assert first["id"] == str(APPROVAL)
+    assert (first["tool"], first["actor"], first["args"]) == ("send_email", "think", EMAIL)
+    assert first["reason"] == "send_email needs confirmation"
+    assert (first["created_at"], first["expires_at"]) == (held["created_at"], held["expires_at"])
+    assert "payload" not in first
+    assert not {"tool", "actor", "reason", "args", "payload"} & second.keys()
+
+
+async def test_an_older_held_payload_missing_keys_does_not_fail_the_list(router, monkeypatch):
+    """A held_action whose payload lacks keys lists with those fields empty, not as a 500."""
+    old = {
+        "id": APPROVAL,
+        "kind": "held_action",
+        "title": "think wants to run send_email",
+        "requested_by": f"think:{SID}",
+        "status": "pending",
+        "created_at": "2026-12-09T09:00:00Z",
+        "expires_at": "2026-12-10T09:00:00Z",
+        "decided_at": None,
+        "payload": json.dumps({"tool": "send_email", "actor": "think"}),
+    }
+    monkeypatch.setattr(db, "_pool", ListPool([old]))
+    response = await router.get("/approvals?status=pending")
+    assert response.status_code == 200
+    [listed] = response.json()["approvals"]
+    assert (listed["tool"], listed["actor"]) == ("send_email", "think")
+    assert (listed["reason"], listed["args"]) == (None, None)
+
+
 async def test_an_automation_batch_holds_and_never_parks(batch, memory_record):
     """An automation batch with interactive on holds send_email and writes no pending_actions."""
     results, pool = await batch(
@@ -848,9 +1041,12 @@ async def test_hold_inserts_the_approval_then_the_held_row_in_one_transaction(mo
     monkeypatch.setattr(db, "_pool", pool)
     decision = Decision("pause", "send_email needs confirmation")
     held = await store.hold(THINK, "send_email", EMAIL, classification("send_email"), decision)
-    assert held == str(APPROVAL)
-    [(begin, _), (sql1, params1), (sql2, params2), (end, _)] = pool.calls
+    assert held == store.HeldCall(str(APPROVAL), is_new=True)
+    [(begin, _), (lock, lock_params), (sql1, params1), (sql2, params2), (end, _)] = pool.calls
     assert (begin, end) == ("BEGIN", "COMMIT")
+    assert lock.startswith("SELECT pg_advisory_xact_lock(hashtextextended(")
+    assert "coalesce($1::text, '')" in lock
+    assert lock_params == (str(SID), "send_email", store.args_hash(EMAIL))
     assert sql1.startswith("INSERT INTO approvals")
     assert _written(sql1, params1, "held_action")
     title = "think wants to run send_email"
@@ -1548,7 +1744,7 @@ async def test_hold_writes_the_taint_to_the_row_and_the_payload(monkeypatch, tai
     ctx = ToolContext("think", str(SID), "run-1", False, tainted=tainted)
     pause = Decision("pause", "r")
     await store.hold(ctx, "fetch_url", PAGE, classification("fetch_url"), pause)
-    [(_, _), (sql1, params1), (sql2, params2), (_, _)] = pool.calls
+    [(_, _), (_, _), (sql1, params1), (sql2, params2), (_, _)] = pool.calls
     assert _param_for(sql2, params2, "tainted") is tainted
     payload = next(p for p in params1 if isinstance(p, str) and p.startswith("{"))
     assert json.loads(payload)["tainted"] is tainted
@@ -1590,8 +1786,9 @@ async def test_a_think_taint_lasts_the_reading_run_and_the_next_two(
     """After a run that read email, the same context holds fetch_url in its next two runs."""
     think_env(_reply("tool_use", _block("get_email", INBOX, "t1")), _END)
     await think_loop.run_think(None, "morning", None, None)
-    for _ in range(3):
-        think_env(_reply("tool_use", _block("fetch_url", PAGE, "t2")), _END)
+    for page in range(3):
+        fetch = _block("fetch_url", {"url": f"https://example.com/{page}"}, "t2")
+        think_env(_reply("tool_use", fetch), _END)
         await think_loop.run_think(None, "morning", None, None)
     assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
         ("get_email", "done"),

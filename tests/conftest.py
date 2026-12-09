@@ -5,11 +5,12 @@ import asyncio
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.abilities import classification
-from app.agent import carry, conversation, writer
+from app.agent import carry, conversation, tools, writer
 from app.learning import store
 from app.record import store as record_store
 
@@ -195,17 +196,25 @@ class MemoryRecord:
     async def close_row(self, row_id: int, status: str, result_summary: str | None) -> None:
         self.rows[row_id - 1].update(status=status, result_summary=result_summary)
 
-    async def hold(self, ctx, tool: str, args: dict, c, decision) -> str:
+    async def hold(self, ctx, tool: str, args: dict, c, decision) -> record_store.HeldCall:
+        payload = record_store.held_payload(ctx, tool, args, decision)
+        for twin_id, twin in self.approvals.items():
+            if (
+                twin["kind"] == "held_action"
+                and twin["status"] == "pending"
+                and all(twin["payload"][k] == payload[k] for k in ("session_id", "tool", "args"))
+            ):
+                return record_store.HeldCall(twin_id, is_new=False)
         approval_id = str(uuid.uuid4())
         self.approvals[approval_id] = {
             "kind": "held_action",
             "status": "pending",
             "consumed": False,
-            "payload": record_store.held_payload(ctx, tool, args, decision),
+            "payload": payload,
         }
         self._add(ctx, tool, args, c, decision, "held", approval_id)
         self.holds.append(approval_id)
-        return approval_id
+        return record_store.HeldCall(approval_id, is_new=True)
 
     async def consume_approval(
         self, approval: str, tool: str, args: dict, session_id: str | None, actor: str | None = None
@@ -263,6 +272,17 @@ class MemoryRecord:
             and row["status"] not in ("held", "denied", "expired")
             and getattr(classification(row["tool"]), "taints", False)
             for row in self.rows
+        )
+
+    async def held_tools(self, session_id: str) -> list[str]:
+        return list(
+            dict.fromkeys(
+                a["payload"]["tool"]
+                for a in self.approvals.values()
+                if a["kind"] == "held_action"
+                and a["status"] == "pending"
+                and a["payload"]["session_id"] == session_id
+            )
         )
 
     async def held_count(self, session_id: str) -> int:
@@ -332,9 +352,19 @@ def memory_record(request, monkeypatch):
     mem = MemoryRecord()
     monkeypatch.setattr(record_store, "open_row", mem.open_row)
     monkeypatch.setattr(record_store, "close_row", mem.close_row)
-    for name in ("hold", "consume_approval", "settle_held", "held_count", "run_tainted"):
+    held = ("hold", "consume_approval", "settle_held", "held_count", "held_tools", "run_tainted")
+    for name in held:
         monkeypatch.setattr(record_store, name, getattr(mem, name))
     return mem
+
+
+@pytest.fixture(autouse=True)
+def held_pushes(monkeypatch) -> AsyncMock:
+    """Every phone push a held action sends, captured; nothing reaches the gateway."""
+    push = AsyncMock(return_value=True)
+    monkeypatch.setattr(tools, "notify_simple", push)
+    tools._push_tasks.clear()
+    return push
 
 
 @pytest.fixture

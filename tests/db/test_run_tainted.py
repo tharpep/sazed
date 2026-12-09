@@ -146,7 +146,7 @@ async def test_open_row_writes_tainted_true(pool):
 
 
 async def test_hold_writes_tainted_true_to_the_row_and_the_payload(pool):
-    approval_id = await store.hold(_ctx(tainted=True), "fetch_url", {}, None, PAUSE)
+    approval_id = (await store.hold(_ctx(tainted=True), "fetch_url", {}, None, PAUSE)).approval_id
 
     row = await pool.fetchrow(
         "SELECT tainted FROM change_record WHERE approval_id = $1", approval_id

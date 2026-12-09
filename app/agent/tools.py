@@ -32,6 +32,7 @@ from app.jobs import tools as job_tools
 from app.jobs.tools import JOB_TOOL_NAMES
 from app.config import settings
 from app.http_client import get_client
+from app.notices import notify_simple
 from app.notes import tools as notes_tools
 from app.notes.tools import NOTES_TOOL_NAMES
 from app.policy import Decision, ToolCall, decide
@@ -3474,6 +3475,18 @@ def _error_result(msg: str) -> ToolResult:
     return ToolResult(content=msg, status="error", error=msg, duration_ms=0, ran=False)
 
 
+_push_tasks: set[asyncio.Task] = set()
+
+
+async def _push_held(name: str, ctx: ToolContext) -> None:
+    """Tell the phone a call is held; the title names the tool and nothing else of the call."""
+    try:
+        body = f"{ctx.actor} is waiting for your approval in the console."
+        await notify_simple("permission", f"Held: {name}", body)
+    except Exception:
+        logger.warning("held-action push for %s failed", name, exc_info=True)
+
+
 async def _hold(
     name: str,
     args: dict[str, Any],
@@ -3482,14 +3495,18 @@ async def _hold(
     decision: Decision,
 ) -> ToolResult:
     try:
-        approval_id = await store.hold(ctx, name, args, c, decision)
+        held = await store.hold(ctx, name, args, c, decision)
     except Exception:
         logger.exception("held action for %s could not be written", name)
         return _error_result("The change record is unavailable, so the tool was not run.")
+    if held.is_new and ctx.actor != "automation":
+        task = asyncio.create_task(_push_held(name, ctx))
+        _push_tasks.add(task)
+        task.add_done_callback(_push_tasks.discard)
     return ToolResult(
         content=(
             f"Held for Pryce: {name} has not run. It runs once if he approves it "
-            f"(approval {approval_id}). Do not call it again in this run."
+            f"(approval {held.approval_id}). Do not call it again in this run."
         ),
         status="held",
         error=None,

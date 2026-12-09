@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import uuid
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from app.abilities import CLASSIFICATIONS, Classification
 from app.agent.context import ToolContext
@@ -16,6 +16,11 @@ logger = logging.getLogger(__name__)
 
 SUMMARY_CHARS = 300
 _NUL_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")
+
+
+class HeldCall(NamedTuple):
+    approval_id: str
+    is_new: bool
 
 
 def _jsonb(value: Any) -> str:
@@ -133,10 +138,17 @@ async def hold(
     args: dict[str, Any],
     c: Classification | None,
     decision: Decision,
-) -> str:
-    """Hold a call for Pryce in one transaction, or return the id of its pending twin."""
+) -> HeldCall:
+    """Hold a call for Pryce in one transaction, or return its pending twin (not new)."""
     payload = held_payload(ctx, tool, args, decision)
     async with get_pool().acquire() as conn, conn.transaction():
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended("
+            "coalesce($1::text, '') || ':' || $2::text || ':' || $3::text, 0))",
+            ctx.session_id,
+            tool,
+            payload["args_hash"],
+        )
         approval_id = await conn.fetchval(
             "INSERT INTO approvals (kind, title, requested_by, payload)"
             " SELECT 'held_action', $1::text, $2::text, $3::jsonb"
@@ -162,7 +174,7 @@ async def hold(
                 payload["args_hash"],
             )
             if twin is not None:
-                return str(twin)
+                return HeldCall(str(twin), is_new=False)
             approval_id = await conn.fetchval(
                 "INSERT INTO approvals (kind, title, requested_by, payload)"
                 " VALUES ('held_action', $1, $2, $3::jsonb) RETURNING id",
@@ -173,7 +185,7 @@ async def hold(
         await conn.fetchval(
             _insert_row("held"), *_row_params(ctx, str(approval_id), tool, args, c, decision)
         )
-    return str(approval_id)
+    return HeldCall(str(approval_id), is_new=True)
 
 
 async def consume_approval(
@@ -225,6 +237,17 @@ async def held_count(session_id: str) -> int:
         " AND payload->>'session_id' = $1",
         session_id,
     )
+
+
+async def held_tools(session_id: str) -> list[str]:
+    """The tools of one session's pending held actions, each once, oldest first."""
+    rows = await get_pool().fetch(
+        "SELECT payload->>'tool' AS tool FROM approvals WHERE kind = 'held_action'"
+        " AND status = 'pending' AND payload->>'session_id' = $1"
+        " GROUP BY payload->>'tool' ORDER BY min(created_at)",
+        session_id,
+    )
+    return [r["tool"] for r in rows]
 
 
 async def reopen_held(approval_id: str) -> bool:
