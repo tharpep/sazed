@@ -1,4 +1,4 @@
-"""Card c0209fa4, slice 1: every call that is not a GET leaves a change_record row."""
+"""Card c0209fa4, slice 1: a call that runs through execute_tool leaves a change_record row."""
 
 import asyncio
 import json
@@ -75,8 +75,11 @@ async def test_a_write_leaves_one_row_with_its_caller_and_outcome(gateway, recor
             "run_id": None,
             "interactive": True,
             "approval": None,
+            "ability": "calendar",
             "tool": "create_event",
             "args": EVENT,
+            "cls": "reversible",
+            "outward": False,
             "status": "done",
             "result_summary": result.content[:300],
         }
@@ -84,9 +87,9 @@ async def test_a_write_leaves_one_row_with_its_caller_and_outcome(gateway, recor
 
 
 async def test_a_get_tool_leaves_no_row(gateway, recorded_rows):
-    """A tool whose method is GET is not recorded in this slice."""
-    gateway.return_value = _http(200, [{"id": "ev-1"}])
-    result = await tools.execute_tool("get_events", {}, CHAT)
+    """A plain read, get_tasks, is not recorded."""
+    gateway.return_value = _http(200, [{"id": "t-1"}])
+    result = await tools.execute_tool("get_tasks", {"list_id": "l-1"}, CHAT)
     assert result.status == "success"
     assert recorded_rows == []
 
@@ -99,7 +102,7 @@ async def test_an_unknown_tool_leaves_no_row(gateway, recorded_rows):
 
 
 async def test_an_internal_tool_leaves_a_row(monkeypatch, recorded_rows):
-    """INTERNAL counts as not-GET, so a memory_update leaves a row."""
+    """An INTERNAL tool that is not a read, memory_update, leaves a row."""
     fact = {"fact_type": "preference", "key": "k", "value": "v"}
     monkeypatch.setattr(tools, "upsert_fact", AsyncMock(return_value=fact))
     result = await tools.execute_tool("memory_update", fact, CHAT)
@@ -114,7 +117,7 @@ async def test_when_the_row_cannot_be_opened_the_tool_does_not_run(
     """A failing open_row stops both the gateway call and the internal handler, with an error."""
     upsert = AsyncMock()
 
-    async def refuse(ctx, tool, args):
+    async def refuse(ctx, tool, args, c):
         raise RuntimeError("db down")
 
     monkeypatch.setattr(store, "open_row", refuse)
@@ -175,7 +178,7 @@ async def test_cancelling_a_running_tool_leaves_its_row_failed(gateway, recorded
 
     gateway.side_effect = hang
     task = asyncio.create_task(tools.execute_tool("create_event", EVENT, CHAT))
-    await started.wait()
+    await asyncio.wait_for(started.wait(), timeout=5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -301,8 +304,11 @@ async def test_a_chat_write_leaves_a_chat_row(run_batch, recorded_rows, interact
             "run_id": None,
             "interactive": interactive,
             "approval": None,
+            "ability": "tasks",
             "tool": "create_task",
             "args": {"list_id": "l-1", "title": "a"},
+            "cls": "self",
+            "outward": False,
             "status": "done",
             "result_summary": recorded_rows[0]["result_summary"],
         }
@@ -399,8 +405,11 @@ async def test_replaying_a_confirmed_action_records_its_approval(gateway, record
             "run_id": None,
             "interactive": True,
             "approval": str(pending_id),
+            "ability": "homelab",
             "tool": "restart_container",
             "args": {"vmid": 104},
+            "cls": "compensable",
+            "outward": False,
             "status": "done",
             "result_summary": recorded_rows[0]["result_summary"],
         }
@@ -455,7 +464,7 @@ async def test_open_row_inserts_a_checked_row_and_returns_its_id(monkeypatch):
     pool = RecordingPool()
     monkeypatch.setattr(db, "_pool", pool)
     ctx = ToolContext(actor="think", session_id=str(SID), run_id="run-1", interactive=False)
-    row_id = await store.open_row(ctx, "create_event", EVENT)
+    row_id = await store.open_row(ctx, "create_event", EVENT, None)
     assert row_id == 7
     sql, params = pool.calls[0]
     assert sql.startswith("INSERT INTO change_record")
@@ -472,7 +481,7 @@ async def test_open_row_persists_the_approval(monkeypatch):
     ctx = ToolContext(
         actor="chat", session_id=str(SID), run_id=None, interactive=True, approval="42"
     )
-    await store.open_row(ctx, "restart_container", {"vmid": 104})
+    await store.open_row(ctx, "restart_container", {"vmid": 104}, None)
     assert "42" in pool.calls[0][1]
 
 
@@ -483,7 +492,7 @@ async def test_open_row_persists_interactive(monkeypatch, interactive):
     pool = RecordingPool()
     monkeypatch.setattr(db, "_pool", pool)
     ctx = ToolContext(actor="chat", session_id=str(SID), run_id=None, interactive=interactive)
-    await store.open_row(ctx, "create_event", EVENT)
+    await store.open_row(ctx, "create_event", EVENT, None)
     sql, params = pool.calls[0]
     assert "interactive" in sql.split("VALUES")[0]
     assert any(p is interactive for p in params)
@@ -494,7 +503,7 @@ async def test_open_row_sends_no_nul_escape_to_postgres(monkeypatch):
     """The JSON param for args holds no \\u0000, which JSONB cannot store."""
     pool = RecordingPool()
     monkeypatch.setattr(db, "_pool", pool)
-    await store.open_row(CHAT, "create_event", {"summary": "a\x00b"})
+    await store.open_row(CHAT, "create_event", {"summary": "a\x00b"}, None)
     assert not any(isinstance(p, str) and "\\u0000" in p for p in pool.calls[0][1])
 
 
@@ -503,7 +512,7 @@ async def test_open_row_raises_when_the_database_fails(monkeypatch):
     """open_row lets a database error out, so execute_tool can refuse to run the tool."""
     monkeypatch.setattr(db, "_pool", RecordingPool(fail=True))
     with pytest.raises(Exception):
-        await store.open_row(CHAT, "create_event", EVENT)
+        await store.open_row(CHAT, "create_event", EVENT, None)
 
 
 @pytest.mark.real_record
