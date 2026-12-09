@@ -38,7 +38,8 @@ async def _ran(
     if status not in ("done", "failed"):
         await pool.execute("UPDATE change_record SET status = $2 WHERE id = $1", row_id, status)
     await pool.execute(
-        "UPDATE change_record SET at = now() - make_interval(hours => $2::float8) WHERE id = $1",
+        "UPDATE change_record SET at = now() - make_interval(secs => $2::float8 * 3600)"
+        " WHERE id = $1",
         row_id,
         float(hours_ago),
     )

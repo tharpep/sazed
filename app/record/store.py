@@ -92,7 +92,7 @@ async def open_row(
 
 
 async def run_tainted(run_id: str, session_id: str | None) -> bool:
-    """True when this run or one of the session's two latest-started other runs read outside content."""
+    """True when this run or one of its session's two latest-started others read outside content."""
     names = sorted(name for name, c in CLASSIFICATIONS.items() if c.taints)
     try:
         return await get_pool().fetchval(
