@@ -19,8 +19,9 @@ def stop(monkeypatch):
     monkeypatch.setattr(settings, "spend_alert_timezone", "America/New_York")
     messages: list[str] = []
 
-    async def fake_notify(kind, title, body, refs=None):
+    async def fake_notify(kind, title, body, refs=None, *, retry=False):
         messages.append(title)
+        return True
 
     monkeypatch.setattr(spend_alert, "notify_simple", fake_notify)
     return messages
@@ -36,11 +37,11 @@ async def _call(pool, at: datetime, out_tokens: int = MTOK) -> None:
 
 
 async def test_over_stop_sums_only_the_month_window(pool, stop):
-    await _call(pool, datetime(2026, 10, 1, tzinfo=TZ))  # first instant of the month: in, $10
-    await _call(pool, datetime(2026, 9, 30, 23, 59, tzinfo=TZ), 5 * MTOK)  # last month: out
-    await _call(pool, datetime(2026, 11, 1, tzinfo=TZ), 5 * MTOK)  # next month's first instant: out
+    await _call(pool, datetime(2026, 10, 1, tzinfo=TZ))
+    await _call(pool, datetime(2026, 9, 30, 23, 59, tzinfo=TZ), 5 * MTOK)
+    await _call(pool, datetime(2026, 11, 1, tzinfo=TZ), 5 * MTOK)
     assert await spend_alert.over_stop(NOW) is False
-    await _call(pool, datetime(2026, 10, 20, tzinfo=TZ), MTOK // 2)  # $15 in all
+    await _call(pool, datetime(2026, 10, 20, tzinfo=TZ), MTOK // 2)
     assert await spend_alert.over_stop(NOW) is True
 
 
@@ -75,3 +76,15 @@ async def test_the_stop_claim_does_not_block_an_alert_step(pool, stop, monkeypat
     assert await spend_alert.check_spend(NOW) is True
     pcts = await pool.fetch("SELECT pct FROM spend_alerts ORDER BY pct")
     assert [r["pct"] for r in pcts] == [0, 100]
+
+
+async def test_a_failed_announcement_frees_its_claim_row(pool, stop, monkeypatch):
+    """The gateway refusing the push deletes the month's stop row, so a later skip retries."""
+    await _call(pool, datetime(2026, 10, 10, tzinfo=TZ), 2 * MTOK)
+
+    async def refused(kind, title, body, refs=None, *, retry=False):
+        return False
+
+    monkeypatch.setattr(spend_alert, "notify_simple", refused)
+    await spend_alert.announce_stop(NOW)
+    assert await pool.fetchval("SELECT count(*) FROM spend_alerts WHERE pct = 0") == 0

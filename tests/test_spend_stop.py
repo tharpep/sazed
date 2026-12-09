@@ -18,8 +18,8 @@ from tests.test_spend_alert import MTOK, NOW, _FakePool, _row
 
 SKIP = "Skipped: the monthly spend stop is reached."
 TITLE = "Spend stop: think and automations paused"
-OVER = [_row("claude-sonnet-5-5", "chat", 2 * MTOK)]  # $20 against a stop of $10
-UNDER = [_row("claude-sonnet-5-5", "chat", MTOK // 2)]  # $5
+OVER = [_row("claude-sonnet-5-5", "chat", 2 * MTOK)]
+UNDER = [_row("claude-sonnet-5-5", "chat", MTOK // 2)]
 AUTO = uuid.UUID(int=9)
 
 
@@ -43,14 +43,22 @@ class RecordingPool(_FakePool):
         return self.rows
 
 
+class _StopPool(_FakePool):
+    gateway_down = False
+
+    async def execute(self, query, month, pct):
+        self.sent.discard((month, pct))
+
+
 @pytest.fixture
 def stop(monkeypatch):
     """A stop limit of $10, a spend pool, and the pushes it sends."""
-    pool = _FakePool([])
+    pool = _StopPool([])
     messages: list[tuple[str, str, str]] = []
 
-    async def fake_notify(kind, title, body, refs=None):
+    async def fake_notify(kind, title, body, refs=None, *, retry=False):
         messages.append((title, body, kind))
+        return not pool.gateway_down
 
     monkeypatch.setattr(spend_alert, "get_pool", lambda: pool)
     monkeypatch.setattr(spend_alert, "notify_simple", fake_notify)
@@ -75,7 +83,7 @@ def test_stop_limit_parses_like_the_alert_limit(monkeypatch, raw, expected):
 
 async def test_over_stop_is_true_at_or_above_the_limit(stop):
     pool, _ = stop
-    pool.rows = [_row("claude-sonnet-5-5", "chat", MTOK)]  # $10 exactly
+    pool.rows = [_row("claude-sonnet-5-5", "chat", MTOK)]
     assert await spend_alert.over_stop(NOW) is True
     pool.rows = OVER
     assert await spend_alert.over_stop(NOW) is True
@@ -143,7 +151,7 @@ async def test_announce_stop_never_raises(stop, monkeypatch, caplog):
     pool, _ = stop
     pool.rows = OVER
 
-    async def broken(kind, title, body, refs=None):
+    async def broken(kind, title, body, refs=None, *, retry=False):
         raise RuntimeError("gateway down")
 
     monkeypatch.setattr(spend_alert, "notify_simple", broken)
@@ -363,3 +371,22 @@ async def test_a_model_automation_is_skipped_when_the_spend_query_fails(
     await runner._execute(_automation(action), uuid.uuid4())
     assert run.finished == [("skipped", {"output": SKIP})]
     assert run.ran == []
+
+
+async def test_a_failed_announcement_is_sent_again_at_the_next_skip(stop):
+    """A push the gateway did not take frees the month's claim, so the next skip announces."""
+    pool, messages = stop
+    pool.rows = OVER
+    pool.gateway_down = True
+    await spend_alert.announce_stop(NOW)
+    pool.gateway_down = False
+    await spend_alert.announce_stop(NOW)
+    await spend_alert.announce_stop(NOW)
+    assert [m[0] for m in messages] == [TITLE, TITLE]
+
+
+@pytest.mark.parametrize("raw", ["nan", "inf", "-inf"])
+async def test_a_limit_that_is_not_finite_is_off(stop, monkeypatch, raw):
+    """A non-finite stop limit reads as off, never as a stop that cannot trip."""
+    monkeypatch.setattr(settings, "spend_stop_monthly_usd", raw)
+    assert spend_alert.stop_limit() == 0.0

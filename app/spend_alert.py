@@ -4,12 +4,13 @@ Every CHECK_SECONDS this sums the calendar month's llm_calls (month in
 settings.spend_alert_timezone), prices them with estimate_cost_usd, and sends one Pushover per
 threshold step per month through the gateway. spend_alerts remembers what was sent, so a check
 never repeats within the month and a new month starts clean. Worker jobs aren't per-token and
-aren't in llm_calls, so they're out of scope. Alert only; nothing is blocked.
+aren't in llm_calls, so they're out of scope.
 Runs only where the worker is configured (WORKER_KEY set), like idle-session processing.
 """
 
 import asyncio
 import logging
+import math
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -31,10 +32,14 @@ def _parse_limit(setting: str, value: str) -> float:
     """A USD limit from a settings string; 0 when empty, zero or not a number (= off)."""
     raw = (value or "").strip().lstrip("$")
     try:
-        return max(float(raw), 0.0) if raw else 0.0
+        limit = float(raw) if raw else 0.0
     except ValueError:
         logger.warning("%s %r is not a number; off", setting.upper(), raw)
         return 0.0
+    if not math.isfinite(limit):
+        logger.warning("%s %r is not a finite number; off", setting.upper(), raw)
+        return 0.0
+    return max(limit, 0.0)
 
 
 def monthly_limit() -> float:
@@ -191,12 +196,19 @@ async def announce_stop(now: datetime | None = None) -> None:
         total = (await month_spend(start, end))["total"]
         if not await _claim(month, [STOP_CLAIM_PCT], total):
             return
-        await notify_simple(
+        sent = await notify_simple(
             "spend_warning",
             "Spend stop: think and automations paused",
             f"Month to date ${total:.2f} of the ${stop_limit():.2f} stop. Chat still works. "
             "The stop lifts at month start or when the limit is raised.",
+            retry=True,
         )
+        if not sent:
+            await get_pool().execute(
+                "DELETE FROM spend_alerts WHERE month = $1 AND pct = $2", month, STOP_CLAIM_PCT
+            )
+            logger.warning("Spend stop announcement for %s did not send; next skip retries", month)
+            return
         logger.info("Spend stop announced for %s", month)
     except Exception:
         logger.exception("Spend stop announcement failed")
