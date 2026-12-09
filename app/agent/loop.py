@@ -511,7 +511,7 @@ async def _batch_context(
 ) -> ToolContext:
     """The context for one batch of tool calls, with the run's taint read once."""
     ctx = _tool_context(sid, session_type, interactive, run_id)
-    return dataclasses.replace(ctx, tainted=await record_store.run_tainted(run_id))
+    return dataclasses.replace(ctx, tainted=await record_store.run_tainted(run_id, str(sid)))
 
 
 def _asks_in_chat(block, ctx: ToolContext) -> bool:

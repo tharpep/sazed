@@ -281,7 +281,8 @@ async def _run_think_held(
             tool_blocks = [b for b in response.content if b.type == "tool_use"]
             logger.debug(f"  think turn {turn}: tool calls → {[b.name for b in tool_blocks]}")
 
-            ctx = dataclasses.replace(ctx, tainted=await record_store.run_tainted(run_id))
+            tainted = await record_store.run_tainted(run_id, ctx.session_id)
+            ctx = dataclasses.replace(ctx, tainted=tainted)
             raw_results = await asyncio.gather(
                 *[execute_tool(b.name, b.input, ctx) for b in tool_blocks]
             )

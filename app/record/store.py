@@ -91,14 +91,18 @@ async def open_row(
     )
 
 
-async def run_tainted(run_id: str) -> bool:
-    """True when a call that read outside content ran in this run; True when it cannot tell."""
+async def run_tainted(run_id: str, session_id: str | None) -> bool:
+    """True when this run or one of the session's two latest other runs read outside content."""
     names = sorted(name for name, c in CLASSIFICATIONS.items() if c.taints)
     try:
         return await get_pool().fetchval(
-            "SELECT EXISTS (SELECT 1 FROM change_record WHERE run_id = $1"
-            " AND tool = ANY($2::text[]) AND status NOT IN ('held', 'denied', 'expired'))",
+            "SELECT EXISTS (SELECT 1 FROM change_record WHERE tool = ANY($3::text[])"
+            " AND status NOT IN ('held', 'denied', 'expired') AND run_id IN ("
+            "SELECT $1::text UNION ALL (SELECT run_id FROM change_record"
+            " WHERE session_id = $2::uuid AND run_id IS NOT NULL AND run_id <> $1::text"
+            " GROUP BY run_id ORDER BY max(at) DESC LIMIT 2)))",
             run_id,
+            session_id,
             names,
         )
     except Exception:

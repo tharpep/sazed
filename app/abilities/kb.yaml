@@ -1,7 +1,7 @@
 tools:
-  search_knowledge_base: {class: read}
-  get_kb_index: {class: read}
-  read_kb_source: {class: read}
+  search_knowledge_base: {class: read, taints: true}
+  get_kb_index: {class: read, taints: true}
+  read_kb_source: {class: read, taints: true}
   list_kb_sources: {class: read}
   search_past_sessions: {class: read}
   ingest_text: {class: reversible}
