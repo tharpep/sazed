@@ -241,7 +241,7 @@ async def _run_think_held(
     tools = get_think_tool_schemas()
     client = get_client()
 
-    ctx = ToolContext("think", session_id, str(uuid.uuid4()), False)
+    ctx = ToolContext("think", str(sid), str(uuid.uuid4()), False)
     tool_call_counts: Counter = Counter()
     final_content: list[dict[str, Any]] = []
     write_tools_called: set[str] = set()

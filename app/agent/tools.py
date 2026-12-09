@@ -3399,7 +3399,11 @@ async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> Too
         logger.exception("change_record row for %s could not be opened", name)
         msg = "The change record is unavailable, so the tool was not run."
         return ToolResult(content=msg, status="error", error=msg, duration_ms=0)
-    result = await _dispatch(name, args)
+    try:
+        result = await _dispatch(name, args)
+    except BaseException as e:
+        await asyncio.shield(store.close_row(row_id, "failed", f"raised {type(e).__name__}"))
+        raise
     status = "done" if result.status == "success" else "failed"
     await store.close_row(row_id, status, result.content)
     return result

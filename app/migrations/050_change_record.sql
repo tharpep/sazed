@@ -1,9 +1,11 @@
 -- pinned by tests/test_change_record.py
-CREATE TABLE IF NOT EXISTS change_record (id BIGSERIAL PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS change_record (
+    id BIGSERIAL PRIMARY KEY,
     at TIMESTAMPTZ NOT NULL DEFAULT now(),
     actor TEXT NOT NULL,
     session_id UUID,
     run_id TEXT,
+    interactive BOOLEAN NOT NULL,
     ability TEXT,
     tool TEXT NOT NULL,
     args JSONB NOT NULL DEFAULT '{}',

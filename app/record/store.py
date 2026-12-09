@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from typing import Any, Literal
 
 from app.agent.context import ToolContext
@@ -10,18 +11,22 @@ from app.db import get_pool
 logger = logging.getLogger(__name__)
 
 SUMMARY_CHARS = 300
+_NUL_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")
 
 
 async def open_row(ctx: ToolContext, tool: str, args: dict[str, Any]) -> int:
     """Insert a 'checked' row for a call about to run and return its id."""
     return await get_pool().fetchval(
-        "INSERT INTO change_record (actor, session_id, run_id, tool, args, status)"
-        " VALUES ($1, $2::uuid, $3, $4, $5::jsonb, 'checked') RETURNING id",
+        "INSERT INTO change_record"
+        " (actor, session_id, run_id, interactive, approval_id, tool, args, status)"
+        " VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, 'checked') RETURNING id",
         ctx.actor,
         ctx.session_id,
         ctx.run_id,
+        ctx.interactive,
+        ctx.approval,
         tool,
-        json.dumps(args),
+        _NUL_ESCAPE.sub(r"\1", json.dumps(args)),
     )
 
 
