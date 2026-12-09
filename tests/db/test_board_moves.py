@@ -49,7 +49,7 @@ async def _card(pool, status="approved", **cols) -> uuid.UUID:
         "fingerprint": "a card",
         "source": "console",
     }
-    return await _insert(pool, "backlog_items", **base, **cols)
+    return await _insert(pool, "backlog_items", **(base | cols))
 
 
 async def _job(pool, created, *, parent=None, started=None, finished=None, params=None, meta=None):
@@ -243,3 +243,30 @@ async def test_a_project_read_carries_tier_and_last_activity(db):
 
     one = await projects.get_project("live")
     assert (one["tier"], one["last_activity_at"]) == ("active", moved)
+
+
+async def test_the_board_read_carries_moved_at_tier_ready_and_next_ready(db):
+    now = datetime.now(UTC).replace(microsecond=0)
+    old = now - timedelta(days=60)
+    moved = now - timedelta(days=1)
+    live = await _insert(db, "projects", slug="live", title="Live", created_at=old)
+    quiet = await _insert(db, "projects", slug="quiet", title="Quiet", created_at=old)
+    first = await _insert(db, "workstreams", project_id=live, title="First", position=1)
+    second = await _insert(db, "workstreams", project_id=live, title="Second", position=2)
+    shelved = await _insert(db, "workstreams", project_id=quiet, title="Shelved", position=1)
+    current = await _card(db, "new", workstream_id=first, title="current")
+    await _card(db, "new", workstream_id=second, title="later")
+    await _card(db, "new", workstream_id=shelved, title="parked")
+    await _card(db, "shortlisted", title="loose")
+    await _event(db, current, moved)
+
+    out = await projects.board()
+
+    got = {c["title"]: (c["tier"], c["ready"], c["moved_at"]) for c in out["cards"]}
+    assert got == {
+        "current": ("active", True, moved),
+        "later": ("active", False, None),
+        "parked": ("parked", False, None),
+        "loose": (None, True, None),
+    }
+    assert (out["counts"]["next"], out["next_ready"]) == (4, 2)

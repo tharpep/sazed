@@ -1,9 +1,6 @@
 """Board and plan reads shaped for a chat tool result: reordered, trimmed and size-bounded.
 
-Ported from the api-gateway's MCP board tools (app/mcp_server.py) so Sazed's chat reads its own
-board in-process. The shapes match the gateway's, because the console validates the same cards
-(NeedsYouWidget, ProjectsWidget, PullRequestWidget) against sazed-frontend's card-schemas.json.
-Every function here takes the JSON form of a REST answer (`jsonable`), as the gateway did.
+Every function here takes the JSON form of a REST answer (`jsonable`).
 """
 
 import json
@@ -28,7 +25,18 @@ _PR_RUNS = 20
 # card draws is sent.
 _CARD_CUTS = (None, (4000, 20), (500, 5))
 _CARD_FIELDS = ("id", "title", "next", "repo", "job_id", "job_status", "stage", "question")
-_LIST_FIELDS = ("id", "title", "stage", "rank", "next", "repo", "pr_url", "ci_state")
+_LIST_FIELDS = (
+    "id",
+    "title",
+    "stage",
+    "rank",
+    "next",
+    "repo",
+    "pr_url",
+    "ci_state",
+    "tier",
+    "ready",
+)
 _BACKLOG_FIELDS = ("title", "status", "note", "workstream_id")
 # Chat keeps every tool result in the session's history, so list reads are capped where the
 # gateway's MCP tools sent everything once.
@@ -316,7 +324,11 @@ def _row(row: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
 
 def list_view(board: dict[str, Any], stage: str | None) -> dict[str, Any]:
     cards = [c for c in board["cards"] if stage is None or c["stage"] == stage]
-    out = {"counts": board["counts"], "cards": [_row(card, _LIST_FIELDS) for card in cards]}
+    out: dict[str, Any] = {"counts": board["counts"]}
+    if stage == "next":
+        out["not_ready"] = sum(not c["ready"] for c in cards)
+        cards = [c for c in cards if c["ready"]]
+    out["cards"] = [_row(card, _LIST_FIELDS) for card in cards]
     return _bounded_rows(out, "cards")
 
 

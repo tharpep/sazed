@@ -3030,7 +3030,8 @@ TOOLS: list[ToolDef] = [
         name="board_list",
         description=(
             "Every card on Pryce's board with its stage and what happens next. Filter by stage "
-            "(inbox can be long). view done, dismissed or parked lists closed or parked backlog "
+            "(inbox can be long); stage next lists only ready cards and counts the rest as "
+            "not_ready. view done, dismissed or parked lists closed or parked backlog "
             "cards instead. Read-only."
         ),
         input_schema={

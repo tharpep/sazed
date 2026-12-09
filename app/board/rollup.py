@@ -127,6 +127,32 @@ def headline(project: dict[str, Any], steps: list[dict[str, Any]]) -> str:
     return f"{lead}{done} of {len(live)} workstreams done."
 
 
+StepHomes = dict[str, tuple[str, str]]
+
+_READY_STEPS = (_NEXT, _IN_FLIGHT, _NEEDS_ME)
+
+
+def step_homes(projects: list[dict[str, Any]]) -> StepHomes:
+    """Each step's id to its card tier (parked unless its project is active-tier) and status."""
+    return {
+        step["id"]: ("active" if p["tier"] == "active" else "parked", step["status"])
+        for p in projects
+        for step in p["workstreams"]
+    }
+
+
+def card_tier_and_ready(card: dict[str, Any], homes: StepHomes) -> dict[str, Any]:
+    """A card's `tier` (null without a project) and whether it is `ready` to pick up in Next."""
+    home = homes.get(card.get("workstream_id") or "")
+    tier, status = home if home else (None, None)
+    if card["stage"] != "next" or tier == "parked":
+        return {"tier": tier, "ready": False}
+    if home is None or status in _READY_STEPS:
+        return {"tier": tier, "ready": True}
+    approved = card["plan_approval"] is not None
+    return {"tier": tier, "ready": approved and status == _PLANNED}
+
+
 def project(
     row: dict[str, Any],
     steps: list[dict[str, Any]],

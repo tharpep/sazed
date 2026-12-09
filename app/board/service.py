@@ -180,6 +180,11 @@ def _order(card: dict[str, Any]) -> tuple:
     )
 
 
+def within_done_window(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    cutoff = datetime.now(UTC) - DONE_WINDOW
+    return [c for c in cards if c["stage"] != "done" or c["done_at"] >= cutoff]
+
+
 async def read(*, all_done: bool = False) -> sessions.BoardRead:
     """The cards with their reporting sessions. Links are worked out against every item card's
     stage, so the card side and the session side agree on which cards are open."""
@@ -201,8 +206,7 @@ async def read(*, all_done: bool = False) -> sessions.BoardRead:
                 item_card.update(_item_card(item, chains.get(item["id"], []), snaps, session))
     result = item_cards + [_job_card(job, snaps) for job in active if _shows_alone(job, linked)]
     if not all_done:
-        cutoff = datetime.now(UTC) - DONE_WINDOW
-        result = [c for c in result if c["stage"] != "done" or c["done_at"] >= cutoff]
+        result = within_done_window(result)
     active_plans = {str(i["plan_id"]) for i in items if i.get("plan_active")}
     return sessions.BoardRead(sorted(result, key=_order), reporting_sessions, links, active_plans)
 

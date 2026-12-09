@@ -1,6 +1,7 @@
 """Projects and workstreams (migration 021): reads with computed rollups, and the writes agents
 and the console use to keep them current."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -67,12 +68,18 @@ def _by_workstream(cards: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]
     return result
 
 
-async def _build(rows: list[dict[str, Any]], with_cards: bool) -> list[dict[str, Any]]:
+async def _build(
+    rows: list[dict[str, Any]],
+    with_cards: bool,
+    *,
+    read: tuple[list[dict[str, Any]], dict[uuid.UUID, datetime]] | None = None,
+) -> list[dict[str, Any]]:
     ids = [r["id"] for r in rows]
-    streams = await _workstreams(ids)
-    by_ws = _by_workstream(await service.cards(all_done=True))
-    moves = await board_store.last_moves()
-    plan_saves = await _plan_saves(ids)
+    cards, moves = read or await asyncio.gather(
+        service.cards(all_done=True), board_store.last_moves()
+    )
+    streams, plan_saves = await asyncio.gather(_workstreams(ids), _plan_saves(ids))
+    by_ws = _by_workstream(cards)
     now = datetime.now(UTC)
     result = []
     for row in rows:
@@ -92,6 +99,22 @@ async def _build(rows: list[dict[str, Any]], with_cards: bool) -> list[dict[str,
             )
         )
     return result
+
+
+async def board() -> dict[str, Any]:
+    """GET /board: the board's cards carrying `moved_at`, `tier` and `ready`, plus `next_ready`."""
+    read, rows, moves = await asyncio.gather(
+        service.read(all_done=True), _rows(True), board_store.last_moves()
+    )
+    cards = read.cards
+    built = await _build(rows, with_cards=False, read=(cards, moves))
+    homes = rollup.step_homes(built)
+    for card in cards:
+        card_id = _card_uuid(card)
+        card["moved_at"] = moves.get(card_id) if card_id else None
+        card |= rollup.card_tier_and_ready(card, homes)
+    shown = service.within_done_window(cards)
+    return service.board(shown) | {"next_ready": sum(c["ready"] for c in shown)}
 
 
 async def list_projects(include_closed: bool = False) -> list[dict[str, Any]]:
