@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 from app.agent.ui_blocks import build_ui_block
+from app.board import service, views
 from app.board import tools as board_tools
-from app.board import views
 from tests.tool_ctx import CHAT_CTX
 
 SCHEMAS = json.loads((Path(__file__).parent / "fixtures" / "card_schemas.json").read_text())
@@ -489,8 +489,8 @@ def huge(monkeypatch):
             for i in range(limit)
         ]
 
-    async def cards(all_done=False):
-        return big_board
+    async def board():
+        return service.board(big_board)
 
     async def one_card(card_id):
         return card(text=200_000, history=5000)
@@ -523,7 +523,7 @@ def huge(monkeypatch):
     monkeypatch.setattr(board_tools.command, "summary", summary)
     monkeypatch.setattr(board_tools.projects, "list_projects", list_projects)
     monkeypatch.setattr(board_tools.backlog, "list_items", list_items)
-    monkeypatch.setattr(board_tools.service, "cards", cards)
+    monkeypatch.setattr(board_tools.projects, "board", board)
     monkeypatch.setattr(board_tools.service, "card", one_card)
     monkeypatch.setattr(board_tools.plans, "list_plans", list_plans)
     monkeypatch.setattr(board_tools.plans, "get_plan", get_plan)

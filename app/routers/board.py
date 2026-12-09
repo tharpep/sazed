@@ -65,7 +65,7 @@ def _error(e: projects.ProjectError) -> HTTPException:
 
 @router.get("")
 async def get_board():
-    return service.board(await service.cards())
+    return await projects.board()
 
 
 # Registered before /{card_id}, which would otherwise take these paths.

@@ -55,8 +55,7 @@ async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
         stage = args.get("stage")
         if stage is not None and stage not in stages.STAGES:
             raise ValueError(f"stage must be one of {', '.join(stages.STAGES)}")
-        board = service.board(await service.cards())
-        return views.list_view(views.jsonable(board), stage)
+        return views.list_view(views.jsonable(await projects.board()), stage)
 
     if name == "board_card":
         found = await service.card(_card_id(args.get("card_id")))
