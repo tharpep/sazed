@@ -242,7 +242,8 @@ async def _run_think_held(
     tools = get_think_tool_schemas()
     client = get_client()
 
-    ctx = ToolContext("think", str(sid), str(uuid.uuid4()), False)
+    run_id = str(uuid.uuid4())
+    ctx = ToolContext("think", str(sid), run_id, False)
     tool_call_counts: Counter = Counter()
     final_content: list[dict[str, Any]] = []
     write_tools_called: set[str] = set()
@@ -280,7 +281,7 @@ async def _run_think_held(
             tool_blocks = [b for b in response.content if b.type == "tool_use"]
             logger.debug(f"  think turn {turn}: tool calls → {[b.name for b in tool_blocks]}")
 
-            ctx = dataclasses.replace(ctx, tainted=await record_store.run_tainted(ctx.run_id))
+            ctx = dataclasses.replace(ctx, tainted=await record_store.run_tainted(run_id))
             raw_results = await asyncio.gather(
                 *[execute_tool(b.name, b.input, ctx) for b in tool_blocks]
             )

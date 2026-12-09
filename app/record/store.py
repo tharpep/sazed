@@ -91,10 +91,8 @@ async def open_row(
     )
 
 
-async def run_tainted(run_id: str | None) -> bool:
+async def run_tainted(run_id: str) -> bool:
     """True when a call that read outside content ran in this run; True when it cannot tell."""
-    if run_id is None:
-        return False
     names = sorted(name for name, c in CLASSIFICATIONS.items() if c.taints)
     try:
         return await get_pool().fetchval(

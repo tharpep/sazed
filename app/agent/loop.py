@@ -500,7 +500,7 @@ async def _setup_turn(
 
 
 def _tool_context(
-    sid: uuid.UUID, session_type: str, interactive: bool, run_id: str | None
+    sid: uuid.UUID, session_type: str, interactive: bool, run_id: str
 ) -> ToolContext:
     actor = "automation" if session_type == "automation" else "chat"
     return ToolContext(actor, str(sid), run_id, interactive)
