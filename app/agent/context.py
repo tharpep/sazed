@@ -11,3 +11,4 @@ class ToolContext:
     run_id: str | None
     interactive: bool
     approval: str | None = None
+    tainted: bool = False

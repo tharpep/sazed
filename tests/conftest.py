@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from app.abilities import classification
 from app.agent import carry, conversation, writer
 from app.learning import store
 from app.record import store as record_store
@@ -163,6 +164,7 @@ class MemoryRecord:
         self.consumes: list[tuple] = []
         self.holds: list[str] = []
         self.settled: list[tuple[str, str]] = []
+        self.taint_queries: list[str] = []
 
     def _add(self, ctx, tool: str, args: dict, c, decision, status: str, approval) -> int:
         self.rows.append(
@@ -178,6 +180,7 @@ class MemoryRecord:
                 "args": args,
                 "cls": c.cls if c else None,
                 "outward": c.outward if c else None,
+                "tainted": ctx.tainted,
                 "decision": decision.verdict,
                 "reason": decision.reason,
                 "status": status,
@@ -247,6 +250,21 @@ class MemoryRecord:
                 return True
         return False
 
+    async def run_tainted(self, run_id: str, session_id: str | None = None) -> bool:
+        self.taint_queries.append(run_id)
+        first_row: dict[str, int] = {}
+        for index, row in enumerate(self.rows):
+            if session_id is not None and row["session_id"] == session_id and row["run_id"]:
+                first_row.setdefault(row["run_id"], index)
+        others = sorted((r for r in first_row if r != run_id), key=first_row.get, reverse=True)
+        runs = {run_id, *others[:2]}
+        return any(
+            row["run_id"] in runs
+            and row["status"] not in ("held", "denied", "expired")
+            and getattr(classification(row["tool"]), "taints", False)
+            for row in self.rows
+        )
+
     async def held_count(self, session_id: str) -> int:
         return sum(
             1
@@ -314,8 +332,8 @@ def memory_record(request, monkeypatch):
     mem = MemoryRecord()
     monkeypatch.setattr(record_store, "open_row", mem.open_row)
     monkeypatch.setattr(record_store, "close_row", mem.close_row)
-    for name in ("hold", "consume_approval", "settle_held", "held_count"):
-        monkeypatch.setattr(record_store, name, getattr(mem, name), raising=False)
+    for name in ("hold", "consume_approval", "settle_held", "held_count", "run_tainted"):
+        monkeypatch.setattr(record_store, name, getattr(mem, name))
     return mem
 
 

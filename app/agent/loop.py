@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import dataclasses
 import json
 import logging
 import re
@@ -35,6 +36,7 @@ from app.agent.ui_blocks import build_ui_block
 from app.config import settings
 from app.db import get_pool
 from app.jobs.tools import current_session
+from app.record import store as record_store
 
 logger = logging.getLogger(__name__)
 
@@ -497,14 +499,23 @@ async def _setup_turn(
     return messages, system, CHAT_TOOLS
 
 
-def _tool_context(sid: uuid.UUID, session_type: str, interactive: bool) -> ToolContext:
+def _tool_context(
+    sid: uuid.UUID, session_type: str, interactive: bool, run_id: str
+) -> ToolContext:
     actor = "automation" if session_type == "automation" else "chat"
-    return ToolContext(actor, str(sid), None, interactive)
+    return ToolContext(actor, str(sid), run_id, interactive)
 
 
-def _asks_in_chat(block, sid: uuid.UUID, session_type: str, interactive: bool) -> bool:
+async def _batch_context(
+    sid: uuid.UUID, session_type: str, interactive: bool, run_id: str
+) -> ToolContext:
+    """The context for one batch of tool calls, with the run's taint read once."""
+    ctx = _tool_context(sid, session_type, interactive, run_id)
+    return dataclasses.replace(ctx, tainted=await record_store.run_tainted(run_id, str(sid)))
+
+
+def _asks_in_chat(block, ctx: ToolContext) -> bool:
     """The pre-check: True when execute_tool would leave this call to a chat confirmation."""
-    ctx = _tool_context(sid, session_type, interactive)
     return parks_in_chat(ctx) and check_call(block.name, block.input, ctx).verdict == "pause"
 
 
@@ -514,8 +525,7 @@ async def _execute_regular_tools(
     regular_blocks: list,
     tool_call_counts: Counter,
     turn: int,
-    session_type: str,
-    interactive: bool,
+    ctx: ToolContext,
 ) -> tuple[list[tuple], str | None]:
     """Execute tool blocks concurrently, detect stuck loops, persist action logs.
 
@@ -526,7 +536,6 @@ async def _execute_regular_tools(
     if not regular_blocks:
         return [], None
 
-    ctx = _tool_context(sid, session_type, interactive)
     raw_results = await asyncio.gather(
         *[execute_tool(b.name, b.input, ctx) for b in regular_blocks]
     )
@@ -568,8 +577,7 @@ async def _execute_regular_tools_streaming(
     regular_blocks: list,
     tool_call_counts: Counter,
     turn: int,
-    session_type: str,
-    interactive: bool,
+    ctx: ToolContext,
 ) -> AsyncIterator[tuple[Any, Any, str | None]]:
     """Like _execute_regular_tools, but yields (block, tool_result, stuck_msg) as each
     call resolves instead of only after the whole batch completes.
@@ -588,7 +596,6 @@ async def _execute_regular_tools_streaming(
     if not regular_blocks:
         return
 
-    ctx = _tool_context(sid, session_type, interactive)
     tasks = {asyncio.create_task(execute_tool(b.name, b.input, ctx)): b for b in regular_blocks}
     pending = set(tasks)
     stuck = False
@@ -736,6 +743,7 @@ async def _run_turn_body(
 ) -> tuple[str, str]:
     pool = get_pool()
     sid = uuid.UUID(session_id)
+    run_id = str(uuid.uuid4())
     await pool.execute(
         "INSERT INTO sessions (id, session_type) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         sid, session_type,
@@ -810,6 +818,7 @@ async def _run_turn_body(
             result_by_id: dict[str, dict[str, Any]] = {}
             try:
                 expand_results: dict[str, str] = {}
+                ctx = await _batch_context(sid, session_type, interactive, run_id)
                 pending_blocks = []
                 regular_blocks = []
                 for block in tool_blocks:
@@ -817,7 +826,7 @@ async def _run_turn_body(
                         escalated = True
                         expand_results[block.id] = "Switching to enhanced reasoning mode."
                         logger.debug(f"  turn {turn}: request_escalation → escalating to Opus")
-                    elif _asks_in_chat(block, sid, session_type, interactive):
+                    elif _asks_in_chat(block, ctx):
                         pending_blocks.append(block)
                     else:
                         regular_blocks.append(block)
@@ -838,7 +847,7 @@ async def _run_turn_body(
                     }
 
                 results, stuck_msg = await _execute_regular_tools(
-                    pool, sid, regular_blocks, tool_call_counts, turn, session_type, interactive
+                    pool, sid, regular_blocks, tool_call_counts, turn, ctx
                 )
                 for block, tool_result in results:
                     tr: dict[str, Any] = {
@@ -1072,6 +1081,7 @@ async def _run_turn_stream_body(
     timing = _TurnTiming()
     pool = get_pool()
     sid = uuid.UUID(session_id)
+    run_id = str(uuid.uuid4())
     open_step: tuple[list, dict[str, dict[str, Any]]] | None = None
     # Lets job tools post late results back here, and tell Pryce's chats from automations.
     current_session.set(f"{'session' if session_type == 'chat' else session_type}:{session_id}")
@@ -1182,6 +1192,7 @@ async def _run_turn_stream_body(
                 open_step = (tool_blocks, tool_result_by_id)
 
                 expand_results: dict[str, str] = {}
+                ctx = await _batch_context(sid, session_type, interactive, run_id)
                 pending_blocks = []
                 regular_blocks = []
                 for block in tool_blocks:
@@ -1191,7 +1202,7 @@ async def _run_turn_stream_body(
                         logger.debug(
                             f"  stream turn {turn}: request_escalation → escalating to Opus"
                         )
-                    elif _asks_in_chat(block, sid, session_type, interactive):
+                    elif _asks_in_chat(block, ctx):
                         pending_blocks.append(block)
                     else:
                         regular_blocks.append(block)
@@ -1225,7 +1236,7 @@ async def _run_turn_stream_body(
 
                 stuck_msg = None
                 async for block, tool_result, maybe_stuck_msg in _execute_regular_tools_streaming(
-                    pool, sid, regular_blocks, tool_call_counts, turn, session_type, interactive
+                    pool, sid, regular_blocks, tool_call_counts, turn, ctx
                 ):
                     if maybe_stuck_msg:
                         stuck_msg = maybe_stuck_msg

@@ -30,6 +30,7 @@ class ToolCall:
     interactive: bool
     cls: str | None
     outward: bool
+    egress: bool
     tainted: bool
     in_sensitive_tools: bool
 
@@ -72,6 +73,20 @@ def counts_toward_cap(requested_by: str) -> bool:
     return requested_by.startswith(_CAPPED_PREFIXES)
 
 
+_PAUSED_WHEN_TAINTED = frozenset({"memory_update", "create_automation", "update_automation"})
+
+
+def _tainted_run(action: ToolCall) -> Decision:
+    tool = action.tool
+    if action.egress:
+        return Decision("pause", f"{tool} sends data out and this run read outside content")
+    if tool in _PAUSED_WHEN_TAINTED:
+        return Decision("pause", f"{tool} in a run that read outside content")
+    if action.actor != "chat" and action.cls not in ("read", "self"):
+        return Decision("pause", f"{tool} is a write in a run that read outside content")
+    return _ALLOW
+
+
 def _tool_call(action: ToolCall) -> Decision:
     tool = action.tool
     if action.in_sensitive_tools:
@@ -84,6 +99,8 @@ def _tool_call(action: ToolCall) -> Decision:
         return Decision("pause", f"{tool} is outward")
     if action.cls in ("reversible", "compensable") and settings.autonomy_line_strict:
         return Decision("pause", f"{tool} is {action.cls} and autonomy_line_strict is on")
+    if action.tainted:
+        return _tainted_run(action)
     return _ALLOW
 
 

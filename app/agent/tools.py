@@ -3391,6 +3391,11 @@ def label_past_chats(body: Any) -> Any:
     return {**body, "results": results}
 
 
+_NOTIFICATION_KEPT_FIELDS = ("title", "message", "priority")
+_URL_SCHEME = re.compile(r"http(s?)://", re.IGNORECASE)
+_NOTIFICATION_MESSAGE_CHARS = 1024
+
+
 def check_call(name: str, args: dict[str, Any], ctx: ToolContext) -> Decision:
     """The policy verdict for one tool call; pure, no database."""
     if name not in _tool_index:
@@ -3404,10 +3409,31 @@ def check_call(name: str, args: dict[str, Any], ctx: ToolContext) -> Decision:
             interactive=ctx.interactive,
             cls=c.cls if c else None,
             outward=c.outward if c else False,
-            tainted=False,
+            egress=c.egress if c else False,
+            tainted=ctx.tainted,
             in_sensitive_tools=name in settings.sensitive_tools,
         )
     )
+
+
+def downgrade_notification(args: dict[str, Any]) -> dict[str, Any]:
+    """Keep title, message and a priority of 0 or below; fold every other key into the message."""
+    lines = [
+        "attachment: withheld" if key == "attachment_base64" else f"{key}: {args[key]}"
+        for key in sorted(k for k in args if k not in _NOTIFICATION_KEPT_FIELDS)
+    ]
+    message = "\n".join(part for part in (str(args.get("message") or ""), *lines) if part)
+    message = _URL_SCHEME.sub(r"hxxp\1://", message)
+    if len(message) > _NOTIFICATION_MESSAGE_CHARS:
+        message = message[: _NOTIFICATION_MESSAGE_CHARS - 1] + "…"
+    out: dict[str, Any] = {}
+    if "title" in args:
+        out["title"] = _URL_SCHEME.sub(r"hxxp://", str(args["title"]))
+    out["message"] = message
+    if "priority" in args:
+        priority = args["priority"]
+        out["priority"] = min(priority, 0) if isinstance(priority, int) else 0
+    return out
 
 
 def parks_in_chat(ctx: ToolContext) -> bool:
@@ -3468,6 +3494,8 @@ async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> Too
         return await _dispatch(name, args)
     c = abilities.classification(name)
     decision = check_call(name, args, ctx)
+    if ctx.tainted and name == "send_notification":
+        args = downgrade_notification(args)
     if decision.verdict == "allow" and c is not None and c.cls == "read" and not c.taints:
         return await _dispatch(name, args)
     if decision.verdict == "pause" and ctx.approval is None and not parks_in_chat(ctx):

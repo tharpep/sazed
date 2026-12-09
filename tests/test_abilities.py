@@ -169,7 +169,7 @@ def test_a_non_boolean_flag_is_refused(tmp_path, flag, value):
         ("create_task", Classification("tasks", "self", False, False, False)),
         ("restart_container", Classification("homelab", "compensable", False, False, False)),
         ("get_tasks", Classification("tasks", "read", False, False, False)),
-        ("search_knowledge_base", Classification("kb", "read", False, False, False)),
+        ("search_knowledge_base", Classification("kb", "read", False, False, True)),
         ("get_email", Classification("email", "read", False, False, True)),
         ("memory_update", Classification("core", "compensable", False, False, False)),
         ("delegate_code_task", Classification("research", "compensable", False, False, False)),
@@ -200,13 +200,12 @@ async def test_a_plain_get_read_leaves_no_row(gateway, recorded_rows):
     assert recorded_rows == []
 
 
-async def test_a_post_read_leaves_no_row(gateway, recorded_rows):
-    """search_knowledge_base is a POST but a plain read, so it writes no row."""
-    assert tools._tool_index["search_knowledge_base"].method == "POST"
+async def test_a_kb_search_leaves_a_row(gateway, recorded_rows):
+    """search_knowledge_base taints, so it writes a row like any tainting read."""
     gateway.return_value = _http({"results": []})
     result = await tools.execute_tool("search_knowledge_base", {"query": "x"}, CHAT)
     assert result.status == "success"
-    assert recorded_rows == []
+    assert [r["tool"] for r in recorded_rows] == ["search_knowledge_base"]
 
 
 async def test_a_tainting_read_leaves_a_row_even_when_cached(gateway, recorded_rows):

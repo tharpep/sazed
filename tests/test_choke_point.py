@@ -1,7 +1,10 @@
-"""Card c0209fa4, slice 3: the check holds an automation's or think's pause; approve releases it."""
+"""Card c0209fa4, slices 3 and 5: the check holds a pause and approve releases it; taint pauses."""
 
 import hashlib
 import json
+import logging
+import re
+import typing
 import uuid
 from collections import Counter
 from unittest.mock import AsyncMock
@@ -10,7 +13,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app import db
+from app import abilities, db
 from app.abilities import classification
 from app.agent import loop, think_loop, tools
 from app.agent.context import ToolContext
@@ -182,7 +185,9 @@ def batch(request, gateway):
     pool = SpyPool()
 
     async def run(blocks, *, session_type, interactive):
-        args = (pool, SID, blocks, Counter(), 0, session_type, interactive)
+        actor = "automation" if session_type == "automation" else "chat"
+        ctx = ToolContext(actor, str(SID), None, interactive)
+        args = (pool, SID, blocks, Counter(), 0, ctx)
         if request.param == "batch":
             results, _ = await loop._execute_regular_tools(*args)
             return [result for _, result in results], pool
@@ -507,15 +512,18 @@ def test_parks_in_chat(monkeypatch, ctx, confirmation, expected):
     assert tools.parks_in_chat(ctx) is expected
 
 
+@pytest.mark.parametrize("tainted", [False, True])
 @pytest.mark.parametrize("strict", [False, True])
-def test_the_pre_check_agrees_with_execute_tool(monkeypatch, strict):
+def test_the_pre_check_agrees_with_execute_tool(monkeypatch, strict, tainted):
     """Chat's pre-check asks exactly when check_call pauses for every tool, never in automation."""
     monkeypatch.setattr(settings, "autonomy_line_strict", strict)
+    chat = ToolContext("chat", str(SID), None, True, tainted=tainted)
+    automation = ToolContext("automation", str(SID), None, True, tainted=tainted)
     for tool in tools.TOOLS:
         block = _block(tool.name, {})
-        expected = tools.check_call(tool.name, {}, CHAT).verdict == "pause"
-        assert loop._asks_in_chat(block, SID, "chat", True) is expected, tool.name
-        assert loop._asks_in_chat(block, SID, "automation", True) is False, tool.name
+        expected = tools.check_call(tool.name, {}, chat).verdict == "pause"
+        assert loop._asks_in_chat(block, chat) is expected, tool.name
+        assert loop._asks_in_chat(block, automation) is False, tool.name
 
 
 @pytest.mark.parametrize("who", ["chat", "automation", "think", "approved", "read"])
@@ -779,7 +787,7 @@ async def test_settle_held_run_sql(monkeypatch):
 
 
 def test_held_payload_carries_what_release_needs():
-    """held_payload holds the tool, args, their hash, who asked, the run and the reason."""
+    """held_payload holds the tool, args, hash, caller, run, reason and taint."""
     decision = Decision("pause", "send_email needs confirmation")
     assert store.held_payload(THINK, "send_email", EMAIL, decision) == {
         "tool": "send_email",
@@ -790,6 +798,7 @@ def test_held_payload_carries_what_release_needs():
         "run_id": "run-1",
         "interactive": False,
         "reason": "send_email needs confirmation",
+        "tainted": False,
     }
 
 
@@ -953,3 +962,675 @@ async def test_think_does_not_count_a_failed_hold_as_acted(
     _, acted, _ = await think_loop.run_think(None, "morning", None, None)
     assert acted is False
     gateway.assert_not_awaited()
+
+
+INBOX = {"message_id": "m-1"}
+PAGE = {"url": "https://example.com/page"}
+FACT = {"fact_type": "preference", "key": "k", "value": "v"}
+NEW_AUTOMATION = {"name": "Brief", "prompt": "summarise", "cron": "0 8 * * *"}
+NOTE = {
+    "title": "t",
+    "message": "m",
+    "url": "https://example.com",
+    "url_title": "link",
+    "document": "doc",
+    "priority": 0,
+}
+NOTE_FIELDS = {"title", "message", "priority"}
+DEPLOY_ALERT = {
+    "kind": "deploy_failed",
+    "refs": {"url": "https://x"},
+    "attachment_base64": "QUJDREVG",
+    "attachment_type": "text/plain",
+    "priority": 2,
+}
+
+
+def _tainted(actor: str) -> ToolContext:
+    return ToolContext(actor, str(SID), "run-1", actor != "think", tainted=True)
+
+
+@pytest.fixture
+def offline(monkeypatch):
+    """No DNS lookup for a fetched url and no database write for a remembered fact."""
+    monkeypatch.setattr(tools, "_check_ssrf", AsyncMock(return_value=None))
+    monkeypatch.setattr(tools, "upsert_fact", AsyncMock(return_value=FACT))
+
+
+def _later_batch() -> list:
+    return [
+        _block("fetch_url", PAGE, "t2"),
+        _block("memory_update", FACT, "t3"),
+        _block("create_automation", NEW_AUTOMATION, "t4"),
+    ]
+
+
+async def _chat_batches(monkeypatch, *batches, streamed=False, **turn_args) -> None:
+    client = ScriptedClient([_reply("tool_use", *batch) for batch in batches] + [_END])
+    monkeypatch.setattr(loop, "get_client", lambda: client)
+    if streamed:
+        async for _ in loop.run_turn_stream(str(SID), "go", device=DESK, **turn_args):
+            pass
+    else:
+        await loop.run_turn(str(SID), "go", device=DESK, **turn_args)
+
+
+def _parked_calls(pool: SpyPool) -> list[str]:
+    return [name for _, name, _, _ in pool.parked()]
+
+
+def test_a_tool_context_is_untainted_by_default():
+    """ToolContext.tainted defaults to False."""
+    assert ToolContext("chat", None, None, True).tainted is False
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_chat_asks_for_a_later_batch_after_an_outside_read(
+    monkeypatch, turn, gateway, offline, memory_record, streamed
+):
+    """After get_email, a later batch's fetch_url, memory_update and create_automation park."""
+    await _chat_batches(
+        monkeypatch, [_block("get_email", INBOX, "t1")], _later_batch(), streamed=streamed
+    )
+    assert _parked_calls(turn.pool) == ["fetch_url", "memory_update", "create_automation"]
+    assert gateway.await_count == 1
+    assert [r["tool"] for r in memory_record.rows] == ["get_email"]
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_chat_does_not_ask_in_the_batch_that_reads(
+    monkeypatch, turn, gateway, offline, memory_record, streamed
+):
+    """fetch_url and memory_update in the same batch as get_email run, on one taint snapshot."""
+    batch = [
+        _block("get_email", INBOX, "t1"),
+        _block("fetch_url", PAGE, "t2"),
+        _block("memory_update", FACT, "t3"),
+    ]
+    await _chat_batches(monkeypatch, batch, streamed=streamed)
+    assert turn.pool.parked() == []
+    assert gateway.await_count == 2
+    assert [r["tool"] for r in memory_record.rows] == ["get_email", "fetch_url", "memory_update"]
+    assert [r["tainted"] for r in memory_record.rows] == [False, False, False]
+    assert len(memory_record.taint_queries) == 1
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_chat_taint_lasts_the_reading_turn_and_the_next_two(
+    monkeypatch, turn, gateway, offline, memory_record, streamed
+):
+    """After get_email, fetch_url asks on turns 2 and 3 and runs on turn 4; each turn records."""
+    await _chat_batches(monkeypatch, [_block("get_email", INBOX, "t1")], streamed=streamed)
+    assert turn.pool.parked() == []
+    asked = []
+    for _ in range(3):
+        batch = [_block("create_task", TASK, "t2"), _block("fetch_url", PAGE, "t3")]
+        await _chat_batches(monkeypatch, batch, streamed=streamed)
+        asked.append(len(turn.pool.parked()))
+    assert asked == [1, 2, 2]
+    assert _parked_calls(turn.pool) == ["fetch_url", "fetch_url"]
+    [fetched] = [r for r in memory_record.rows if r["tool"] == "fetch_url"]
+    assert (fetched["status"], fetched["tainted"]) == ("done", False)
+    assert len({r["run_id"] for r in memory_record.rows}) == 4
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_turn_that_records_nothing_does_not_age_the_taint(
+    monkeypatch, turn, gateway, offline, memory_record, streamed
+):
+    """Turns that leave no row do not count: the taint still holds after three of them."""
+    await _chat_batches(monkeypatch, [_block("get_email", INBOX, "t1")], streamed=streamed)
+    for _ in range(3):
+        await _chat_batches(monkeypatch, [_block("get_tasks", {"list_id": "l"})], streamed=streamed)
+    await _chat_batches(monkeypatch, [_block("fetch_url", PAGE, "t3")], streamed=streamed)
+    assert _parked_calls(turn.pool) == ["fetch_url"]
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_chat_turn_is_one_run_checked_once_per_batch(
+    monkeypatch, turn, gateway, offline, memory_record, streamed
+):
+    """Both batches of a turn share one uuid4 run_id, and each batch asks the record once."""
+    await _chat_batches(
+        monkeypatch,
+        [_block("get_email", INBOX, "t1")],
+        [_block("create_event", EVENT, "t2")],
+        streamed=streamed,
+    )
+    get_email, create_event = memory_record.rows
+    assert get_email["run_id"] == create_event["run_id"]
+    assert uuid.UUID(get_email["run_id"]).version == 4
+    assert memory_record.taint_queries == [get_email["run_id"]] * 2
+    assert (create_event["decision"], create_event["tainted"]) == ("allow", True)
+
+
+async def test_a_tainted_automation_holds_a_later_write(monkeypatch, turn, gateway, memory_record):
+    """In an automation turn, a create_event after get_email is held and never parked."""
+    client = ScriptedClient(
+        [
+            _reply("tool_use", _block("get_email", INBOX, "t1")),
+            _reply("tool_use", _block("create_event", EVENT, "t2")),
+            _END,
+        ]
+    )
+    monkeypatch.setattr(loop, "get_client", lambda: client)
+    await loop.run_turn(None, "go", interactive=True, session_type="automation", by_sazed=True)
+    assert turn.pool.parked() == []
+    assert [(r["actor"], r["tool"], r["status"]) for r in memory_record.rows] == [
+        ("automation", "get_email", "done"),
+        ("automation", "create_event", "held"),
+    ]
+    assert gateway.await_count == 1
+
+
+async def test_a_batch_context_names_the_run_and_reads_its_taint(gateway, memory_record):
+    """_batch_context carries actor, session, run and interactive, and the session's taint."""
+    assert await loop._batch_context(SID, "chat", True, "run-9") == ToolContext(
+        "chat", str(SID), "run-9", True
+    )
+    assert await loop._batch_context(SID, "automation", False, "run-9") == ToolContext(
+        "automation", str(SID), "run-9", False
+    )
+    await tools.execute_tool("get_email", INBOX, ToolContext("chat", str(SID), "run-9", True))
+    assert (await loop._batch_context(SID, "chat", True, "run-9")).tainted is True
+    assert (await loop._batch_context(SID, "chat", True, "run-8")).tainted is True
+    assert (await loop._batch_context(OTHER_SID, "chat", True, "run-8")).tainted is False
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_batch_runs_on_the_ctx_it_is_given(gateway, memory_record, streamed):
+    """The batch runners use the ctx they get: a tainted one holds an automation's create_event."""
+    ctx = ToolContext("automation", str(SID), "run-1", True, tainted=True)
+    args = (SpyPool(), SID, [_block("create_event", EVENT)], Counter(), 0, ctx)
+    if streamed:
+        results = [r async for _, r, _ in loop._execute_regular_tools_streaming(*args)]
+    else:
+        results = [r for _, r in (await loop._execute_regular_tools(*args))[0]]
+    assert [r.status for r in results] == ["held"]
+    assert [r["tainted"] for r in memory_record.rows] == [True]
+    gateway.assert_not_awaited()
+
+
+async def test_think_holds_a_later_batch_after_an_outside_read(
+    think_env, gateway, offline, memory_record
+):
+    """After get_email, a later batch's fetch_url, memory_update and create_event are held."""
+    think_env(
+        _reply("tool_use", _block("get_email", INBOX, "t1")),
+        _reply(
+            "tool_use",
+            _block("fetch_url", PAGE, "t2"),
+            _block("memory_update", FACT, "t3"),
+            _block("create_event", EVENT, "t4"),
+        ),
+        _END,
+    )
+    await think_loop.run_think(None, "morning", None, None)
+    assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
+        ("get_email", "done"),
+        ("fetch_url", "held"),
+        ("memory_update", "held"),
+        ("create_event", "held"),
+    ]
+    assert len(memory_record.holds) == 3
+    assert gateway.await_count == 1
+    assert len({r["run_id"] for r in memory_record.rows}) == 1
+
+
+async def test_think_does_not_hold_in_the_batch_that_reads(
+    think_env, gateway, offline, memory_record
+):
+    """In the same batch as get_email, nothing is held."""
+    think_env(
+        _reply(
+            "tool_use",
+            _block("get_email", INBOX, "t1"),
+            _block("fetch_url", PAGE, "t2"),
+            _block("memory_update", FACT, "t3"),
+            _block("create_event", EVENT, "t4"),
+        ),
+        _END,
+    )
+    await think_loop.run_think(None, "morning", None, None)
+    assert sorted((r["tool"], r["status"]) for r in memory_record.rows) == [
+        ("create_event", "done"),
+        ("fetch_url", "done"),
+        ("get_email", "done"),
+        ("memory_update", "done"),
+    ]
+    assert gateway.await_count == 3
+    assert len(memory_record.taint_queries) == 1
+
+
+async def test_think_still_runs_a_read_and_a_self_write_when_tainted(
+    think_env, gateway, offline, memory_record
+):
+    """After get_email, a later get_events (read) and create_task (self) run."""
+    think_env(
+        _reply("tool_use", _block("get_email", INBOX, "t1")),
+        _reply(
+            "tool_use",
+            _block("get_events", {}, "t2"),
+            _block("create_task", TASK, "t3"),
+        ),
+        _END,
+    )
+    await think_loop.run_think(None, "morning", None, None)
+    assert memory_record.holds == []
+    assert gateway.await_count == 3
+
+
+async def test_a_cached_outside_read_still_taints_its_run(
+    think_env, gateway, offline, memory_record
+):
+    """A get_email answered from the tool cache in a second run still taints that run."""
+    read = _reply("tool_use", _block("get_email", INBOX, "t1"))
+    think_env(read, _END)
+    await think_loop.run_think(None, "morning", None, None)
+    think_env(
+        _reply("tool_use", _block("get_email", INBOX, "t1")),
+        _reply("tool_use", _block("fetch_url", PAGE, "t2")),
+        _END,
+    )
+    await think_loop.run_think(None, "morning", None, None)
+    assert gateway.await_count == 1
+    assert [(r["tool"], r["status"]) for r in memory_record.rows[-2:]] == [
+        ("get_email", "done"),
+        ("fetch_url", "held"),
+    ]
+
+
+async def test_a_held_outside_read_does_not_taint_its_run(
+    monkeypatch, think_env, gateway, offline, memory_record
+):
+    """A taints call that was held never ran, so a later fetch_url in the run is not held."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
+    think_env(
+        _reply("tool_use", _block("ingest_url", PAGE, "t1")),
+        _reply("tool_use", _block("fetch_url", PAGE, "t2")),
+        _END,
+    )
+    await think_loop.run_think(None, "morning", None, None)
+    assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
+        ("ingest_url", "held"),
+        ("fetch_url", "done"),
+    ]
+
+
+async def test_a_tainted_egress_call_is_held_and_recorded_tainted(gateway, memory_record):
+    """execute_tool holds a tainted think fetch_url; the row and the payload both say tainted."""
+    result = await tools.execute_tool("fetch_url", PAGE, _tainted("think"))
+    assert result.status == "held"
+    gateway.assert_not_awaited()
+    [row] = memory_record.rows
+    assert (row["status"], row["decision"], row["tainted"]) == ("held", "pause", True)
+    [approval] = memory_record.approvals.values()
+    assert approval["payload"]["tainted"] is True
+
+
+async def test_an_untainted_egress_read_runs_and_is_recorded_untainted(
+    gateway, offline, memory_record
+):
+    """An untainted think fetch_url runs, and its row says tainted false."""
+    result = await tools.execute_tool("fetch_url", PAGE, THINK)
+    assert result.status == "success"
+    assert [(r["status"], r["tainted"]) for r in memory_record.rows] == [("done", False)]
+
+
+async def test_a_tainted_chat_egress_call_is_refused_without_an_approval(gateway, memory_record):
+    """A tainted chat fetch_url is a pause: it does not run without an approval."""
+    result = await tools.execute_tool("fetch_url", PAGE, _tainted("chat"))
+    assert result.status == "error" and result.content.startswith("Not run")
+    gateway.assert_not_awaited()
+    assert [(r["decision"], r["tainted"]) for r in memory_record.rows] == [("pause", True)]
+
+
+def test_check_call_passes_the_taint_and_the_egress_flag(monkeypatch):
+    """check_call hands decide the ctx's taint and the tool's egress flag."""
+    seen = []
+
+    def spy(call):
+        seen.append(call)
+        return Decision("allow")
+
+    monkeypatch.setattr(tools, "decide", spy)
+    tools.check_call("fetch_url", PAGE, _tainted("chat"))
+    tools.check_call("create_event", EVENT, CHAT)
+    assert (seen[0].egress, seen[0].tainted) == (True, True)
+    assert (seen[1].egress, seen[1].tainted) == (False, False)
+
+
+def test_check_call_pauses_tainted_egress_and_allows_it_untainted():
+    """check_call pauses a tainted fetch_url with the egress reason; untainted, it allows."""
+    assert tools.check_call("fetch_url", PAGE, _tainted("chat")) == Decision(
+        "pause", "fetch_url sends data out and this run read outside content"
+    )
+    assert tools.check_call("fetch_url", PAGE, CHAT).verdict == "allow"
+
+
+@pytest.mark.parametrize("tool", ["memory_update", "create_automation", "update_automation"])
+def test_check_call_pauses_memory_and_automation_writes_in_a_tainted_chat(tool):
+    """In a tainted chat, memory_update and both automation writes pause; untainted they allow."""
+    assert tools.check_call(tool, {}, _tainted("chat")) == Decision(
+        "pause", f"{tool} in a run that read outside content"
+    )
+    assert tools.check_call(tool, {}, CHAT).verdict == "allow"
+
+
+async def test_a_tainted_notification_is_downgraded_in_the_call_and_the_record(
+    gateway, memory_record
+):
+    """With a tainted ctx, send_notification dispatches and records the same downgraded args."""
+    result = await tools.execute_tool("send_notification", NOTE, _tainted("chat"))
+    assert result.status == "success"
+    sent = gateway.await_args.kwargs["json"]
+    assert sent == tools.downgrade_notification(NOTE)
+    assert set(sent) <= NOTE_FIELDS and sent != NOTE
+    assert [r["args"] for r in memory_record.rows] == [sent]
+
+
+async def test_a_tainted_alert_with_an_attachment_reaches_the_gateway_downgraded(
+    gateway, memory_record
+):
+    """A tainted alert loses its priority, attachment and extra keys before dispatch."""
+    await tools.execute_tool("send_notification", DEPLOY_ALERT, _tainted("think"))
+    sent = gateway.await_args.kwargs["json"]
+    assert set(sent) <= NOTE_FIELDS and sent["priority"] == 0
+    assert "QUJDREVG" not in json.dumps(sent)
+    assert [r["args"] for r in memory_record.rows] == [sent]
+
+
+@pytest.mark.parametrize("args", [NOTE, DEPLOY_ALERT])
+async def test_an_untainted_notification_keeps_its_args(gateway, memory_record, args):
+    """Without taint, send_notification dispatches and records its args as given."""
+    result = await tools.execute_tool("send_notification", args, CHAT)
+    assert result.status == "success"
+    assert gateway.await_args.kwargs["json"] == args
+    assert [r["args"] for r in memory_record.rows] == [args]
+
+
+def _folded(args: dict) -> list[str]:
+    return tools.downgrade_notification(args)["message"].splitlines()
+
+
+def test_downgrade_keeps_only_title_message_and_priority():
+    """The result has no key outside the allow-list, and the rest of NOTE is in the message."""
+    out = tools.downgrade_notification(NOTE)
+    assert set(out) <= NOTE_FIELDS
+    assert (out["title"], out["priority"]) == ("t", 0)
+    assert out["message"].startswith("m")
+    lines = out["message"].splitlines()
+    for line in ("url: hxxps://example.com", "url_title: link", "document: doc"):
+        assert line in lines
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "line"),
+    [
+        ("url", "u", "url: u"),
+        ("url_title", "t", "url_title: t"),
+        ("document", "d", "document: d"),
+        ("kind", "deploy_failed", "kind: deploy_failed"),
+        ("refs", {"a": 1}, "refs: {'a': 1}"),
+        ("attachment_type", "text/plain", "attachment_type: text/plain"),
+        ("unknown", 5, "unknown: 5"),
+    ],
+)
+def test_downgrade_folds_every_other_key_into_the_message(key, value, line):
+    """Any key outside the allow-list becomes a key: value line, with the value through str()."""
+    out = tools.downgrade_notification({"title": "x", "message": "m", key: value})
+    assert set(out) <= NOTE_FIELDS
+    assert out["message"].startswith("m")
+    assert line in out["message"].splitlines()
+
+
+def test_downgrade_folds_in_sorted_key_order():
+    """The folded lines follow sorted key order whatever order the args came in."""
+    args = {"url": "u", "kind": "k", "message": "m", "refs": "r", "document": "d"}
+    assert _folded(args)[-4:] == ["document: d", "kind: k", "refs: r", "url: u"]
+
+
+def test_downgrade_withholds_an_attachment():
+    """attachment_base64 is dropped, its content appears nowhere, and a line says withheld."""
+    out = tools.downgrade_notification({"message": "m", "attachment_base64": "QUJDREVG"})
+    assert set(out) <= NOTE_FIELDS
+    assert "QUJDREVG" not in json.dumps(out)
+    lines = out["message"].splitlines()
+    assert "attachment: withheld" in lines
+    assert not any(line.startswith("attachment_base64") for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("priority", "expected"),
+    [(2, 0), (1, 0), (0, 0), (-1, -1), (-2, -2), ("high", 0), (1.5, 0), (None, 0)],
+)
+def test_downgrade_clamps_priority_to_zero_at_most(priority, expected):
+    """A tainted notification never outranks normal; a priority that is no integer becomes 0."""
+    out = tools.downgrade_notification({"title": "t", "message": "m", "priority": priority})
+    assert out["priority"] == expected
+
+
+@pytest.mark.parametrize("priority", [0, -1, -2, None])
+def test_downgrade_leaves_a_plain_notification_unchanged(priority):
+    """With only title, message and a priority of 0 or below, the args come back as they were."""
+    args = {"title": "t", "message": "m"}
+    if priority is not None:
+        args["priority"] = priority
+    assert tools.downgrade_notification(args) == args
+
+
+def test_downgrade_defangs_urls_in_the_message_and_the_folded_values():
+    """http:// and https:// become hxxp:// and hxxps:// in any case, in both places."""
+    out = tools.downgrade_notification(
+        {"message": "see HTTPS://a.example and http://b.example", "url": "Http://c.example"}
+    )["message"]
+    assert not re.search(r"(?i)https?://", out)
+    assert len(re.findall(r"(?i)hxxps?://", out)) == 3
+    plain = tools.downgrade_notification({"message": "go to https://a.example"})["message"]
+    assert not re.search(r"(?i)https?://", plain) and "hxxps://a.example" in plain
+
+
+def test_downgrade_cuts_the_message_to_1024_ending_in_an_ellipsis():
+    """A message longer than 1024 characters after folding is cut to 1024 and ends in …."""
+    cut = tools.downgrade_notification({"message": "x" * 2000, "url": "u"})["message"]
+    assert len(cut) == 1024 and cut.endswith("…") and cut.startswith("x" * 1000)
+    long_value = tools.downgrade_notification({"message": "m", "document": "d" * 5000})
+    assert len(long_value["message"]) == 1024 and long_value["message"].endswith("…")
+    fits = tools.downgrade_notification({"message": "x" * 900, "url": "u"})["message"]
+    assert len(fits) < 1024 and not fits.endswith("…")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"message": None, "url": "u"},
+        {"message": 5, "kind": "k"},
+        {"message": {"a": 1}, "kind": "k"},
+        {"title": 7, "message": "m", "kind": "k"},
+        {"message": "m", "url": 123, "refs": None, "document": ["a", "https://b"]},
+        {"message": "m", "priority": "high", "unknown": object()},
+        {"message": None},
+        {"title": None, "message": 5, "priority": [1]},
+    ],
+)
+def test_downgrade_never_raises_on_a_value_that_is_not_a_string(args):
+    """A message, title or field value of any type gives a dict inside the allow-list."""
+    out = tools.downgrade_notification(args)
+    assert set(out) <= NOTE_FIELDS
+    if set(args) - NOTE_FIELDS:
+        assert isinstance(out["message"], str)
+
+
+def test_downgrade_turns_a_deploy_alert_with_an_attachment_into_plain_text():
+    """The deploy alert: priority 0, one allow-listed message, defanged, attachment withheld."""
+    before = json.loads(json.dumps(DEPLOY_ALERT))
+    out = tools.downgrade_notification(DEPLOY_ALERT)
+    assert DEPLOY_ALERT == before
+    assert set(out) <= NOTE_FIELDS and out["priority"] == 0
+    lines = out["message"].splitlines()
+    for line in (
+        "attachment: withheld",
+        "attachment_type: text/plain",
+        "kind: deploy_failed",
+        "refs: {'url': 'hxxps://x'}",
+    ):
+        assert line in lines
+    assert lines.index("attachment_type: text/plain") < lines.index("kind: deploy_failed")
+    assert lines.index("kind: deploy_failed") < lines.index("refs: {'url': 'hxxps://x'}")
+    assert "QUJDREVG" not in out["message"] and "https://" not in out["message"]
+
+
+@pytest.mark.real_record
+@pytest.mark.parametrize("function", [store.run_tainted, loop._tool_context])
+def test_a_run_id_is_a_string_not_optional(function):
+    """run_tainted and _tool_context take run_id: str."""
+    assert typing.get_type_hints(function)["run_id"] is str
+
+
+@pytest.mark.real_record
+def test_run_tainted_takes_the_session_that_may_be_unknown():
+    """run_tainted takes session_id: str | None."""
+    assert typing.get_type_hints(store.run_tainted)["session_id"] == (str | None)
+
+
+@pytest.mark.real_record
+@pytest.mark.parametrize("scalar", [True, False])
+async def test_run_tainted_is_one_query_over_the_taints_tools(monkeypatch, scalar):
+    """run_tainted asks one statement with the run, the session and every taints tool sorted."""
+    pool = StorePool(scalar=scalar)
+    monkeypatch.setattr(db, "_pool", pool)
+    assert await store.run_tainted("run-1", str(SID)) is scalar
+    [(sql, params)] = pool.calls
+    assert "FROM change_record" in sql
+    assert "status NOT IN ('held', 'denied', 'expired')" in sql
+    names = sorted(n for n, c in abilities.CLASSIFICATIONS.items() if c.taints)
+    assert "run-1" in params and str(SID) in params and names in params
+    assert {"get_email", "fetch_url", "ingest_url", "search_knowledge_base"} <= set(names)
+    assert "create_event" not in names
+
+
+@pytest.mark.real_record
+async def test_run_tainted_fails_closed(monkeypatch, caplog):
+    """When the query fails, the run counts as tainted and the failure is logged."""
+    monkeypatch.setattr(db, "_pool", StorePool(fail=True))
+    with caplog.at_level(logging.WARNING):
+        assert await store.run_tainted("run-1", str(SID)) is True
+    assert any(r.levelno >= logging.WARNING for r in caplog.records)
+
+
+def _param_for(sql: str, params: tuple, column: str):
+    head, values = sql.split(" VALUES ")
+    columns = [c.strip() for c in head.split("(", 1)[1].split(")")[0].split(",")]
+    cell = values.lstrip("(").split(")")[0].split(",")[columns.index(column)]
+    return params[int(re.search(r"\$(\d+)", cell).group(1)) - 1]
+
+
+@pytest.mark.real_record
+@pytest.mark.parametrize("tainted", [True, False])
+async def test_open_row_writes_the_taint(monkeypatch, tainted):
+    """open_row puts ctx.tainted into the tainted column."""
+    pool = StorePool()
+    monkeypatch.setattr(db, "_pool", pool)
+    ctx = ToolContext("think", str(SID), "run-1", False, tainted=tainted)
+    await store.open_row(ctx, "fetch_url", PAGE, classification("fetch_url"), Decision("allow"))
+    [(sql, params)] = pool.calls
+    assert _param_for(sql, params, "tainted") is tainted
+
+
+@pytest.mark.real_record
+@pytest.mark.parametrize("tainted", [True, False])
+async def test_hold_writes_the_taint_to_the_row_and_the_payload(monkeypatch, tainted):
+    """hold writes ctx.tainted to the held row and to the approval payload."""
+    pool = StorePool()
+    monkeypatch.setattr(db, "_pool", pool)
+    ctx = ToolContext("think", str(SID), "run-1", False, tainted=tainted)
+    pause = Decision("pause", "r")
+    await store.hold(ctx, "fetch_url", PAGE, classification("fetch_url"), pause)
+    [(_, _), (sql1, params1), (sql2, params2), (_, _)] = pool.calls
+    assert _param_for(sql2, params2, "tainted") is tainted
+    payload = next(p for p in params1 if isinstance(p, str) and p.startswith("{"))
+    assert json.loads(payload)["tainted"] is tainted
+
+
+def test_held_payload_carries_the_taint():
+    """held_payload says tainted for a tainted ctx."""
+    payload = store.held_payload(_tainted("think"), "fetch_url", PAGE, Decision("pause", "r"))
+    assert payload["tainted"] is True
+
+
+async def test_release_runs_a_tainted_held_call_under_its_taint(
+    gateway, offline, memory_record, holds
+):
+    """Releasing a tainted hold runs it once, with the taint in its row and its pause approved."""
+    await tools.execute_tool("fetch_url", PAGE, _tainted("think"))
+    result = await _approve(memory_record, holds, _the_one_approval(memory_record))
+    assert result.status == "success"
+    gateway.assert_awaited_once()
+    released, ran = memory_record.rows
+    assert released["status"] == "released"
+    assert (ran["status"], ran["decision"], ran["tainted"]) == ("done", "pause", True)
+
+
+async def test_release_of_a_payload_without_a_taint_runs_untainted(gateway, memory_record, holds):
+    """An approval payload from before taint existed releases as an untainted call."""
+    await tools.execute_tool("send_email", EMAIL, THINK)
+    approval_id = _the_one_approval(memory_record)
+    memory_record.approvals[approval_id]["payload"].pop("tainted", None)
+    result = await _approve(memory_record, holds, approval_id)
+    assert result.status == "success"
+    released, ran = memory_record.rows
+    assert ran["tainted"] is False
+
+
+async def test_a_think_taint_lasts_the_reading_run_and_the_next_two(
+    think_env, gateway, offline, memory_record
+):
+    """After a run that read email, the same context holds fetch_url in its next two runs."""
+    think_env(_reply("tool_use", _block("get_email", INBOX, "t1")), _END)
+    await think_loop.run_think(None, "morning", None, None)
+    for _ in range(3):
+        think_env(_reply("tool_use", _block("fetch_url", PAGE, "t2")), _END)
+        await think_loop.run_think(None, "morning", None, None)
+    assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
+        ("get_email", "done"),
+        ("fetch_url", "held"),
+        ("fetch_url", "held"),
+        ("fetch_url", "done"),
+    ]
+    assert len({r["run_id"] for r in memory_record.rows}) == 4
+    assert len({r["session_id"] for r in memory_record.rows}) == 1
+
+
+async def test_a_think_knowledge_base_read_taints_the_run(
+    think_env, gateway, offline, memory_record
+):
+    """After search_knowledge_base, a later fetch_url in the run is held."""
+    think_env(
+        _reply("tool_use", _block("search_knowledge_base", {"query": "q"}, "t1")),
+        _reply("tool_use", _block("fetch_url", PAGE, "t2")),
+        _END,
+    )
+    await think_loop.run_think(None, "morning", None, None)
+    assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
+        ("search_knowledge_base", "done"),
+        ("fetch_url", "held"),
+    ]
+
+
+def test_every_default_untrusted_content_tool_taints():
+    """Each tool whose output is wrapped as untrusted content is a taints tool."""
+    names = Settings.model_fields["untrusted_content_tools"].default
+    assert names
+    for name in names:
+        found = classification(name)
+        assert found is not None and found.taints, name
+
+
+def test_continue_job_is_egress_and_pauses_in_a_tainted_chat(monkeypatch):
+    """continue_job sends model-written text to a worker with web access, so taint pauses it."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    assert classification("continue_job").egress is True
+    assert tools.check_call("continue_job", {}, _tainted("chat")) == Decision(
+        "pause", "continue_job sends data out and this run read outside content"
+    )
+    assert tools.check_call("continue_job", {}, CHAT).verdict == "allow"

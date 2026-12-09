@@ -3,6 +3,6 @@ tools:
   second_opinion: {class: compensable, egress: true, taints: true}
   job_status: {class: read, taints: true}
   delegate_code_task: {class: compensable}
-  continue_job: {class: compensable}
+  continue_job: {class: compensable, egress: true}
   resume_job: {class: compensable}
   cancel_job: {class: compensable}

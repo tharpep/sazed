@@ -82,6 +82,7 @@ async def test_a_write_leaves_one_row_with_its_caller_and_outcome(gateway, recor
             "args": EVENT,
             "cls": "reversible",
             "outward": False,
+            "tainted": False,
             "decision": "allow",
             "reason": "",
             "status": "done",
@@ -290,13 +291,13 @@ def run_batch(request, gateway):
 
     async def run(blocks, counts=None, *, session_type="chat", interactive=True):
         pool, counts = FakePool(), counts if counts is not None else Counter()
-        kwargs = {"session_type": session_type, "interactive": interactive}
+        ctx = loop._tool_context(SID, session_type, interactive, None)
         if request.param == "batch":
-            return await loop._execute_regular_tools(pool, SID, blocks, counts, 0, **kwargs)
+            return await loop._execute_regular_tools(pool, SID, blocks, counts, 0, ctx)
         return [
             item
             async for item in loop._execute_regular_tools_streaming(
-                pool, SID, blocks, counts, 0, **kwargs
+                pool, SID, blocks, counts, 0, ctx
             )
         ]
 
@@ -319,6 +320,7 @@ async def test_a_chat_write_leaves_a_chat_row(run_batch, recorded_rows, interact
             "args": {"list_id": "l-1", "title": "a"},
             "cls": "self",
             "outward": False,
+            "tainted": False,
             "decision": "allow",
             "reason": "",
             "status": "done",
@@ -427,6 +429,7 @@ async def test_replaying_a_confirmed_action_records_its_approval(
             "args": {"vmid": 104},
             "cls": "compensable",
             "outward": False,
+            "tainted": False,
             "decision": "pause",
             "reason": "restart_container needs confirmation",
             "status": "done",
