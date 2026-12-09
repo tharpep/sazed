@@ -899,3 +899,55 @@ async def test_held_count_counts_a_sessions_pending_held_actions(monkeypatch):
     assert "kind = 'held_action'" in sql and "status = 'pending'" in sql
     assert "payload->>'session_id' = $1" in sql
     assert params == (str(SID),)
+
+
+@pytest.mark.parametrize("failing", ["settle_held", "settle_held_run"])
+async def test_one_failed_settle_does_not_stop_the_other_expired_rows(
+    monkeypatch, gateway, memory_record, failing
+):
+    """A settle that fails on one expired held row neither escapes nor skips the next row."""
+    await tools.execute_tool("send_email", EMAIL, AUTOMATION)
+    await tools.execute_tool(
+        "send_email", EMAIL, ToolContext("automation", str(OTHER_SID), None, True)
+    )
+    first, second = memory_record.approvals
+    reached = []
+
+    async def settle_held(approval_id, status):
+        if failing == "settle_held" and approval_id == first:
+            raise RuntimeError("db down")
+        return await memory_record.settle_held(approval_id, status)
+
+    async def settle_run(session_id):
+        reached.append(session_id)
+        if failing == "settle_held_run" and session_id == str(SID):
+            raise RuntimeError("db down")
+
+    monkeypatch.setattr(store, "settle_held", settle_held)
+    monkeypatch.setattr(run_store, "settle_held_run", settle_run)
+    expired = [
+        {
+            "id": uuid.UUID(approval_id),
+            "kind": "held_action",
+            "payload": json.dumps(memory_record.approvals[approval_id]["payload"]),
+        }
+        for approval_id in (first, second)
+    ]
+    monkeypatch.setattr(approvals, "get_pool", lambda: ExpiryPool(expired))
+
+    await approvals.expire_old()
+
+    assert (second, "expired") in memory_record.settled
+    assert str(OTHER_SID) in reached
+
+
+async def test_think_does_not_count_a_failed_hold_as_acted(
+    monkeypatch, think_env, gateway, memory_record
+):
+    """A held write whose hold cannot be written ran nothing, so think did not act."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
+    monkeypatch.setattr(store, "hold", AsyncMock(side_effect=RuntimeError("db down")))
+    think_env(_reply("tool_use", _block("create_file", FILE)), _END)
+    _, acted, _ = await think_loop.run_think(None, "morning", None, None)
+    assert acted is False
+    gateway.assert_not_awaited()

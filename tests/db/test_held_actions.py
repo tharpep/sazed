@@ -2,16 +2,25 @@
 
 import asyncio
 import json
+import re
 import uuid
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+import pytest_asyncio
+from fastapi import FastAPI
 
 from app.abilities import classification
+from app.agent import tools
 from app.agent.context import ToolContext
 from app.agents import approvals
+from app.automations import runner
 from app.automations import store as run_store
 from app.policy import Decision
 from app.record import store
+from app.routers import approvals as approvals_router
+from tests.test_change_record import _http
 
 pytestmark = pytest.mark.real_record
 
@@ -312,3 +321,206 @@ async def test_expiry_leaves_an_agent_step_without_a_record(pool):
 
     assert (await pool.fetchval("SELECT status FROM approvals WHERE id = $1", step)) == "expired"
     assert await pool.fetchval("SELECT count(*) FROM change_record") == 0
+
+
+@pytest.fixture
+def gateway(monkeypatch):
+    send = AsyncMock(return_value=_http(200, {"id": "ev-1"}))
+    monkeypatch.setattr(tools, "_send_gateway_request", send)
+    monkeypatch.setattr(tools, "get_client", lambda: AsyncMock())
+    tools.clear_tool_cache()
+    yield send
+    tools.clear_tool_cache()
+
+
+@pytest_asyncio.fixture
+async def client(pool):
+    app = FastAPI()
+    app.include_router(approvals_router.router, prefix="/approvals")
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        yield http
+
+
+async def _held_by_the_tool(pool, session_id: str, actor: str = "automation", args=EMAIL) -> str:
+    ctx = ToolContext(
+        actor, session_id, None if actor == "automation" else "run-1", actor != "think"
+    )
+    result = await tools.execute_tool("send_email", args, ctx)
+    assert result.status == "held", result.content
+    return re.search(r"approval ([0-9a-f-]{36})", result.content).group(1)
+
+
+async def _outcome(pool, approval_id: str) -> tuple:
+    """The approval's status, then the held row's status and whether it has finished."""
+    status = await pool.fetchval(
+        "SELECT status FROM approvals WHERE id = $1", uuid.UUID(approval_id)
+    )
+    held = await pool.fetchrow(
+        "SELECT status, finished_at FROM change_record WHERE approval_id = $1 ORDER BY id LIMIT 1",
+        approval_id,
+    )
+    return status, held["status"], held["finished_at"] is not None
+
+
+def _break(m, case: str) -> None:
+    if case == "consume refused":
+        m.setattr(store, "consume_approval", AsyncMock(return_value=False))
+    elif case == "consume raises":
+        m.setattr(store, "consume_approval", AsyncMock(side_effect=RuntimeError("db down")))
+    elif case == "open_row fails":
+        m.setattr(store, "open_row", AsyncMock(side_effect=RuntimeError("db down")))
+    elif case == "blocked":
+        m.setattr(tools, "check_call", lambda name, args, ctx: Decision("block", "x"))
+    else:
+        m.setattr(store, "settle_held", AsyncMock(side_effect=RuntimeError("db down")))
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["consume refused", "consume raises", "open_row fails", "blocked", "settle_held raises"],
+)
+async def test_an_approve_whose_release_is_refused_leaves_the_action_waiting_and_retryable(
+    pool, client, gateway, monkeypatch, case
+):
+    session_id = await _session(pool)
+    run_id = await _run(pool, session_id)
+    approval_id = await _held_by_the_tool(pool, session_id)
+
+    with monkeypatch.context() as m:
+        _break(m, case)
+        await client.post(f"/approvals/{approval_id}/approve")
+
+    assert await _outcome(pool, approval_id) == ("pending", "held", False)
+    assert await _run_state(pool, run_id) == ("needs_approval", False)
+    gateway.assert_not_awaited()
+
+    retry = await client.post(f"/approvals/{approval_id}/approve")
+
+    assert retry.status_code == 200
+    gateway.assert_awaited_once()
+    assert await _outcome(pool, approval_id) == ("approved", "released", True)
+    assert await _run_state(pool, run_id) == ("success", True)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"n": 1e16}, {"x": -0.0}, {"s": "a\x00b"}],
+    ids=["big float", "negative zero", "nul"],
+)
+async def test_a_held_action_whose_args_change_in_jsonb_still_releases(
+    pool, client, gateway, extra
+):
+    session_id = await _session(pool)
+    approval_id = await _held_by_the_tool(pool, session_id, "think", {**EMAIL, **extra})
+
+    response = await client.post(f"/approvals/{approval_id}/approve")
+
+    assert response.status_code == 200
+    assert response.json()["released"]["status"] == "success"
+    gateway.assert_awaited_once()
+    assert await _outcome(pool, approval_id) == ("approved", "released", True)
+
+
+async def test_a_run_approved_before_its_runner_records_needs_approval_ends_success(
+    pool, monkeypatch
+):
+    session_id = await _session(pool)
+    automation = {
+        "id": await pool.fetchval(
+            "INSERT INTO automations (name, trigger, action) VALUES ('a', '{}'::jsonb, '{}'::jsonb)"
+            " RETURNING id"
+        ),
+        "name": "a",
+        "outputs": {},
+        "trigger": {},
+        "action": {"type": "sazed_prompt", "prompt": "go"},
+    }
+    run_id = await run_store.start_run(automation["id"], "manual")
+
+    async def prompt(automation):
+        await store.hold(
+            ToolContext("automation", session_id, None, True),
+            "send_email",
+            EMAIL,
+            classification("send_email"),
+            PAUSE,
+        )
+        return "needs_approval", "held", uuid.UUID(session_id)
+
+    async def deliver(*args, **kwargs):
+        approval_id = await pool.fetchval("SELECT id FROM approvals")
+        await pool.execute("UPDATE approvals SET status = 'approved' WHERE id = $1", approval_id)
+        await store.settle_held(str(approval_id), "released")
+        await run_store.settle_held_run(session_id)
+        return []
+
+    async def alert(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(runner, "_run_prompt", prompt)
+    monkeypatch.setattr(runner, "_deliver", deliver)
+    monkeypatch.setattr(runner, "_alert", alert)
+
+    await runner._execute(automation, run_id)
+
+    row = await pool.fetchrow(
+        "SELECT status, finished_at FROM automation_runs WHERE id = $1", run_id
+    )
+    assert (row["status"], row["finished_at"] is not None) == ("success", True)
+
+
+@pytest.mark.parametrize("case", ["session", "actor"])
+async def test_consume_approval_refuses_a_call_from_another_session_or_actor(pool, gateway, case):
+    session_id = await _session(pool)
+    approval_id = await _held_by_the_tool(pool, session_id, "think")
+    await pool.execute(
+        "UPDATE approvals SET status = 'approved' WHERE id = $1", uuid.UUID(approval_id)
+    )
+    asker = {
+        "session": ToolContext("think", await _session(pool), "run-1", False, approval=approval_id),
+        "actor": ToolContext("automation", session_id, None, True, approval=approval_id),
+    }[case]
+
+    result = await tools.execute_tool("send_email", EMAIL, asker)
+
+    assert result.status == "error" and result.content.startswith("Not run")
+    gateway.assert_not_awaited()
+    assert (await _approval(pool, approval_id))["consumed_at"] is None
+
+
+async def test_consume_approval_accepts_the_session_and_actor_that_were_held(pool, gateway):
+    session_id = await _session(pool)
+    approval_id = await _held_by_the_tool(pool, session_id, "think")
+    await pool.execute(
+        "UPDATE approvals SET status = 'approved' WHERE id = $1", uuid.UUID(approval_id)
+    )
+    asker = ToolContext("think", session_id, "run-1", False, approval=approval_id)
+
+    result = await tools.execute_tool("send_email", EMAIL, asker)
+
+    assert result.status == "success"
+    assert (await _approval(pool, approval_id))["consumed_at"] is not None
+
+
+async def test_a_repeated_hold_reuses_the_pending_approval(pool, gateway):
+    session_id = await _session(pool)
+
+    first = await _held_by_the_tool(pool, session_id)
+    second = await _held_by_the_tool(pool, session_id)
+
+    assert first == second
+    assert await pool.fetchval("SELECT count(*) FROM approvals") == 1
+    assert await store.held_count(session_id) == 1
+
+
+async def test_a_hold_is_new_for_other_args_another_session_or_a_decided_approval(pool, gateway):
+    session_id = await _session(pool)
+    first = await _held_by_the_tool(pool, session_id)
+
+    other_args = await _held_by_the_tool(pool, session_id, args={**EMAIL, "to": "b@example.com"})
+    other_session = await _held_by_the_tool(pool, await _session(pool))
+    await pool.execute("UPDATE approvals SET status = 'denied' WHERE id = $1", uuid.UUID(first))
+    after_decided = await _held_by_the_tool(pool, session_id)
+
+    assert len({first, other_args, other_session, after_decided}) == 4
