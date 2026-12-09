@@ -38,9 +38,11 @@ def _ctx(session_id: str, actor: str = "think") -> ToolContext:
     return ToolContext(actor, session_id, "run-1", False)
 
 
-async def _hold(pool, session_id: str, actor: str = "think", status: str = "pending") -> str:
+async def _hold(
+    pool, session_id: str, actor: str = "think", status: str = "pending", args=EMAIL
+) -> str:
     held = await store.hold(
-        _ctx(session_id, actor), "send_email", EMAIL, classification("send_email"), PAUSE
+        _ctx(session_id, actor), "send_email", args, classification("send_email"), PAUSE
     )
     if status != "pending":
         await pool.execute(
@@ -97,18 +99,23 @@ async def test_a_failed_held_row_leaves_no_approval_behind(pool):
 
 
 async def test_consume_approval_uses_an_approved_held_action_once(pool):
-    approval_id = await _hold(pool, await _session(pool), status="approved")
+    session_id = await _session(pool)
+    approval_id = await _hold(pool, session_id, status="approved")
 
-    assert await store.consume_approval(approval_id, "send_email", EMAIL, None) is True
+    assert await store.consume_approval(approval_id, "send_email", EMAIL, session_id, "think")
     assert (await _approval(pool, approval_id))["consumed_at"] is not None
-    assert await store.consume_approval(approval_id, "send_email", EMAIL, None) is False
+    assert not await store.consume_approval(approval_id, "send_email", EMAIL, session_id, "think")
 
 
 async def test_two_consumes_at_once_let_exactly_one_through(pool):
-    approval_id = await _hold(pool, await _session(pool), status="approved")
+    session_id = await _session(pool)
+    approval_id = await _hold(pool, session_id, status="approved")
 
     results = await asyncio.gather(
-        *[store.consume_approval(approval_id, "send_email", EMAIL, None) for _ in range(4)]
+        *[
+            store.consume_approval(approval_id, "send_email", EMAIL, session_id, "think")
+            for _ in range(4)
+        ]
     )
 
     assert sorted(results) == [False, False, False, True]
@@ -212,8 +219,8 @@ async def test_settle_held_is_false_for_an_unknown_approval(pool):
 async def test_held_count_counts_the_pending_held_actions_of_one_session(pool):
     first, second = await _session(pool), await _session(pool)
     await _hold(pool, first)
-    await _hold(pool, first)
-    await _hold(pool, first, status="approved")
+    await _hold(pool, first, args={**EMAIL, "subject": "another"})
+    await _hold(pool, first, status="approved", args={**EMAIL, "subject": "a third"})
     await _hold(pool, second)
 
     assert await store.held_count(first) == 2
