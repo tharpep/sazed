@@ -205,7 +205,7 @@ class MemoryRecord:
         return approval_id
 
     async def consume_approval(
-        self, approval: str, tool: str, args: dict, session_id: str | None
+        self, approval: str, tool: str, args: dict, session_id: str | None, actor: str | None = None
     ) -> bool:
         self.consumes.append((approval, tool, args, session_id))
         try:
@@ -220,7 +220,9 @@ class MemoryRecord:
             and held["status"] == "approved"
             and not held["consumed"]
             and held["payload"]["tool"] == tool
-            and held["payload"]["args_hash"] == record_store.args_hash(args)
+            and held["payload"]["args"] == args
+            and held["payload"].get("session_id") == session_id
+            and held["payload"].get("actor") == actor
         ):
             held["consumed"] = True
             used += 1

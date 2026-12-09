@@ -799,7 +799,7 @@ async def test_consume_approval_is_one_statement_over_both_tables(monkeypatch, s
     """consume_approval is one statement that marks a held_action or a pending action consumed."""
     pool = StorePool(scalar=scalar)
     monkeypatch.setattr(db, "_pool", pool)
-    got = await store.consume_approval(str(APPROVAL), "send_email", EMAIL, str(SID))
+    got = await store.consume_approval(str(APPROVAL), "send_email", EMAIL, str(SID), "think")
     assert got is expected
     [(sql, params)] = pool.calls
     low = sql.lower()
@@ -809,16 +809,18 @@ async def test_consume_approval_is_one_statement_over_both_tables(monkeypatch, s
         "kind = 'held_action'",
         "status = 'approved'",
         "payload->>'tool' = $2",
-        "payload->>'args_hash' = $3",
+        "payload->'args' = $3::jsonb",
+        "payload->>'session_id' is not distinct from $4::uuid::text",
+        "payload->>'actor' is not distinct from $5::text",
         "status = 'confirmed'",
         "tool_name = $2",
-        "tool_input = $4::jsonb",
-        "session_id = $5::uuid",
+        "tool_input = $3::jsonb",
+        "session_id = $4::uuid",
     ):
         assert fragment in low, fragment
-    assert params[:3] == (APPROVAL, "send_email", store.args_hash(EMAIL))
-    assert json.loads(params[3]) == EMAIL
-    assert params[4] == str(SID)
+    assert params[:2] == (APPROVAL, "send_email")
+    assert json.loads(params[2]) == EMAIL
+    assert params[3:] == (str(SID), "think")
 
 
 @pytest.mark.real_record
