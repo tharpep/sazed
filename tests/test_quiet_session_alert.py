@@ -18,6 +18,8 @@ CARD_ID = f"item:{CARD_UUID}"
 HOUR = timedelta(hours=1)
 MINUTE = timedelta(minutes=1)
 
+pytestmark = pytest.mark.usefixtures("no_record_sweeps")
+
 
 def _ago(delta):
     return datetime.now(UTC) - delta

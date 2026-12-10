@@ -11,6 +11,7 @@ import pytest
 
 from app.abilities import classification
 from app.agent import carry, conversation, tools, writer
+from app.agents import approvals
 from app.learning import store
 from app.record import store as record_store
 
@@ -371,3 +372,15 @@ def held_pushes(monkeypatch) -> AsyncMock:
 def recorded_rows(memory_record) -> list[dict]:
     assert memory_record is not None, "recorded_rows is unavailable under the real_record marker"
     return memory_record.rows
+
+
+@pytest.fixture
+def no_record_sweeps(monkeypatch) -> None:
+    """The reaper's change-record steps do nothing, for tests of its other steps."""
+
+    async def nothing(*args):
+        return None
+
+    monkeypatch.setattr(record_store, "sweep_interrupted", nothing)
+    monkeypatch.setattr(approvals, "recover_stranded", nothing)
+    monkeypatch.setattr(approvals, "expire_old", nothing)

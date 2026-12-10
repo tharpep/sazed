@@ -37,6 +37,8 @@ def _asked(device: str | None, vmid: int = 1) -> dict:
         "tool_name": "restart_container",
         "tool_input": json.dumps({"id": vmid}),
         "device": device,
+        "run_id": "run-1",
+        "tainted": False,
     }
 
 
@@ -193,8 +195,11 @@ class GatedClient:
 
 @pytest.mark.parametrize("streamed", [True, False])
 @pytest.mark.parametrize("device", [DESK, None])
-async def test_the_gate_stores_the_device_that_asked(monkeypatch, streamed, device):
-    pool, client = FakePool([]), GatedClient()
+@pytest.mark.parametrize("tainted", [True, False])
+async def test_the_gate_stores_the_device_run_and_taint_that_asked(
+    monkeypatch, streamed, device, tainted
+):
+    pool, client, run_ids = FakePool([]), GatedClient(), []
 
     async def noop(*args, **kwargs):
         return None
@@ -202,6 +207,11 @@ async def test_the_gate_stores_the_device_that_asked(monkeypatch, streamed, devi
     async def setup_turn(*args, **kwargs):
         return [{"role": "user", "content": "restart it"}], [], []
 
+    async def run_tainted(run_id, session_id):
+        run_ids.append(run_id)
+        return tainted
+
+    monkeypatch.setattr(loop.record_store, "run_tainted", run_tainted)
     monkeypatch.setattr(loop, "get_pool", lambda: pool)
     monkeypatch.setattr(loop, "_setup_turn", setup_turn)
     monkeypatch.setattr(loop, "_save_message", noop)
@@ -217,7 +227,10 @@ async def test_the_gate_stores_the_device_that_asked(monkeypatch, streamed, devi
         await loop.run_turn(str(SID), "restart it", device=device)
 
     parked = [args for sql, args in pool.calls if "INSERT INTO pending_actions" in sql]
-    assert parked == [(SID, "restart_container", json.dumps({"vmid": 104}), device)]
+    assert len(set(run_ids)) == 1
+    assert parked == [
+        (SID, "restart_container", json.dumps({"vmid": 104}), device, run_ids[0], tainted)
+    ]
 
 
 def test_the_migration_adds_an_optional_device_and_can_run_twice():
