@@ -1,10 +1,13 @@
 """The approvals table: things waiting on Pryce (migration 009)."""
 
+import asyncio
 import json
 import logging
 import uuid
 from typing import Any, Literal
 
+from app.agent import tools
+from app.agent.context import ToolContext
 from app.automations import store as run_store
 from app.db import get_pool
 from app.record import store as record_store
@@ -99,7 +102,7 @@ async def recover_stranded(grace_s: int) -> None:
     rows = await get_pool().fetch(
         "UPDATE approvals SET status = 'pending', decided_at = NULL"
         " WHERE kind = 'held_action' AND status = 'approved' AND consumed_at IS NULL"
-        " AND decided_at < now() - make_interval(secs => $1) RETURNING id",
+        " AND decided_at < now() - make_interval(secs => $1) RETURNING id, payload",
         float(grace_s),
     )
     for rec in rows:
@@ -107,3 +110,11 @@ async def recover_stranded(grace_s: int) -> None:
             await record_store.reopen_held(str(rec["id"]))
         except Exception:
             logger.exception("held row of approval %s could not be reopened", rec["id"])
+        payload = _row(rec)["payload"]
+        if payload["actor"] != "automation":
+            ctx = ToolContext(
+                payload["actor"], payload["session_id"], payload["run_id"], payload["interactive"]
+            )
+            task = asyncio.create_task(tools._push_held(payload["tool"], ctx))
+            tools._push_tasks.add(task)
+            task.add_done_callback(tools._push_tasks.discard)

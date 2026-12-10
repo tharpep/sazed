@@ -30,6 +30,7 @@ async def release(approval: dict[str, Any]) -> ToolResult | None:
         p["interactive"],
         approval=approval_id,
         tainted=p.get("tainted", False),
+        releasing=True,
     )
     try:
         if not await record_store.settle_held(approval_id, "released"):
