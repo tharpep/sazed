@@ -15,6 +15,7 @@ from app.abilities import classification
 from app.agent import loop, tools
 from app.agent.context import ToolContext
 from app.agents import approvals
+from app.config import settings
 from app.jobs import reaper
 from app.policy import Decision
 from app.record import store
@@ -218,6 +219,51 @@ async def test_recovery_puts_a_stranded_approval_back_to_pending_and_its_row_bac
     row = await _held_row(pool, stranded)
     assert (await _status(pool, stranded), row["status"]) == ("approved", "released")
     again = await client.post(f"/approvals/{stranded}/approve")
+    assert again.status_code == 409
+    gateway.assert_awaited_once()
+
+
+SENSITIVE_OFF = ("restart_container", {"vmid": 104}, {"sensitive_tools": ["restart_container"]})
+STRICT_OFF = (
+    "restart_container",
+    {"vmid": 104},
+    {"sensitive_tools": [], "autonomy_line_strict": True},
+)
+READ_OFF = ("get_tasks", {"list_id": "l-1"}, {"sensitive_tools": ["get_tasks"]})
+RELEASED_ALLOWED = {"sensitive_tools": [], "autonomy_line_strict": False}
+
+
+@pytest.mark.parametrize(
+    "held_under", [SENSITIVE_OFF, STRICT_OFF, READ_OFF], ids=lambda c: str(c[2])
+)
+async def test_a_release_the_policy_now_allows_consumes_its_approval_and_is_not_recovered(
+    pool, gateway, client, monkeypatch, held_under
+):
+    tool, args, setup = held_under
+    for name, value in setup.items():
+        monkeypatch.setattr(settings, name, value)
+    session_id = await _session(pool)
+    held = await tools.execute_tool(tool, args, ToolContext("think", session_id, "run-1", False))
+    assert held.status == "held"
+    approval_id = await pool.fetchval("SELECT id FROM approvals")
+    for name, value in RELEASED_ALLOWED.items():
+        monkeypatch.setattr(settings, name, value)
+
+    response = await client.post(f"/approvals/{approval_id}/approve")
+
+    assert response.status_code == 200
+    gateway.assert_awaited_once()
+    consumed = "SELECT consumed_at FROM approvals WHERE id = $1"
+    assert await pool.fetchval(consumed, approval_id) is not None
+
+    await pool.execute(
+        "UPDATE approvals SET decided_at = now() - interval '1 hour' WHERE id = $1", approval_id
+    )
+    await approvals.recover_stranded(TIMEOUT_S)
+
+    assert await _status(pool, str(approval_id)) == "approved"
+    assert (await _held_row(pool, str(approval_id)))["status"] == "released"
+    again = await client.post(f"/approvals/{approval_id}/approve")
     assert again.status_code == 409
     gateway.assert_awaited_once()
 
