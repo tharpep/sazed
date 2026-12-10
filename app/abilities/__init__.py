@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 CLASSES = ("read", "self", "reversible", "compensable", "irreversible")
-_FLAGS = ("outward", "egress", "taints")
+_FLAGS = ("outward", "egress", "taints", "sensitive")
 
 
 @dataclass(frozen=True)
@@ -16,6 +16,7 @@ class Classification:
     outward: bool
     egress: bool
     taints: bool
+    sensitive: bool = False
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):

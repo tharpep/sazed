@@ -4,7 +4,6 @@ import httpx
 
 from app.config import settings
 from app.http_client import get_client
-from app.notes.filing import Filing
 
 _DETAIL_CHARS = 200
 
@@ -78,15 +77,3 @@ async def read_image(path: str) -> tuple[bytes, str]:
     if not resp.is_success:
         raise NotesError(resp.status_code, _detail(resp))
     return resp.content, resp.headers.get("content-type", "").split(";")[0].strip()
-
-
-async def file_under(path: str, filing: Filing) -> dict:
-    body = {
-        "path": path,
-        "topic": filing.topic,
-        "reason": filing.reason,
-        "kind": filing.kind or "",
-        "filer": filing.filer,
-        "image_text": filing.image_text,
-    }
-    return await _call("post", "/file", json=body)

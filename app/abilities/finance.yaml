@@ -11,5 +11,5 @@ tools:
   add_recurring_charge: {class: reversible}
   update_recurring_charge: {class: reversible}
   add_income_source: {class: reversible}
-  delete_recurring_charge: {class: reversible}
-  delete_income: {class: reversible}
+  delete_recurring_charge: {class: reversible, sensitive: true}
+  delete_income: {class: reversible, sensitive: true}

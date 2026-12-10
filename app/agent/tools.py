@@ -3000,6 +3000,27 @@ TOOLS: list[ToolDef] = [
         method="INTERNAL",
         endpoint="",
     ),
+    ToolDef(
+        name="vault_file_note",
+        description=(
+            "Move one inbox note into a topic. The notes filer calls this once it has chosen the "
+            "topic; do not call it yourself."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "The inbox note's path."},
+                "topic": {"type": "string", "description": "The topic to file it under."},
+                "reason": {"type": "string", "description": "Why it belongs there."},
+                "kind": {"type": "string", "description": "The note's kind, or an empty string."},
+                "filer": {"type": "string", "description": "Which filer chose the topic."},
+                "image_text": {"type": "string", "description": "Text read from its images."},
+            },
+            "required": ["path", "topic", "reason", "kind", "filer", "image_text"],
+        },
+        method="POST",
+        endpoint="/vault/file",
+    ),
     # ── Board and plans (internal: app/board/tools.py), read-only ────────────
     ToolDef(
         name="board_command",
@@ -3451,8 +3472,9 @@ def check_call(
             outward=c.outward if c else False,
             egress=c.egress if c else False,
             tainted=ctx.tainted,
-            in_sensitive_tools=name in settings.sensitive_tools,
+            in_sensitive_tools=c.sensitive if c else False,
             in_actor_tools=None if actor_tools is None else name in actor_tools,
+            policy=ctx.policy,
         )
     )
 

@@ -1,18 +1,25 @@
 """Filing real notes: one captured note, and the sweep over the inbox."""
 
+import json
 import logging
+import re
 
 import anthropic
 
+from app.agent.context import ToolContext
+from app.agent.tools import execute_tool
 from app.config import settings
-from app.notes.client import NotesError, file_under, list_notes, read_note, topics
+from app.notes.client import NotesError, list_notes, read_note, topics
 from app.notes.filer import file_text, tag_topic
-from app.notes.filing import FilerError, NothingToFile
+from app.notes.filing import FilerError, Filing, NothingToFile
 from app.notes.projects import project_topics
 
 logger = logging.getLogger(__name__)
 
 INBOX = "inbox"
+FILING_TOOL = "vault_file_note"
+FILER = ToolContext(actor="automation", session_id=None, run_id=None, interactive=False)
+_GATEWAY_ERROR = re.compile(r"Error (\d{3}): (.*)", re.DOTALL)
 
 
 TEXT_TRIES_AFTER_IMAGES = 2
@@ -24,6 +31,23 @@ _images_unread: dict[str, tuple[str, int]] = {}
 
 class ModelNeeded(Exception):
     pass
+
+
+async def file_under(path: str, filing: Filing) -> dict:
+    """File one inbox note through the tool check, so the change record sees it."""
+    body = {
+        "path": path,
+        "topic": filing.topic,
+        "reason": filing.reason,
+        "kind": filing.kind or "",
+        "filer": filing.filer,
+        "image_text": filing.image_text,
+    }
+    result = await execute_tool(FILING_TOOL, body, FILER)
+    if result.status == "success":
+        return json.loads(result.content)
+    failed = _GATEWAY_ERROR.fullmatch(result.content)
+    raise NotesError(int(failed[1]), failed[2]) if failed else NotesError(502, result.content)
 
 
 async def file_note(path: str, allow_model: bool = True) -> dict:

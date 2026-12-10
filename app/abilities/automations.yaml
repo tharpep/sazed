@@ -2,5 +2,5 @@ tools:
   list_automations: {class: read}
   create_automation: {class: reversible}
   update_automation: {class: compensable}
-  delete_automation: {class: irreversible}
+  delete_automation: {class: irreversible, sensitive: true}
   run_automation: {class: compensable}

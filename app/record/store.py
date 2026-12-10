@@ -10,11 +10,13 @@ from typing import Any, Literal, NamedTuple
 from app.abilities import CLASSIFICATIONS, TAINTING_CALLS, Classification
 from app.agent.context import ToolContext
 from app.db import get_pool
-from app.policy import Decision
+from app.policy import Decision, snapshot
 
 logger = logging.getLogger(__name__)
 
 SUMMARY_CHARS = 300
+EFFECT_CHARS = 200
+FILING_TOOL = "vault_file_note"
 _NUL_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")
 
 
@@ -48,12 +50,25 @@ def held_payload(
     }
 
 
+def level(ctx: ToolContext) -> str:
+    """The autonomy line in force for a call: the batch's snapshot, else the settings now."""
+    return "strict" if (ctx.policy or snapshot()).autonomy_line_strict else "standard"
+
+
+def _filed_path(result_summary: str | None) -> str | None:
+    try:
+        path = json.loads(result_summary or "").get("path")
+    except (ValueError, AttributeError):
+        return None
+    return path if isinstance(path, str) else None
+
+
 def _insert_row(status: str) -> str:
     return (
         "INSERT INTO change_record"
         " (actor, session_id, run_id, interactive, approval_id, tool, args, ability, class,"
-        " outward, decision, reason, tainted, status)"
-        " VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13,"
+        " outward, decision, reason, tainted, level, status)"
+        " VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14,"
         f" '{status}') RETURNING id"
     )
 
@@ -80,6 +95,7 @@ def _row_params(
         decision.verdict,
         decision.reason,
         ctx.tainted,
+        level(ctx),
     )
 
 
@@ -122,13 +138,20 @@ async def close_row(
 ) -> None:
     """Set a row's outcome; a failure is logged, since the tool already ran."""
     summary = None if result_summary is None else result_summary[:SUMMARY_CHARS]
+    filed = _filed_path(result_summary) if status == "done" else None
+    effect = None if filed is None else f"filed note {filed}"[:EFFECT_CHARS]
     try:
         await get_pool().execute(
-            "UPDATE change_record SET status = $2, result_summary = $3, finished_at = now()"
+            "UPDATE change_record SET status = $2, result_summary = $3, finished_at = now(),"
+            " target = CASE WHEN tool = $4 THEN $5::text END,"
+            " effect = CASE WHEN tool = $4 THEN $6::text END"
             " WHERE id = $1",
             row_id,
             status,
             summary,
+            FILING_TOOL,
+            filed,
+            effect,
         )
     except Exception:
         logger.warning("change_record row %s could not be closed", row_id, exc_info=True)

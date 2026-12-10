@@ -5,4 +5,4 @@ tools:
   rename_task_list: {class: self}
   create_task: {class: self}
   update_task: {class: self}
-  delete_task: {class: irreversible}
+  delete_task: {class: irreversible, sensitive: true}

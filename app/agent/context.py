@@ -1,7 +1,9 @@
 """Who is making a tool call."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
+
+from app.policy import PolicySnapshot
 
 
 @dataclass(frozen=True)
@@ -13,3 +15,4 @@ class ToolContext:
     approval: str | None = None
     tainted: bool = False
     releasing: bool = False
+    policy: PolicySnapshot | None = field(default=None, compare=False)
