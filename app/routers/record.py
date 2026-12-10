@@ -53,5 +53,5 @@ async def mark_fine(line_id: str) -> FineOut:
     if state == "missing":
         raise HTTPException(404, "no such line")
     if state == "held":
-        raise HTTPException(409, "this ask is still waiting; approve or deny it")
+        raise HTTPException(409, "this ask is waiting on you or its approved run has not finished")
     return FineOut(id=line_id, verdict="fine", verdict_at=verdict_at, changed=state == "marked")
