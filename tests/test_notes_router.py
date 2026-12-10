@@ -139,7 +139,7 @@ def test_too_many_topics_is_422(client):
 def test_route_is_mounted_in_main():
     from app.main import app
 
-    assert "/notes/filer/try" in {route.path for route in app.routes}
+    assert "/notes/filer/try" in app.openapi()["paths"]
 
 
 def _api_error() -> anthropic.APIError:

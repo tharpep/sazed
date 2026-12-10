@@ -228,22 +228,34 @@ def test_approve_unknown_is_404(client):
     assert client.post(f"/devices/{uuid.uuid4()}/approve").status_code == 404
 
 
-def test_main_mounts_the_socket_without_the_api_key_and_the_rest_with_it():
-    from app.dependencies import verify_api_key
+def test_main_mounts_the_socket_without_the_api_key_and_the_rest_with_it(monkeypatch):
+    from app.config import settings
     from app.main import app
 
-    paths = {}
-    for route in app.routes:
-        if getattr(route, "path", "").startswith("/devices"):
-            calls = {d.dependency for d in getattr(route, "dependencies", [])}
-            paths[route.path] = verify_api_key in calls
-    assert paths == {
-        "/devices/socket": False,
-        "/devices/register": True,
-        "/devices": True,
-        "/devices/{device_id}/approve": True,
-        "/devices/{device_id}/send": True,
+    monkeypatch.setattr(settings, "api_key", "secret")
+    client = TestClient(app)
+
+    rest = {
+        ("POST", "/devices/register"),
+        ("GET", "/devices"),
+        ("POST", "/devices/{device_id}/approve"),
+        ("POST", "/devices/{device_id}/send"),
     }
+    mounted = {
+        (method.upper(), path)
+        for path, operations in app.openapi()["paths"].items()
+        if path.startswith("/devices")
+        for method in operations
+    }
+    assert mounted == rest
+    for method, path in rest:
+        resp = client.request(method, path.replace("{device_id}", str(uuid.uuid4())))
+        assert resp.status_code == 401, (method, path)
+
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with client.websocket_connect("/devices/socket"):
+            pass
+    assert closed.value.code == 1000
 
 
 # ── Online rules ────────────────────────────────────────────────────────────

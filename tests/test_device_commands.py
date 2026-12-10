@@ -282,12 +282,14 @@ def test_link_and_text_queue_a_receive_for_24_hours(client, fake):
     assert all(c["expires_at"] == NOW + timedelta(hours=24) for c in stored)
 
 
-def test_main_mounts_send_behind_the_api_key():
-    from app.dependencies import verify_api_key
+def test_main_mounts_send_behind_the_api_key(monkeypatch):
+    from app.config import settings
     from app.main import app
 
-    route = next(r for r in app.routes if getattr(r, "path", "") == "/devices/{device_id}/send")
-    assert verify_api_key in {d.dependency for d in route.dependencies}
+    monkeypatch.setattr(settings, "api_key", "secret")
+    assert "post" in app.openapi()["paths"]["/devices/{device_id}/send"]
+    resp = TestClient(app).post(f"/devices/{uuid.uuid4()}/send", json={"kind": "text"})
+    assert resp.status_code == 401
 
 
 @pytest.mark.parametrize(
