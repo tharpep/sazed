@@ -200,11 +200,11 @@ async def test_parking_stores_the_run_and_the_taint_beside_the_device(tainted):
 
 
 THINK = ToolContext("think", str(SID), "run-1", False)
-RESTART = ("restart_container", {"vmid": 104})
+FILE_CALL = ("create_file", {"name": "n.md", "content": "x"})
 READ = ("get_tasks", {"list_id": "l-1"})
 HELD_UNDER = {
-    "pause": (RESTART, ["restart_container"], ["restart_container"]),
-    "allow": (RESTART, ["restart_container"], []),
+    "pause": (FILE_CALL, ["create_file"], ["create_file"]),
+    "allow": (FILE_CALL, ["create_file"], []),
     "read": (READ, ["get_tasks"], []),
 }
 

@@ -174,7 +174,7 @@ async def client(pool):
 
 async def _stranded(pool, session_id: str, subject: str, *, age: str, consumed: bool = False):
     """An approved held action whose release died after settling its row, as `age` ago."""
-    approval_id = await _hold(pool, session_id, subject)
+    approval_id = await _hold(pool, session_id, subject, actor="automation")
     await pool.execute(
         "UPDATE approvals SET status = 'approved', decided_at = now(), created_at = now(),"
         f" consumed_at = {'now()' if consumed else 'NULL'} WHERE id = $1",
@@ -223,10 +223,11 @@ async def test_recovery_puts_a_stranded_approval_back_to_pending_and_its_row_bac
     gateway.assert_awaited_once()
 
 
-SENSITIVE_OFF = ("restart_container", {"vmid": 104}, {"sensitive_tools": ["restart_container"]})
+FILE = {"name": "n.md", "content": "x"}
+SENSITIVE_OFF = ("create_file", FILE, {"sensitive_tools": ["create_file"]})
 STRICT_OFF = (
-    "restart_container",
-    {"vmid": 104},
+    "create_file",
+    FILE,
     {"sensitive_tools": [], "autonomy_line_strict": True},
 )
 READ_OFF = ("get_tasks", {"list_id": "l-1"}, {"sensitive_tools": ["get_tasks"]})
