@@ -79,6 +79,7 @@ class Settings(BaseSettings):
     job_heartbeat_grace_s: int = 120
     dispatch_heartbeat_grace_s: int = 150
     reaper_interval_s: int = 60
+    change_record_timeout_s: int = 900
     # Claude Code sessions (app/sessions/). Hooks report only on activity, so a session waiting
     # on Pryce (idle) is quiet by design. Past these a running or idle session reads "not heard
     # from", computed on read, never reaped.

@@ -69,11 +69,13 @@ def _may_confirm(asked_on: str | None, reply_from: str | None) -> bool:
     return asked_on is None or asked_on == reply_from
 
 
-async def _park_for_confirmation(pool, sid: uuid.UUID, block, device: str | None) -> None:
+async def _park_for_confirmation(
+    pool, sid: uuid.UUID, block, device: str | None, run_id: str | None, tainted: bool
+) -> None:
     await pool.execute(
-        "INSERT INTO pending_actions (session_id, tool_name, tool_input, device)"
-        " VALUES ($1, $2, $3, $4)",
-        sid, block.name, json.dumps(block.input), device,
+        "INSERT INTO pending_actions (session_id, tool_name, tool_input, device, run_id, tainted)"
+        " VALUES ($1, $2, $3, $4, $5, $6)",
+        sid, block.name, json.dumps(block.input), device, run_id, tainted,
     )
 
 
@@ -89,7 +91,7 @@ async def _handle_pending_actions(
     )
 
     rows = await pool.fetch(
-        "SELECT id, tool_name, tool_input, device FROM pending_actions "
+        "SELECT id, tool_name, tool_input, device, run_id, tainted FROM pending_actions "
         "WHERE session_id = $1 AND status = 'pending' ORDER BY created_at",
         sid,
     )
@@ -119,7 +121,9 @@ async def _handle_pending_actions(
         await pool.execute(
             "UPDATE pending_actions SET status = 'confirmed' WHERE id = $1", row["id"]
         )
-        ctx = ToolContext("chat", str(sid), None, True, approval=str(row["id"]))
+        ctx = ToolContext(
+            "chat", str(sid), row["run_id"], True, approval=str(row["id"]), tainted=row["tainted"]
+        )
         result = await execute_tool(tool_name, tool_input, ctx)
         await pool.execute(
             "INSERT INTO action_logs"
@@ -843,7 +847,7 @@ async def _run_turn_body(
                 })
 
                 for block in pending_blocks:
-                    await _park_for_confirmation(pool, sid, block, device)
+                    await _park_for_confirmation(pool, sid, block, device, ctx.run_id, ctx.tainted)
                     logger.info(f"  turn {turn}: gated '{block.name}' — awaiting confirmation")
                     result_by_id[block.id] = {
                         "type": "tool_result",
@@ -1223,7 +1227,7 @@ async def _run_turn_stream_body(
 
                 for block in pending_blocks:
                     yield f"event: tool_start\ndata: {json.dumps({'name': block.name})}\n\n"
-                    await _park_for_confirmation(pool, sid, block, device)
+                    await _park_for_confirmation(pool, sid, block, device, ctx.run_id, ctx.tainted)
                     logger.info(
                         f"  stream turn {turn}: gated '{block.name}' — awaiting confirmation"
                     )

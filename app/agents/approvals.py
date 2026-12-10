@@ -92,3 +92,18 @@ async def expire_old() -> None:
             await end_held(_row(rec), "expired")
         except Exception:
             logger.exception("held action %s could not be settled as expired", rec["id"])
+
+
+async def recover_stranded(grace_s: int) -> None:
+    """Put approved held actions that nothing consumed within the grace back to pending."""
+    rows = await get_pool().fetch(
+        "UPDATE approvals SET status = 'pending', decided_at = NULL"
+        " WHERE kind = 'held_action' AND status = 'approved' AND consumed_at IS NULL"
+        " AND decided_at < now() - make_interval(secs => $1) RETURNING id",
+        float(grace_s),
+    )
+    for rec in rows:
+        try:
+            await record_store.reopen_held(str(rec["id"]))
+        except Exception:
+            logger.exception("held row of approval %s could not be reopened", rec["id"])
