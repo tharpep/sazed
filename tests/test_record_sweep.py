@@ -427,3 +427,13 @@ async def test_a_failed_recovery_push_does_not_stop_the_recovery(
 
     assert reopened_rows.await_count == 2
     assert held_pushes.await_count == 2
+
+
+async def test_a_release_of_an_unknown_tool_does_not_run(monkeypatch):
+    """A release naming a tool a deploy removed reports ran=False, so _recover reopens it once."""
+    dispatch_mock = AsyncMock()
+    monkeypatch.setattr(tools, "_dispatch", dispatch_mock)
+    ctx = ToolContext("think", None, "run-1", False, approval=str(uuid.uuid4()), releasing=True)
+    result = await tools.execute_tool("no_such_tool", {}, ctx)
+    assert (result.ran, result.status) == (False, "error")
+    dispatch_mock.assert_not_awaited()
