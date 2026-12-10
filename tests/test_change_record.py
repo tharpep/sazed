@@ -412,6 +412,8 @@ async def test_replaying_a_confirmed_action_records_its_approval(
                     "tool_name": "restart_container",
                     "tool_input": json.dumps({"vmid": 104}),
                     "device": "console:desk",
+                    "run_id": "run-1",
+                    "tainted": False,
                 }
             ]
 
@@ -421,7 +423,7 @@ async def test_replaying_a_confirmed_action_records_its_approval(
         {
             "actor": "chat",
             "session_id": str(SID),
-            "run_id": None,
+            "run_id": "run-1",
             "interactive": True,
             "approval": str(pending_id),
             "ability": "homelab",

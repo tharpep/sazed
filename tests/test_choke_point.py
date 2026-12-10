@@ -310,9 +310,17 @@ async def test_a_second_approve_of_the_same_row_runs_nothing(
     gateway.assert_awaited_once()
 
 
+def _assert_parked_once(pool: SpyPool, name: str, args: dict) -> None:
+    """One park, for DESK, in a uuid4 run that has read no outside content."""
+    [(sid, parked_name, parked_args, device, run_id, tainted)] = pool.parked()
+    assert (sid, parked_name, parked_args, device) == (SID, name, json.dumps(args), DESK)
+    assert uuid.UUID(run_id).version == 4
+    assert tainted is False
+
+
 async def _asks(turn, gateway, name: str, args: dict, streamed: bool) -> None:
     events = await turn.run(_block(name, args), streamed=streamed)
-    assert turn.pool.parked() == [(SID, name, json.dumps(args), DESK)]
+    _assert_parked_once(turn.pool, name, args)
     gateway.assert_not_awaited()
     if streamed:
         names = [n for n, _ in events]
@@ -401,7 +409,7 @@ async def test_with_the_strict_flag_on_a_chat_create_event_asks(monkeypatch, tur
     """With autonomy_line_strict on, a chat create_event parks and is not dispatched."""
     monkeypatch.setattr(settings, "autonomy_line_strict", True)
     await turn.run(_block("create_event", EVENT))
-    assert turn.pool.parked() == [(SID, "create_event", json.dumps(EVENT), DESK)]
+    _assert_parked_once(turn.pool, "create_event", EVENT)
     gateway.assert_not_awaited()
 
 
@@ -911,6 +919,8 @@ class ReplayPool:
                 "tool_name": "restart_container",
                 "tool_input": json.dumps({"vmid": 104}),
                 "device": DESK,
+                "run_id": "run-1",
+                "tainted": False,
             }
         ]
 
@@ -1237,7 +1247,7 @@ async def _chat_batches(monkeypatch, *batches, streamed=False, **turn_args) -> N
 
 
 def _parked_calls(pool: SpyPool) -> list[str]:
-    return [name for _, name, _, _ in pool.parked()]
+    return [name for _, name, *_ in pool.parked()]
 
 
 def test_a_tool_context_is_untainted_by_default():
