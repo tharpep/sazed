@@ -3548,6 +3548,8 @@ async def _refusal(
 async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     """Check, record and run one tool call; a paused call runs only on a valid approval."""
     if name not in _tool_index:
+        if ctx.releasing:
+            return _error_result(f"Unknown tool: {name}")
         return await _dispatch(name, args, ctx.actor)
     c = abilities.classification(name)
     decision = check_call(name, args, ctx)

@@ -108,13 +108,16 @@ async def recover_stranded(grace_s: int) -> None:
     for rec in rows:
         try:
             await record_store.reopen_held(str(rec["id"]))
+            payload = _row(rec)["payload"]
+            if payload["actor"] != "automation":
+                ctx = ToolContext(
+                    payload["actor"],
+                    payload["session_id"],
+                    payload["run_id"],
+                    payload["interactive"],
+                )
+                task = asyncio.create_task(tools._push_held(payload["tool"], ctx))
+                tools._push_tasks.add(task)
+                task.add_done_callback(tools._push_tasks.discard)
         except Exception:
-            logger.exception("held row of approval %s could not be reopened", rec["id"])
-        payload = _row(rec)["payload"]
-        if payload["actor"] != "automation":
-            ctx = ToolContext(
-                payload["actor"], payload["session_id"], payload["run_id"], payload["interactive"]
-            )
-            task = asyncio.create_task(tools._push_held(payload["tool"], ctx))
-            tools._push_tasks.add(task)
-            task.add_done_callback(tools._push_tasks.discard)
+            logger.exception("approval %s could not be fully recovered", rec["id"])
