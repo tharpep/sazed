@@ -1,7 +1,10 @@
 """Card 08add740: the notes filer files through execute_tool, so the check and the record see it."""
 
 import re
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -10,6 +13,7 @@ from app.abilities import classification
 from app.agent import tools
 from app.notes import service
 from tests import notes_vault
+from tests.notes_vault import FILING
 
 APP_DIR = Path(app.__file__).parent
 FILING_TOOL = "vault_file_note"
@@ -45,3 +49,20 @@ def test_only_the_tool_definition_posts_to_the_vault_file_route():
         if POSTS_TO_FILE_ROUTE.search(path.read_text(encoding="utf-8"))
     }
     assert found == {"agent/tools.py"}
+
+
+@pytest.mark.parametrize(
+    ("filing", "field", "sent"),
+    [
+        (replace(FILING, image_text="MILK 2.49"), "image_text", "MILK 2.49"),
+        (replace(FILING, kind=None), "kind", ""),
+    ],
+)
+async def test_the_filing_body_carries_image_text_and_sends_absent_kind_as_empty(
+    monkeypatch, filing, field, sent
+):
+    """The filing tool's body keeps the image text and turns an absent kind into ""."""
+    run = AsyncMock(return_value=SimpleNamespace(status="success", content="{}"))
+    monkeypatch.setattr(service, "execute_tool", run)
+    await service.file_under("a.md", filing)
+    assert run.await_args.args[1][field] == sent
