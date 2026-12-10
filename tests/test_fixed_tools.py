@@ -8,6 +8,7 @@ import pytest
 
 from app.agent import loop, tools
 from app.config import settings
+from tests.conftest import sensitive_names
 from tests.test_conversational_cards import FakeClient, _response
 
 SID_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
@@ -108,7 +109,7 @@ def test_devices_is_one_argument_free_internal_read_in_its_own_category():
     assert tools.TOOL_CATEGORIES["devices"] == ["devices", "send_to_device"]
     assert "- devices: " in tools.reach_paragraph()
     assert tools.is_untrusted("devices")
-    assert "devices" not in settings.sensitive_tools
+    assert "devices" not in sensitive_names()
 
 
 def test_send_to_device_is_one_fixed_internal_tool_wrapped_and_not_gated():
@@ -121,7 +122,7 @@ def test_send_to_device_is_one_fixed_internal_tool_wrapped_and_not_gated():
     assert "never opened unasked" in declared["description"]
     assert tools._tool_index["send_to_device"].method == "INTERNAL"
     assert tools.is_untrusted("send_to_device")
-    assert "send_to_device" not in settings.sensitive_tools
+    assert "send_to_device" not in sensitive_names()
 
 
 @pytest.mark.parametrize("streaming", [True, False])

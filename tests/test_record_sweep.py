@@ -20,6 +20,7 @@ from app.config import Settings, settings
 from app.jobs import reaper, store
 from app.record import store as record_store
 from app.sessions import quiet
+from tests.conftest import sensitive
 from tests.test_change_record import _http
 
 MIGRATIONS = Path(__file__).parent.parent / "app" / "migrations"
@@ -203,9 +204,9 @@ THINK = ToolContext("think", str(SID), "run-1", False)
 FILE_CALL = ("create_file", {"name": "n.md", "content": "x"})
 READ = ("get_tasks", {"list_id": "l-1"})
 HELD_UNDER = {
-    "pause": (FILE_CALL, ["create_file"], ["create_file"]),
-    "allow": (FILE_CALL, ["create_file"], []),
-    "read": (READ, ["get_tasks"], []),
+    "pause": (FILE_CALL, ("create_file",), ("create_file",)),
+    "allow": (FILE_CALL, ("create_file",), ()),
+    "read": (READ, ("get_tasks",), ()),
 }
 
 
@@ -242,11 +243,11 @@ async def _held_then_approved(memory_record, monkeypatch, case: str) -> dict:
     """Hold a call under the settings it pauses with, approve it, and leave the settings the
     release will meet."""
     (tool, args), pauses, at_release = HELD_UNDER[case]
-    monkeypatch.setattr(settings, "sensitive_tools", pauses)
+    sensitive(monkeypatch, *pauses)
     await tools.execute_tool(tool, args, THINK)
     [approval_id] = memory_record.approvals
     memory_record.approvals[approval_id]["status"] = "approved"
-    monkeypatch.setattr(settings, "sensitive_tools", at_release)
+    sensitive(monkeypatch, *at_release)
     return {
         "id": uuid.UUID(approval_id),
         "payload": memory_record.approvals[approval_id]["payload"],

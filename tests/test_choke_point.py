@@ -25,6 +25,7 @@ from app.config import Settings, settings
 from app.policy import Decision, decide
 from app.record import store
 from app.routers import approvals as approvals_router
+from tests.conftest import sensitive_names
 from tests.test_change_record import _END, RecordingPool, _block, _http, _reply
 from tests.test_conversational_cards import FakePool, FakeStream
 from tests.test_policy import tool_call
@@ -517,10 +518,10 @@ def test_check_call_builds_the_tool_call(monkeypatch):
 
 
 def test_exactly_six_tools_newly_ask_in_chat(monkeypatch):
-    """With strict off, the only tools that pause in chat beyond sensitive_tools are these six."""
+    """With strict off, only these six tools beyond the sensitive ones pause in chat."""
     monkeypatch.setattr(settings, "autonomy_line_strict", False)
     pausing = {t.name for t in tools.TOOLS if tools.check_call(t.name, {}, CHAT).verdict == "pause"}
-    assert pausing - set(settings.sensitive_tools) == SIX_NEW_ASKS
+    assert pausing - sensitive_names() == SIX_NEW_ASKS
 
 
 @pytest.mark.parametrize(

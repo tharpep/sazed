@@ -29,3 +29,26 @@ async def test_the_latest_migration_applies_twice_without_error(pool, database_d
     except asyncpg.PostgresError as exc:
         raise AssertionError(f"migration {version:03d}_{name} is not safe to run twice") from exc
     assert version in {r[0] for r in await _recorded(pool)}
+
+
+async def test_the_record_columns_exist_and_their_migration_applies_twice(pool, database_dsn):
+    """Migration 053 adds four nullable columns to change_record and can run a second time."""
+    wanted = ["target", "effect", "undo_of", "level"]
+    found = await pool.fetch(
+        "SELECT column_name, data_type, is_nullable FROM information_schema.columns"
+        " WHERE table_name = 'change_record' AND column_name = ANY($1::text[])",
+        wanted,
+    )
+    assert {r["column_name"]: (r["data_type"], r["is_nullable"]) for r in found} == {
+        "target": ("text", "YES"),
+        "effect": ("text", "YES"),
+        "undo_of": ("bigint", "YES"),
+        "level": ("text", "YES"),
+    }
+
+    await pool.execute("DELETE FROM schema_migrations WHERE version = 53")
+    try:
+        await run_migrations(database_dsn)
+    except asyncpg.PostgresError as exc:
+        raise AssertionError("migration 053 is not safe to run twice") from exc
+    assert 53 in {r[0] for r in await _recorded(pool)}

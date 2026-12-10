@@ -2,6 +2,7 @@
 writer lease and the main conversation's stretches live in memory."""
 
 import asyncio
+import dataclasses
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -9,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app import abilities
 from app.abilities import classification
 from app.agent import carry, conversation, tools, writer
 from app.agents import approvals
@@ -148,6 +150,21 @@ def carry_source(monkeypatch):
     mem = MemoryStretchSource()
     monkeypatch.setattr(carry, "source", mem)
     return mem
+
+
+def sensitive_names() -> set[str]:
+    """The tools the ability files declare sensitive."""
+    return {name for name, c in abilities.CLASSIFICATIONS.items() if c.sensitive}
+
+
+def sensitive(monkeypatch, *names: str) -> None:
+    """Make exactly these tools sensitive, and no others, in the classifications."""
+    unknown = set(names) - set(abilities.CLASSIFICATIONS)
+    assert not unknown, f"not classified tools: {sorted(unknown)}"
+    for name, c in list(abilities.CLASSIFICATIONS.items()):
+        monkeypatch.setitem(
+            abilities.CLASSIFICATIONS, name, dataclasses.replace(c, sensitive=name in names)
+        )
 
 
 def pytest_configure(config):
