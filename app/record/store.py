@@ -7,7 +7,7 @@ import re
 import uuid
 from typing import Any, Literal, NamedTuple
 
-from app.abilities import CLASSIFICATIONS, Classification
+from app.abilities import CLASSIFICATIONS, TAINTING_CALLS, Classification
 from app.agent.context import ToolContext
 from app.db import get_pool
 from app.policy import Decision
@@ -101,7 +101,8 @@ async def run_tainted(run_id: str, session_id: str | None) -> bool:
     names = sorted(name for name, c in CLASSIFICATIONS.items() if c.taints)
     try:
         return await get_pool().fetchval(
-            "SELECT EXISTS (SELECT 1 FROM change_record WHERE tool = ANY($3::text[])"
+            "SELECT EXISTS (SELECT 1 FROM change_record"
+            " WHERE tool = ANY($3::text[] || $4::text[])"
             " AND status NOT IN ('held', 'denied', 'expired') AND run_id IN ("
             "SELECT $1::text UNION ALL (SELECT run_id FROM change_record"
             " WHERE session_id = $2::uuid AND run_id IS NOT NULL AND run_id <> $1::text"
@@ -109,6 +110,7 @@ async def run_tainted(run_id: str, session_id: str | None) -> bool:
             run_id,
             session_id,
             names,
+            TAINTING_CALLS,
         )
     except Exception:
         logger.warning("run %s could not be checked for taint", run_id, exc_info=True)
