@@ -3224,6 +3224,9 @@ THINK_TOOLS: frozenset[str] = frozenset({
 })
 
 
+ACTOR_TOOLS: dict[str, frozenset[str]] = {"think": THINK_TOOLS}
+
+
 def get_think_tool_schemas() -> list[dict]:
     """Return the fixed tool schema list for think mode."""
     schemas = [
@@ -3437,6 +3440,7 @@ def check_call(
     if name not in _tool_index:
         return Decision("allow")
     c = classify(name)
+    actor_tools = ACTOR_TOOLS.get(ctx.actor)
     return decide(
         ToolCall(
             tool=name,
@@ -3448,6 +3452,7 @@ def check_call(
             egress=c.egress if c else False,
             tainted=ctx.tainted,
             in_sensitive_tools=name in settings.sensitive_tools,
+            in_actor_tools=None if actor_tools is None else name in actor_tools,
         )
     )
 

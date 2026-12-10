@@ -33,6 +33,7 @@ class ToolCall:
     egress: bool
     tainted: bool
     in_sensitive_tools: bool
+    in_actor_tools: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +92,8 @@ def _tainted_run(action: ToolCall) -> Decision:
 
 def _tool_call(action: ToolCall) -> Decision:
     tool = action.tool
+    if action.in_actor_tools is False:
+        return Decision("block", f"{tool} is not in {action.actor}'s tool set")
     if action.in_sensitive_tools:
         return Decision("pause", f"{tool} needs confirmation")
     if action.cls is None:
