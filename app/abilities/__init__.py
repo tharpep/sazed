@@ -60,5 +60,11 @@ def load_classifications(directory: Path | None = None) -> dict[str, Classificat
 CLASSIFICATIONS: dict[str, Classification] = load_classifications()
 
 
+CALLS: dict[str, Classification] = {
+    "gateway_read": Classification("automations", "read", False, False, True)
+}
+TAINTING_CALLS: list[str] = sorted(name for name, c in CALLS.items() if c.taints)
+
+
 def classification(name: str) -> Classification | None:
-    return CLASSIFICATIONS.get(name)
+    return CLASSIFICATIONS.get(name) or CALLS.get(name)

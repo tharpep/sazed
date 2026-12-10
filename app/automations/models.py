@@ -89,6 +89,15 @@ class PromptAction(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=4000)
 
 
+def check_gateway_call(method: str, path: str) -> None:
+    """Raise ValueError unless this is a gateway path whose method the policy allows."""
+    if not path.startswith("/") or "://" in path or ".." in path:
+        raise ValueError("path must be a gateway path like '/homelab/services'")
+    decision = decide(GatewayWrite(method, path))
+    if decision.verdict != "allow":
+        raise ValueError(decision.reason)
+
+
 class GatewayAction(BaseModel):
     type: Literal["gateway_call"] = "gateway_call"
     method: Literal["GET", "POST"] = "GET"
@@ -97,11 +106,7 @@ class GatewayAction(BaseModel):
 
     @model_validator(mode="after")
     def _safe_path(self):
-        if not self.path.startswith("/") or "://" in self.path or ".." in self.path:
-            raise ValueError("path must be a gateway path like '/homelab/services'")
-        decision = decide(GatewayWrite(self.method, self.path))
-        if decision.verdict != "allow":
-            raise ValueError(decision.reason)
+        check_gateway_call(self.method, self.path)
         return self
 
 

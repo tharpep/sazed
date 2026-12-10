@@ -14,10 +14,12 @@ import asyncio
 import logging
 import re
 import uuid
+from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import spend_alert
+from app.agent import tools as agent_tools
 from app.agent.context import ToolContext
 from app.automations import gate, store
 from app.config import settings
@@ -284,8 +286,9 @@ async def _alert(kind: NoticeKind, title: str, message: str, refs: dict[str, str
     True when it reached the gateway."""
     if not settings.automation_alerts:
         return False
+    text = agent_tools.downgrade_notification({"title": title, "message": message})
     try:
-        return await notify_simple(kind, title, message, refs, retry=True)
+        return await notify_simple(kind, text["title"], text["message"], refs, retry=True)
     except Exception:
         logger.exception("Alert raised: %s", title)
         return False
@@ -312,6 +315,15 @@ def _spawn(coro) -> None:
     task.add_done_callback(_run_tasks.discard)
 
 
+async def _attempt(output: str, sending: Awaitable[str]) -> str:
+    """One output's outcome; a failure to send or record it is logged and does not end the run."""
+    try:
+        return await sending
+    except Exception:
+        logger.exception("Output %s was not delivered", output)
+        return "failed"
+
+
 async def _deliver(
     name: str,
     outputs: dict,
@@ -324,13 +336,18 @@ async def _deliver(
     """Send a run's output. Pushover gets the short version (a job's gist) when there is one;
     the journal always gets the full text."""
     delivered: list[str] = []
+    held = False
     if pushover := outputs.get("pushover"):
         title = pushover.get("title") or name
         if needs_approval:
             title = f"Needs approval: {title}"
         kind: NoticeKind = "permission" if needs_approval else "routine"
-        if await gate.send_pushover(ctx, kind, title, notify_text or _plain(text), refs):
+        outcome = await _attempt(
+            "pushover", gate.send_pushover(ctx, kind, title, notify_text or _plain(text), refs)
+        )
+        if outcome == "sent":
             delivered.append("pushover")
+        held = outcome == "held"
     if journal := outputs.get("journal"):
         entry = {
             "category": journal.get("category", "personal"),
@@ -339,8 +356,17 @@ async def _deliver(
             "body": text,
             "tags": ["automation"],
         }
-        if await gate.write_journal(ctx, entry):
+        outcome = await _attempt("journal", gate.write_journal(ctx, entry))
+        if outcome == "sent":
             delivered.append("journal")
+        held = held or outcome == "held"
+    if held and not needs_approval:
+        await _alert(
+            "permission",
+            f"Needs approval: {name}",
+            "An output is waiting for your OK. Open the run in Sazed (Automations, Runs).",
+            refs,
+        )
     return delivered
 
 
