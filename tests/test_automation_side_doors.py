@@ -14,6 +14,7 @@ from app.automations import gate, runner
 from app.config import settings
 from app.policy import Decision
 from app.record import store as record_store
+from tests.conftest import sensitive, sensitive_names
 
 AUTO = uuid.UUID(int=9)
 SID = uuid.UUID(int=5)
@@ -277,10 +278,8 @@ async def test_a_tainted_pushover_is_defanged_and_keeps_its_kind_and_refs(run, r
 async def test_a_sensitive_pushover_is_held_and_not_sent(
     run, recorded_rows, memory_record, monkeypatch
 ):
-    """With send_notification in sensitive_tools the output waits for approval."""
-    monkeypatch.setattr(
-        settings, "sensitive_tools", [*settings.sensitive_tools, "send_notification"]
-    )
+    """With send_notification sensitive the output waits for approval."""
+    _hold(monkeypatch, ["send_notification"])
     await run.go(PROMPT, PUSHOVER, text="All quiet.")
     assert run.wire.sent("/notify") == []
     [row] = _rows(recorded_rows, "send_notification")
@@ -300,7 +299,7 @@ BOTH_OUTPUTS = {**PUSHOVER, **JOURNAL}
 
 
 def _hold(monkeypatch, tools_held: list[str]) -> None:
-    monkeypatch.setattr(settings, "sensitive_tools", [*settings.sensitive_tools, *tools_held])
+    sensitive(monkeypatch, *sensitive_names(), *tools_held)
 
 
 def _kinds(run: Run) -> list[str]:
