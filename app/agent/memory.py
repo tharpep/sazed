@@ -11,6 +11,9 @@ from app.db import get_pool
 
 logger = logging.getLogger(__name__)
 
+USER_SOURCES = ("user_explicit", "api")
+
+
 async def load_memory() -> list[dict[str, Any]]:
     """Return all facts sorted by most recently updated."""
     pool = get_pool()
@@ -62,6 +65,7 @@ async def upsert_fact(
     - Same value: bump last_confirmed; raise confidence if new value is higher.
     - Different value: new value wins when confidence >= existing OR source is
       user_explicit/api (direct user statement always overrides older inferences).
+      A source other than user_explicit/api never replaces a user_explicit/api fact's value.
       On a win the old row is archived to agent_memory_history before updating the live row.
     """
     pool = get_pool()
@@ -101,8 +105,8 @@ async def upsert_fact(
                 # override even a high-confidence inferred fact.
                 new_wins = (
                     confidence >= float(existing["confidence"])
-                    or source in ("user_explicit", "api")
-                )
+                    or source in USER_SOURCES
+                ) and (existing["source"] not in USER_SOURCES or source in USER_SOURCES)
                 if new_wins:
                     valid_from = existing["valid_from"] or existing["created_at"]
                     await conn.execute(

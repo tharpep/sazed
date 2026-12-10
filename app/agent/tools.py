@@ -3548,13 +3548,13 @@ async def _refusal(
 async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     """Check, record and run one tool call; a paused call runs only on a valid approval."""
     if name not in _tool_index:
-        return await _dispatch(name, args)
+        return await _dispatch(name, args, ctx.actor)
     c = abilities.classification(name)
     decision = check_call(name, args, ctx)
     if ctx.tainted and name == "send_notification":
         args = downgrade_notification(args)
     if decision.verdict == "allow" and c is not None and c.cls == "read" and not c.taints:
-        return await _dispatch(name, args)
+        return await _dispatch(name, args, ctx.actor)
     if decision.verdict == "pause" and ctx.approval is None and not parks_in_chat(ctx):
         return await _hold(name, args, ctx, c, decision)
     try:
@@ -3567,7 +3567,7 @@ async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> Too
         await store.close_row(row_id, "failed", refusal)
         return _error_result(refusal)
     try:
-        result = await _dispatch(name, args)
+        result = await _dispatch(name, args, ctx.actor)
     except BaseException as e:
         await asyncio.shield(store.close_row(row_id, "failed", f"raised {type(e).__name__}"))
         raise
@@ -3576,7 +3576,7 @@ async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> Too
     return result
 
 
-async def _dispatch(name: str, args: dict[str, Any]) -> ToolResult:
+async def _dispatch(name: str, args: dict[str, Any], actor: str) -> ToolResult:
     """Dispatch a tool call and return a ToolResult for the LLM and audit log."""
     t0 = time.perf_counter()
 
@@ -3594,7 +3594,7 @@ async def _dispatch(name: str, args: dict[str, Any]) -> ToolResult:
         return _err(f"Unknown tool: {name}")
 
     if tool.method == "INTERNAL":
-        res = await _execute_internal(name, args, t0)
+        res = await _execute_internal(name, args, t0, actor)
         if res.status == "success":
             invalidate_tool_cache(name)
         if is_untrusted(name) and (res.status == "success" or name in _ALWAYS_UNTRUSTED):
@@ -3708,7 +3708,9 @@ async def _dispatch(name: str, args: dict[str, Any]) -> ToolResult:
     return result
 
 
-async def _execute_internal(name: str, args: dict[str, Any], t0: float) -> ToolResult:
+async def _execute_internal(
+    name: str, args: dict[str, Any], t0: float, actor: str
+) -> ToolResult:
     """Handle internal tools that don't call the gateway."""
     def _ms() -> int:
         return int((time.perf_counter() - t0) * 1000)
@@ -3720,7 +3722,7 @@ async def _execute_internal(name: str, args: dict[str, Any], t0: float) -> ToolR
                 key=args["key"],
                 value=args["value"],
                 confidence=1.0,
-                source="user_explicit",
+                source="user_explicit" if actor == "chat" else actor,
             )
             content = f"Remembered: [{fact['fact_type']}] {fact['key']} = {fact['value']}"
             return ToolResult(content=content, status="success", error=None, duration_ms=_ms())
