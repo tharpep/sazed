@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from app.config import settings
 from app.policy.replay import replay
 
 CASES = json.loads((Path(__file__).parent / "fixtures" / "policy_replay.json").read_text())
@@ -23,6 +24,17 @@ def test_an_override_flips_the_verdict():
     changed = {"add_issue_comment": {"class": "self", "outward": False}}
     assert replay(ROW).verdict == "pause"
     assert replay(ROW, changed).verdict == "allow"
+
+
+@pytest.mark.parametrize("cls", ["read", "self", "reversible", "compensable"])
+def test_an_override_keeps_a_sensitive_tool_pausing_with_strict_off(monkeypatch, cls):
+    """Whatever class an override gives delete_file, it still pauses as needing confirmation."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    row = {"tool": "delete_file", "args": {"file_id": "f1"}, "actor": "chat", "tainted": False}
+
+    decision = replay(row, {"delete_file": {"class": cls}})
+
+    assert (decision.verdict, decision.reason) == ("pause", "delete_file needs confirmation")
 
 
 @pytest.mark.parametrize(

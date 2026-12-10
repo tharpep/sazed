@@ -10,5 +10,6 @@
   {"tool": "create_automation", "args": {"name": "n"}, "actor": "chat", "tainted": true, "expect": "pause", "expect_reason": "create_automation in a run that read outside content", "why": "a tainted run may not create automations, even in chat"},
   {"tool": "send_notification", "args": {"message": "hi"}, "actor": "chat", "tainted": false, "expect": "allow", "expect_reason": "", "why": "a notification to Pryce himself is class self"},
   {"tool": "get_email", "args": {"message_id": "m1"}, "actor": "chat", "tainted": false, "expect": "allow", "expect_reason": "", "why": "a read runs without a pause"},
-  {"tool": "create_event", "args": {"title": "t"}, "actor": "chat", "tainted": false, "overrides": {"create_event": {"class": null}}, "expect": "pause", "expect_reason": "create_event has no class", "why": "a tool with no class pauses"}
+  {"tool": "create_event", "args": {"title": "t"}, "actor": "chat", "tainted": false, "overrides": {"create_event": {"class": null}}, "expect": "pause", "expect_reason": "create_event has no class", "why": "a tool with no class pauses"},
+  {"tool": "delete_file", "args": {"file_id": "f1"}, "actor": "chat", "tainted": false, "overrides": {"delete_file": {"class": "reversible"}}, "expect": "pause", "expect_reason": "delete_file needs confirmation", "why": "an override that changes only the class keeps the tool's sensitive flag, so strict off still pauses it"}
 ]

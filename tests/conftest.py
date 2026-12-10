@@ -217,10 +217,15 @@ class MemoryRecord:
     async def hold(self, ctx, tool: str, args: dict, c, decision) -> record_store.HeldCall:
         payload = record_store.held_payload(ctx, tool, args, decision)
         for twin_id, twin in self.approvals.items():
+            same_call = twin["payload"]["args"] == args or (
+                tool == record_store.FILING_TOOL
+                and twin["payload"]["args"].get("path") == args.get("path")
+            )
             if (
                 twin["kind"] == "held_action"
                 and twin["status"] == "pending"
-                and all(twin["payload"][k] == payload[k] for k in ("session_id", "tool", "args"))
+                and all(twin["payload"][k] == payload[k] for k in ("session_id", "tool"))
+                and same_call
             ):
                 return record_store.HeldCall(twin_id, is_new=False)
         approval_id = str(uuid.uuid4())
@@ -303,6 +308,18 @@ class MemoryRecord:
             )
         )
 
+    async def held_filing(self, path: str) -> str | None:
+        for approval_id, a in self.approvals.items():
+            payload = a["payload"]
+            if (
+                a["kind"] == "held_action"
+                and a["status"] == "pending"
+                and payload["tool"] == record_store.FILING_TOOL
+                and payload["args"].get("path") == path
+            ):
+                return approval_id
+        return None
+
     async def held_count(self, session_id: str) -> int:
         return sum(
             1
@@ -373,6 +390,7 @@ def memory_record(request, monkeypatch):
     held = ("hold", "consume_approval", "settle_held", "held_count", "held_tools", "run_tainted")
     for name in held:
         monkeypatch.setattr(record_store, name, getattr(mem, name))
+    monkeypatch.setattr(record_store, "held_filing", mem.held_filing, raising=False)
     return mem
 
 

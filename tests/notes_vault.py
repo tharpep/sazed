@@ -30,6 +30,8 @@ class FakeVault:
 
     def __init__(self) -> None:
         self.requests: list[httpx.Request] = []
+        self.file_error: Exception | None = None
+        self.file_reply: httpx.Response | None = None
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -43,7 +45,9 @@ class FakeVault:
                 200, json={"topics": [{"name": "Homelab", "count": 4}], "unfiled": 1}
             )
         if route == ("POST", "/vault/file"):
-            return httpx.Response(200, json=STORED)
+            if self.file_error is not None:
+                raise self.file_error
+            return self.file_reply or httpx.Response(200, json=STORED)
         return httpx.Response(404, json={"detail": f"no route {route}"})
 
     def posts(self) -> list[httpx.Request]:

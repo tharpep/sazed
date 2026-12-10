@@ -3,6 +3,7 @@
 import pytest
 
 from app.notes import service
+from app.record import store as record_store
 from tests import notes_vault
 
 pytestmark = pytest.mark.real_record
@@ -66,3 +67,29 @@ async def test_a_filed_note_row_carries_its_target_effect_and_level(pool, vault)
     assert row["undo_of"] is None
     assert isinstance(row["level"], str)
     assert row["level"] != ""
+
+
+@pytest.mark.parametrize(
+    ("tool", "status", "summary"),
+    [
+        ("create_task", "done", '{"path": "Homelab/a.md"}'),
+        ("create_task", "failed", "Error 500: boom"),
+        ("vault_file_note", "failed", "Error 409: the note changed"),
+    ],
+    ids=["other-tool-done", "other-tool-failed", "filing-failed"],
+)
+async def test_closing_a_row_keeps_the_target_and_effect_set_when_it_opened(
+    pool, tool, status, summary
+):
+    """close_row writes the outcome only: a target and effect set at open time survive it."""
+    row_id = await pool.fetchval(
+        "INSERT INTO change_record (actor, interactive, tool, status, target, effect)"
+        " VALUES ('chat', true, $1, 'checked', 'list-1', 'added a task') RETURNING id",
+        tool,
+    )
+
+    await record_store.close_row(row_id, status, summary)
+
+    row = await pool.fetchrow("SELECT * FROM change_record WHERE id = $1", row_id)
+    assert row["status"] == status
+    assert (row["target"], row["effect"]) == ("list-1", "added a task")
