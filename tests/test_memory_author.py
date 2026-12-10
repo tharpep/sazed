@@ -173,7 +173,7 @@ async def test_a_new_fact_is_stored_with_its_authors_source(monkeypatch):
 @pytest.mark.parametrize("held_by", ["think", "automation", "reflection:abc"])
 @pytest.mark.parametrize("owner", ["user_explicit", "api"])
 async def test_his_restating_a_sazed_fact_makes_it_his(monkeypatch, held_by, owner):
-    """The same value from user_explicit or api takes the fact over, so Sazed can no longer change it."""
+    """His restating a Sazed fact takes it over, so Sazed can no longer change it."""
     pool = _pool(monkeypatch, _row(value="vim", source=held_by, confidence=0.5))
     await memory.upsert_fact("preference", "editor", "vim", confidence=1.0, source=owner)
     [update] = pool.conn.updates()
