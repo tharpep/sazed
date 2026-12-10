@@ -11,6 +11,15 @@ from app.db import get_pool
 
 logger = logging.getLogger(__name__)
 
+USER_SOURCES = frozenset({"user_explicit", "api"})
+
+_SELECT_FACT_FOR_UPDATE = (
+    "SELECT id, fact_type, key, value, confidence, source, "
+    "created_at, updated_at, valid_from, last_confirmed "
+    "FROM agent_memory WHERE fact_type = $1 AND key = $2 FOR UPDATE"
+)
+
+
 async def load_memory() -> list[dict[str, Any]]:
     """Return all facts sorted by most recently updated."""
     pool = get_pool()
@@ -52,16 +61,18 @@ async def upsert_fact(
     fact_type: str,
     key: str,
     value: str,
+    source: str,
     confidence: float = 1.0,
-    source: str = "user_explicit",
 ) -> dict[str, Any]:
     """
     Insert or update a fact by (fact_type, key).
 
     - New fact: plain INSERT with valid_from = now.
-    - Same value: bump last_confirmed; raise confidence if new value is higher.
+    - Same value: bump last_confirmed; raise confidence if new value is higher; a
+      user_explicit/api source takes ownership of the fact.
     - Different value: new value wins when confidence >= existing OR source is
       user_explicit/api (direct user statement always overrides older inferences).
+      A source other than user_explicit/api never replaces a user_explicit/api fact's value.
       On a win the old row is archived to agent_memory_history before updating the live row.
     """
     pool = get_pool()
@@ -69,67 +80,74 @@ async def upsert_fact(
 
     async with pool.acquire() as conn:
         async with conn.transaction():
-            existing = await conn.fetchrow(
-                "SELECT id, fact_type, key, value, confidence, source, "
-                "created_at, updated_at, valid_from, last_confirmed "
-                "FROM agent_memory WHERE fact_type = $1 AND key = $2",
-                fact_type, key,
-            )
+            row = None
+            existing = await conn.fetchrow(_SELECT_FACT_FOR_UPDATE, fact_type, key)
 
             if existing is None:
                 row = await conn.fetchrow(
                     "INSERT INTO agent_memory "
                     "(fact_type, key, value, confidence, source, valid_from, last_confirmed) "
                     "VALUES ($1, $2, $3, $4, $5, NOW(), NOW()) "
+                    "ON CONFLICT (fact_type, key) DO NOTHING "
                     "RETURNING id, fact_type, key, value, confidence, "
                     "source, created_at, updated_at",
                     fact_type, key, value, confidence, source,
                 )
+                if row is None:
+                    existing = await conn.fetchrow(_SELECT_FACT_FOR_UPDATE, fact_type, key)
 
-            elif existing["value"] == value:
-                new_conf = max(confidence, float(existing["confidence"]))
-                row = await conn.fetchrow(
-                    "UPDATE agent_memory SET last_confirmed = NOW(), confidence = $1 "
-                    "WHERE fact_type = $2 AND key = $3 "
-                    "RETURNING id, fact_type, key, value, confidence, "
-                    "source, created_at, updated_at",
-                    new_conf, fact_type, key,
-                )
-
-            else:
-                # user_explicit/api sources always win — a direct user correction must
-                # override even a high-confidence inferred fact.
-                new_wins = (
-                    confidence >= float(existing["confidence"])
-                    or source in ("user_explicit", "api")
-                )
-                if new_wins:
-                    valid_from = existing["valid_from"] or existing["created_at"]
-                    await conn.execute(
-                        "INSERT INTO agent_memory_history "
-                        "(fact_type, key, value, confidence, source, "
-                        "valid_from, valid_to, superseded_by) "
-                        "VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7)",
-                        existing["fact_type"], existing["key"], existing["value"],
-                        float(existing["confidence"]), existing["source"],
-                        valid_from, value,
-                    )
+            if row is None:
+                if existing["value"] == value and source in USER_SOURCES:
+                    new_conf = max(confidence, float(existing["confidence"]))
                     row = await conn.fetchrow(
-                        "UPDATE agent_memory "
-                        "SET value = $1, confidence = $2, source = $3, "
-                        "updated_at = NOW(), valid_from = NOW(), last_confirmed = NOW() "
-                        "WHERE fact_type = $4 AND key = $5 "
+                        "UPDATE agent_memory SET last_confirmed = NOW(), confidence = $1, "
+                        "source = $2 WHERE fact_type = $3 AND key = $4 "
                         "RETURNING id, fact_type, key, value, confidence, "
                         "source, created_at, updated_at",
-                        value, confidence, source, fact_type, key,
+                        new_conf, source, fact_type, key,
                     )
+
+                elif existing["value"] == value:
+                    new_conf = max(confidence, float(existing["confidence"]))
+                    row = await conn.fetchrow(
+                        "UPDATE agent_memory SET last_confirmed = NOW(), confidence = $1 "
+                        "WHERE fact_type = $2 AND key = $3 "
+                        "RETURNING id, fact_type, key, value, confidence, "
+                        "source, created_at, updated_at",
+                        new_conf, fact_type, key,
+                    )
+
                 else:
-                    # New value loses — return existing fact unchanged (same shape as RETURNING).
-                    keys = (
-                        "id", "fact_type", "key", "value",
-                        "confidence", "source", "created_at", "updated_at",
-                    )
-                    return {k: existing[k] for k in keys}
+                    new_wins = (
+                        confidence >= float(existing["confidence"])
+                        or source in USER_SOURCES
+                    ) and (existing["source"] not in USER_SOURCES or source in USER_SOURCES)
+                    if new_wins:
+                        valid_from = existing["valid_from"] or existing["created_at"]
+                        await conn.execute(
+                            "INSERT INTO agent_memory_history "
+                            "(fact_type, key, value, confidence, source, "
+                            "valid_from, valid_to, superseded_by) "
+                            "VALUES ($1, $2, $3, $4, $5, $6, NOW(), $7)",
+                            existing["fact_type"], existing["key"], existing["value"],
+                            float(existing["confidence"]), existing["source"],
+                            valid_from, value,
+                        )
+                        row = await conn.fetchrow(
+                            "UPDATE agent_memory "
+                            "SET value = $1, confidence = $2, source = $3, "
+                            "updated_at = NOW(), valid_from = NOW(), last_confirmed = NOW() "
+                            "WHERE fact_type = $4 AND key = $5 "
+                            "RETURNING id, fact_type, key, value, confidence, "
+                            "source, created_at, updated_at",
+                            value, confidence, source, fact_type, key,
+                        )
+                    else:
+                        keys = (
+                            "id", "fact_type", "key", "value",
+                            "confidence", "source", "created_at", "updated_at",
+                        )
+                        return {k: existing[k] for k in keys}
 
     return dict(row)
 
