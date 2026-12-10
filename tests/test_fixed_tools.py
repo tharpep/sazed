@@ -8,10 +8,12 @@ import pytest
 
 from app.agent import loop, tools
 from app.config import settings
+from tests.conftest import sensitive_names
 from tests.test_conversational_cards import FakeClient, _response
 
 SID_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 SID_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+FILER_ONLY_TOOLS = {"vault_file_note"}
 
 
 class RecordingPool:
@@ -81,9 +83,7 @@ async def test_setup_turn_gives_byte_identical_tools_for_any_message_mode_and_se
     for sid in (SID_A, SID_B):
         for mode in ("chat", "voice"):
             for message in ("what's on my board", "restart jellyfin", "hello"):
-                _, _, chat_tools = await loop._setup_turn(
-                    turn_env, sid, message, mode, "UTC", None
-                )
+                _, _, chat_tools = await loop._setup_turn(turn_env, sid, message, mode, "UTC", None)
                 assert chat_tools is tools.CHAT_TOOLS
                 serialized.add(json.dumps(chat_tools))
     assert len(serialized) == 1
@@ -96,8 +96,12 @@ def test_only_the_last_tool_carries_the_cache_mark():
     assert tools.CHAT_TOOLS[-1]["cache_control"] == loop.CACHE_1H
 
 
-def test_every_registered_tool_is_declared_in_registry_order():
-    assert [t["name"] for t in tools.CHAT_TOOLS] == [t.name for t in tools.TOOLS]
+def test_every_registered_tool_but_the_filer_only_set_is_declared_in_registry_order():
+    """Chat declares TOOLS minus the tools only the notes filer may call."""
+    assert [t["name"] for t in tools.CHAT_TOOLS] == [
+        t.name for t in tools.TOOLS if t.name not in FILER_ONLY_TOOLS
+    ]
+    assert FILER_ONLY_TOOLS <= set(tools._tool_index)
     assert "request_tools" not in tools._tool_index
 
 
@@ -108,7 +112,7 @@ def test_devices_is_one_argument_free_internal_read_in_its_own_category():
     assert tools.TOOL_CATEGORIES["devices"] == ["devices", "send_to_device"]
     assert "- devices: " in tools.reach_paragraph()
     assert tools.is_untrusted("devices")
-    assert "devices" not in settings.sensitive_tools
+    assert "devices" not in sensitive_names()
 
 
 def test_send_to_device_is_one_fixed_internal_tool_wrapped_and_not_gated():
@@ -121,7 +125,7 @@ def test_send_to_device_is_one_fixed_internal_tool_wrapped_and_not_gated():
     assert "never opened unasked" in declared["description"]
     assert tools._tool_index["send_to_device"].method == "INTERNAL"
     assert tools.is_untrusted("send_to_device")
-    assert "send_to_device" not in settings.sensitive_tools
+    assert "send_to_device" not in sensitive_names()
 
 
 @pytest.mark.parametrize("streaming", [True, False])
@@ -161,9 +165,7 @@ async def test_an_unregistered_tool_gets_an_error_result(turn_env, monkeypatch, 
 
 
 @pytest.mark.parametrize("streaming", [True, False])
-async def test_synthesis_keeps_the_tools_and_forbids_calling_them(
-    turn_env, monkeypatch, streaming
-):
+async def test_synthesis_keeps_the_tools_and_forbids_calling_them(turn_env, monkeypatch, streaming):
     monkeypatch.setattr(settings, "agent_max_turns", 1)
     client = install(
         monkeypatch,

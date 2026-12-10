@@ -5,6 +5,7 @@ import pytest
 from app.agent import loop, session, tools
 from app.config import settings
 from app.devices.tools import DEVICE_TOOL_NAMES
+from tests.conftest import sensitive_names
 from tests.tool_ctx import CHAT_CTX
 
 
@@ -113,7 +114,7 @@ READ_TOOLS = [
 @pytest.mark.parametrize("name", READ_TOOLS)
 def test_note_and_board_reads_are_untrusted_and_not_sensitive(name):
     assert tools.is_untrusted(name)
-    assert name not in settings.sensitive_tools
+    assert name not in sensitive_names()
 
 
 async def test_note_and_board_reads_stay_wrapped_when_the_setting_is_replaced(monkeypatch):

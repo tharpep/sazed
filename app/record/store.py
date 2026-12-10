@@ -8,13 +8,14 @@ import uuid
 from typing import Any, Literal, NamedTuple
 
 from app.abilities import CLASSIFICATIONS, TAINTING_CALLS, Classification
-from app.agent.context import ToolContext
+from app.agent.context import FILING_TOOL, ToolContext
 from app.db import get_pool
-from app.policy import Decision
+from app.policy import Decision, snapshot
 
 logger = logging.getLogger(__name__)
 
 SUMMARY_CHARS = 300
+EFFECT_CHARS = 200
 _NUL_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")
 
 
@@ -48,12 +49,25 @@ def held_payload(
     }
 
 
+def level(ctx: ToolContext) -> str:
+    """The autonomy line in force for a call: the batch's snapshot, else the settings now."""
+    return "strict" if (ctx.policy or snapshot()).autonomy_line_strict else "standard"
+
+
+def _filed_path(result_summary: str | None) -> str | None:
+    try:
+        path = json.loads(result_summary or "").get("path")
+    except (ValueError, AttributeError):
+        return None
+    return path if isinstance(path, str) else None
+
+
 def _insert_row(status: str) -> str:
     return (
         "INSERT INTO change_record"
         " (actor, session_id, run_id, interactive, approval_id, tool, args, ability, class,"
-        " outward, decision, reason, tainted, status)"
-        " VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13,"
+        " outward, decision, reason, tainted, level, status)"
+        " VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14,"
         f" '{status}') RETURNING id"
     )
 
@@ -80,6 +94,7 @@ def _row_params(
         decision.verdict,
         decision.reason,
         ctx.tainted,
+        level(ctx),
     )
 
 
@@ -123,13 +138,21 @@ async def close_row(
     """Set a row's outcome; a failure is logged, since the tool already ran."""
     summary = None if result_summary is None else result_summary[:SUMMARY_CHARS]
     try:
-        await get_pool().execute(
+        tool = await get_pool().fetchval(
             "UPDATE change_record SET status = $2, result_summary = $3, finished_at = now()"
-            " WHERE id = $1",
+            " WHERE id = $1 RETURNING tool",
             row_id,
             status,
             summary,
         )
+        filed = _filed_path(result_summary) if tool == FILING_TOOL and status == "done" else None
+        if filed is not None:
+            await get_pool().execute(
+                "UPDATE change_record SET target = $2, effect = $3 WHERE id = $1",
+                row_id,
+                filed,
+                f"filed note {filed}"[:EFFECT_CHARS],
+            )
     except Exception:
         logger.warning("change_record row %s could not be closed", row_id, exc_info=True)
 
@@ -145,6 +168,14 @@ async def sweep_interrupted(timeout_s: int) -> int:
     return len(rows)
 
 
+def _same_call(tool: str, payload: dict[str, Any]) -> tuple[str, str]:
+    """The payload expression and the value that make two holds one call: a filing is one per
+    note path, any other tool one per args hash."""
+    if tool == FILING_TOOL:
+        return "payload->'args'->>'path'", str(payload["args"].get("path"))
+    return "payload->>'args_hash'", payload["args_hash"]
+
+
 async def hold(
     ctx: ToolContext,
     tool: str,
@@ -154,37 +185,39 @@ async def hold(
 ) -> HeldCall:
     """Hold a call for Pryce in one transaction, or return its pending twin (not new)."""
     payload = held_payload(ctx, tool, args, decision)
+    same_call, call_key = _same_call(tool, payload)
     async with get_pool().acquire() as conn, conn.transaction():
         await conn.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended("
             "coalesce($1::text, '') || ':' || $2::text || ':' || $3::text, 0))",
             ctx.session_id,
             tool,
-            payload["args_hash"],
+            call_key,
         )
         approval_id = await conn.fetchval(
             "INSERT INTO approvals (kind, title, requested_by, payload)"
             " SELECT 'held_action', $1::text, $2::text, $3::jsonb"
             " WHERE NOT EXISTS (SELECT 1 FROM approvals WHERE kind = 'held_action'"
-            " AND status = 'pending' AND expires_at > now() AND payload->>'session_id' = $4::text"
-            " AND payload->>'tool' = $5::text AND payload->>'args_hash' = $6::text)"
+            " AND status = 'pending' AND expires_at > now()"
+            " AND payload->>'session_id' IS NOT DISTINCT FROM $4::text"
+            f" AND payload->>'tool' = $5::text AND {same_call} = $6::text)"
             " RETURNING id",
             f"{ctx.actor} wants to run {tool}",
             f"{ctx.actor}:{ctx.session_id}",
             _jsonb(payload),
             ctx.session_id,
             tool,
-            payload["args_hash"],
+            call_key,
         )
         if approval_id is None:
             twin = await conn.fetchval(
                 "SELECT id FROM approvals WHERE kind = 'held_action' AND status = 'pending'"
-                " AND expires_at > now() AND payload->>'session_id' = $1::text"
-                " AND payload->>'tool' = $2::text AND payload->>'args_hash' = $3::text"
+                " AND expires_at > now() AND payload->>'session_id' IS NOT DISTINCT FROM $1::text"
+                f" AND payload->>'tool' = $2::text AND {same_call} = $3::text"
                 " ORDER BY created_at LIMIT 1",
                 ctx.session_id,
                 tool,
-                payload["args_hash"],
+                call_key,
             )
             if twin is not None:
                 return HeldCall(str(twin), is_new=False)
@@ -241,6 +274,18 @@ async def settle_held(
         status,
     )
     return moved is not None
+
+
+async def held_filing(path: str) -> str | None:
+    """The pending, unexpired held approval for filing this note path, if there is one."""
+    approval_id = await get_pool().fetchval(
+        "SELECT id FROM approvals WHERE kind = 'held_action' AND status = 'pending'"
+        " AND expires_at > now() AND payload->>'tool' = $1::text"
+        " AND payload->'args'->>'path' = $2::text ORDER BY created_at LIMIT 1",
+        FILING_TOOL,
+        path,
+    )
+    return None if approval_id is None else str(approval_id)
 
 
 async def held_count(session_id: str) -> int:

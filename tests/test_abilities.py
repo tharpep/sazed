@@ -164,21 +164,30 @@ def test_a_non_boolean_flag_is_refused(tmp_path, flag, value):
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        ("send_email", Classification("email", "irreversible", True, False, False)),
+        ("send_email", Classification("email", "irreversible", True, False, False, sensitive=True)),
         ("web_search", Classification("web", "read", False, True, True)),
         ("create_task", Classification("tasks", "self", False, False, False)),
-        ("restart_container", Classification("homelab", "compensable", False, False, False)),
+        (
+            "restart_container",
+            Classification("homelab", "compensable", False, False, False, sensitive=True),
+        ),
         ("get_tasks", Classification("tasks", "read", False, False, False)),
         ("search_knowledge_base", Classification("kb", "read", False, False, True)),
         ("get_email", Classification("email", "read", False, False, True)),
         ("memory_update", Classification("core", "compensable", False, False, False)),
-        ("delegate_code_task", Classification("research", "compensable", False, False, False)),
+        (
+            "delegate_code_task",
+            Classification("research", "compensable", False, False, False, sensitive=True),
+        ),
         ("research", Classification("research", "compensable", False, True, True)),
         ("second_opinion", Classification("research", "compensable", False, True, True)),
         ("aggregate_search", Classification("web", "read", False, True, True)),
         ("search_places", Classification("places", "read", False, True, True)),
         ("read_sheet", Classification("sheets", "read", False, False, True)),
-        ("delete_kb_source", Classification("kb", "irreversible", False, False, False)),
+        (
+            "delete_kb_source",
+            Classification("kb", "irreversible", False, False, False, sensitive=True),
+        ),
         ("run_automation", Classification("automations", "compensable", False, False, False)),
     ],
 )

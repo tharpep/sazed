@@ -1,3 +1,4 @@
 tools:
   request_escalation: {class: self}
   memory_update: {class: compensable}
+  vault_file_note: {class: reversible}

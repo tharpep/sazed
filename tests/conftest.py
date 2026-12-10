@@ -2,6 +2,7 @@
 writer lease and the main conversation's stretches live in memory."""
 
 import asyncio
+import dataclasses
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -9,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app import abilities
 from app.abilities import classification
 from app.agent import carry, conversation, tools, writer
 from app.agents import approvals
@@ -150,6 +152,21 @@ def carry_source(monkeypatch):
     return mem
 
 
+def sensitive_names() -> set[str]:
+    """The tools the ability files declare sensitive."""
+    return {name for name, c in abilities.CLASSIFICATIONS.items() if c.sensitive}
+
+
+def sensitive(monkeypatch, *names: str) -> None:
+    """Make exactly these tools sensitive, and no others, in the classifications."""
+    unknown = set(names) - set(abilities.CLASSIFICATIONS)
+    assert not unknown, f"not classified tools: {sorted(unknown)}"
+    for name, c in list(abilities.CLASSIFICATIONS.items()):
+        monkeypatch.setitem(
+            abilities.CLASSIFICATIONS, name, dataclasses.replace(c, sensitive=name in names)
+        )
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "real_record: keep the real app.record.store instead of the in-memory fake"
@@ -200,10 +217,15 @@ class MemoryRecord:
     async def hold(self, ctx, tool: str, args: dict, c, decision) -> record_store.HeldCall:
         payload = record_store.held_payload(ctx, tool, args, decision)
         for twin_id, twin in self.approvals.items():
+            same_call = twin["payload"]["args"] == args or (
+                tool == record_store.FILING_TOOL
+                and twin["payload"]["args"].get("path") == args.get("path")
+            )
             if (
                 twin["kind"] == "held_action"
                 and twin["status"] == "pending"
-                and all(twin["payload"][k] == payload[k] for k in ("session_id", "tool", "args"))
+                and all(twin["payload"][k] == payload[k] for k in ("session_id", "tool"))
+                and same_call
             ):
                 return record_store.HeldCall(twin_id, is_new=False)
         approval_id = str(uuid.uuid4())
@@ -286,6 +308,18 @@ class MemoryRecord:
             )
         )
 
+    async def held_filing(self, path: str) -> str | None:
+        for approval_id, a in self.approvals.items():
+            payload = a["payload"]
+            if (
+                a["kind"] == "held_action"
+                and a["status"] == "pending"
+                and payload["tool"] == record_store.FILING_TOOL
+                and payload["args"].get("path") == path
+            ):
+                return approval_id
+        return None
+
     async def held_count(self, session_id: str) -> int:
         return sum(
             1
@@ -356,6 +390,7 @@ def memory_record(request, monkeypatch):
     held = ("hold", "consume_approval", "settle_held", "held_count", "held_tools", "run_tainted")
     for name in held:
         monkeypatch.setattr(record_store, name, getattr(mem, name))
+    monkeypatch.setattr(record_store, "held_filing", mem.held_filing, raising=False)
     return mem
 
 

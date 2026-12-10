@@ -2,7 +2,7 @@ tools:
   research: {class: compensable, egress: true, taints: true}
   second_opinion: {class: compensable, egress: true, taints: true}
   job_status: {class: read, taints: true}
-  delegate_code_task: {class: compensable}
+  delegate_code_task: {class: compensable, sensitive: true}
   continue_job: {class: compensable, egress: true}
-  resume_job: {class: compensable}
+  resume_job: {class: compensable, sensitive: true}
   cancel_job: {class: compensable}

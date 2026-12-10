@@ -21,6 +21,7 @@ from app.policy import Decision
 from app.record import store
 from app.routers import approvals as approvals_router
 from app.sessions import quiet
+from tests.conftest import sensitive
 from tests.test_change_record import _http
 
 pytestmark = pytest.mark.real_record
@@ -224,14 +225,15 @@ async def test_recovery_puts_a_stranded_approval_back_to_pending_and_its_row_bac
 
 
 FILE = {"name": "n.md", "content": "x"}
-SENSITIVE_OFF = ("create_file", FILE, {"sensitive_tools": ["create_file"]})
-STRICT_OFF = (
-    "create_file",
-    FILE,
-    {"sensitive_tools": [], "autonomy_line_strict": True},
-)
-READ_OFF = ("get_tasks", {"list_id": "l-1"}, {"sensitive_tools": ["get_tasks"]})
-RELEASED_ALLOWED = {"sensitive_tools": [], "autonomy_line_strict": False}
+SENSITIVE_OFF = ("create_file", FILE, {"sensitive": ("create_file",), "strict": False})
+STRICT_OFF = ("create_file", FILE, {"sensitive": (), "strict": True})
+READ_OFF = ("get_tasks", {"list_id": "l-1"}, {"sensitive": ("get_tasks",), "strict": False})
+RELEASED_ALLOWED = {"sensitive": (), "strict": False}
+
+
+def _settle_policy(monkeypatch, setup: dict) -> None:
+    sensitive(monkeypatch, *setup["sensitive"])
+    monkeypatch.setattr(settings, "autonomy_line_strict", setup["strict"])
 
 
 @pytest.mark.parametrize(
@@ -241,14 +243,12 @@ async def test_a_release_the_policy_now_allows_consumes_its_approval_and_is_not_
     pool, gateway, client, monkeypatch, held_under
 ):
     tool, args, setup = held_under
-    for name, value in setup.items():
-        monkeypatch.setattr(settings, name, value)
+    _settle_policy(monkeypatch, setup)
     session_id = await _session(pool)
     held = await tools.execute_tool(tool, args, ToolContext("think", session_id, "run-1", False))
     assert held.status == "held"
     approval_id = await pool.fetchval("SELECT id FROM approvals")
-    for name, value in RELEASED_ALLOWED.items():
-        monkeypatch.setattr(settings, name, value)
+    _settle_policy(monkeypatch, RELEASED_ALLOWED)
 
     response = await client.post(f"/approvals/{approval_id}/approve")
 

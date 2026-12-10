@@ -36,6 +36,7 @@ from app.agent.ui_blocks import build_ui_block
 from app.config import settings
 from app.db import get_pool
 from app.jobs.tools import current_session
+from app.policy import snapshot
 from app.record import store as record_store
 
 logger = logging.getLogger(__name__)
@@ -513,9 +514,11 @@ def _tool_context(
 async def _batch_context(
     sid: uuid.UUID, session_type: str, interactive: bool, run_id: str
 ) -> ToolContext:
-    """The context for one batch of tool calls, with the run's taint read once."""
+    """The context for one batch of tool calls, with the run's taint and the policy read once."""
     ctx = _tool_context(sid, session_type, interactive, run_id)
-    return dataclasses.replace(ctx, tainted=await record_store.run_tainted(run_id, str(sid)))
+    return dataclasses.replace(
+        ctx, tainted=await record_store.run_tainted(run_id, str(sid)), policy=snapshot()
+    )
 
 
 def _asks_in_chat(block, ctx: ToolContext) -> bool:

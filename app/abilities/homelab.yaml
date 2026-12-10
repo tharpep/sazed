@@ -3,6 +3,6 @@ tools:
   homelab_service: {class: read}
   homelab_host: {class: read}
   homelab_containers: {class: read}
-  restart_container: {class: compensable}
-  start_container: {class: reversible}
+  restart_container: {class: compensable, sensitive: true}
+  start_container: {class: reversible, sensitive: true}
   set_service_maintenance: {class: reversible}

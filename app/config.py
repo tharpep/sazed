@@ -197,16 +197,6 @@ class Settings(BaseSettings):
 
     # Security: prompt-injection hardening
     confirmation_required: bool = True
-    sensitive_tools: list[str] = [
-        # Worker code tasks spend Claude Pro limits and (later) open PRs
-        "delegate_code_task", "resume_job",
-        "draft_email", "send_email", "reply_to_email",
-        "delete_event", "delete_task", "delete_file",
-        "delete_kb_source", "delete_journal_entry", "delete_recurring_charge",
-        "delete_income",
-        "restart_container", "start_container",
-        "delete_automation",
-    ]
     autonomy_line_strict: bool = False
     untrusted_content_tools: list[str] = [
         "get_email", "list_emails", "search_emails", "read_file", "fetch_url",

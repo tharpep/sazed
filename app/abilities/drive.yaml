@@ -8,6 +8,6 @@ tools:
   copy_file: {class: reversible}
   copy_file_from_github: {class: reversible}
   move_file: {class: reversible}
-  delete_file: {class: reversible}
+  delete_file: {class: reversible, sensitive: true}
   update_file: {class: compensable}
   append_to_file: {class: compensable}

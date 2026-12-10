@@ -18,9 +18,11 @@ from app.agents import approvals
 from app.automations import runner
 from app.automations import store as run_store
 from app.config import settings
+from app.notes import service
 from app.policy import Decision
 from app.record import store
 from app.routers import approvals as approvals_router
+from tests import notes_vault
 from tests.test_change_record import _http
 
 pytestmark = pytest.mark.real_record
@@ -606,3 +608,43 @@ async def test_the_pending_list_carries_a_held_actions_tool_actor_reason_and_arg
     assert "payload" not in held
     other = next(a for a in listed if a["id"] == str(step))
     assert not {"tool", "actor", "reason", "args", "payload"} & other.keys()
+
+
+FILING_PAUSE = Decision("pause", "vault_file_note is reversible and autonomy_line_strict is on")
+
+
+async def _hold_filing(ctx: ToolContext, path: str, topic: str):
+    args = {**notes_vault.FILE_BODY, "path": path, "topic": topic}
+    c = classification(service.FILING_TOOL)
+    return await store.hold(ctx, service.FILING_TOOL, args, c, FILING_PAUSE)
+
+
+@pytest.mark.parametrize("with_session", [False, True], ids=["no-session", "session"])
+async def test_a_filing_held_twice_for_one_path_keeps_one_approval(pool, with_session):
+    """Dedupe is on the tool and args.path, so a new topic for a held note adds nothing."""
+    session_id = await _session(pool) if with_session else None
+    ctx = ToolContext("automation", session_id, None, False)
+
+    first = await _hold_filing(ctx, "inbox/a.md", "Homelab")
+    second = await _hold_filing(ctx, "inbox/a.md", "Recipes")
+    other = await _hold_filing(ctx, "inbox/b.md", "Homelab")
+
+    assert (first.is_new, second.is_new, other.is_new) == (True, False, True)
+    assert second.approval_id == first.approval_id
+    assert other.approval_id != first.approval_id
+    assert await pool.fetchval("SELECT count(*) FROM approvals") == 2
+    assert await pool.fetchval("SELECT count(*) FROM change_record WHERE status = 'held'") == 2
+
+
+async def test_held_filing_names_the_pending_approval_for_a_path(pool):
+    """store.held_filing(path) is the pending approval id for that path's filing, else None."""
+    ctx = ToolContext("automation", None, None, False)
+    held = await _hold_filing(ctx, "inbox/a.md", "Homelab")
+
+    assert await store.held_filing("inbox/a.md") == held.approval_id
+    assert await store.held_filing("inbox/b.md") is None
+
+    await pool.execute(
+        "UPDATE approvals SET status = 'approved' WHERE id = $1", uuid.UUID(held.approval_id)
+    )
+    assert await store.held_filing("inbox/a.md") is None

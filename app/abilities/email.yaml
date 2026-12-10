@@ -2,6 +2,6 @@ tools:
   list_emails: {class: read, taints: true}
   search_emails: {class: read, taints: true}
   get_email: {class: read, taints: true}
-  draft_email: {class: reversible}
-  send_email: {class: irreversible, outward: true}
-  reply_to_email: {class: irreversible, outward: true}
+  draft_email: {class: reversible, sensitive: true}
+  send_email: {class: irreversible, outward: true, sensitive: true}
+  reply_to_email: {class: irreversible, outward: true, sensitive: true}

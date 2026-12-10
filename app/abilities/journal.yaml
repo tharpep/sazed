@@ -6,5 +6,5 @@ tools:
   export_journal: {class: read}
   create_journal_entry: {class: self}
   update_journal_entry: {class: compensable}
-  delete_journal_entry: {class: irreversible}
+  delete_journal_entry: {class: irreversible, sensitive: true}
   sync_journal_to_kb: {class: reversible}

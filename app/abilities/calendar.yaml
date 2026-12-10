@@ -4,4 +4,4 @@ tools:
   check_availability: {class: read}
   create_event: {class: reversible}
   update_event: {class: reversible}
-  delete_event: {class: compensable}
+  delete_event: {class: compensable, sensitive: true}

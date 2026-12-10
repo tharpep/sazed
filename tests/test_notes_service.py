@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 import anthropic
@@ -244,6 +245,20 @@ async def test_sweep_goes_on_after_a_failed_note(notes):
 
     assert [f["from"] for f in result["filed"]] == ["inbox/c.md"]
     assert (result["failed"], result["waiting"], result["model_down"]) == (2, 0, False)
+
+
+async def test_sweep_counts_a_held_filing_as_waiting_and_goes_on(notes, caplog):
+    """FilingHeld(approval_id) from one note is waiting: not failed, no warning, the rest filed."""
+    notes["texts"]["inbox/b.md"] = "two"
+    notes["texts"]["inbox/a.md"] = "one"
+    notes["file_errors"]["inbox/a.md"] = service.FilingHeld("approval-1")
+
+    result = await service.sweep_once()
+
+    assert [f["from"] for f in result["filed"]] == ["inbox/b.md"]
+    assert (result["waiting"], result["failed"]) == (1, 0)
+    assert service.FilingHeld("approval-1").approval_id == "approval-1"
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 async def test_sweep_does_not_catch_a_failed_listing(monkeypatch):

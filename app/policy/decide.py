@@ -21,6 +21,17 @@ _ALLOW = Decision("allow")
 
 
 @dataclass(frozen=True)
+class PolicySnapshot:
+    """The settings a tool-call decision reads, taken once so a batch is decided on one reading."""
+
+    autonomy_line_strict: bool
+
+
+def snapshot() -> PolicySnapshot:
+    return PolicySnapshot(autonomy_line_strict=settings.autonomy_line_strict)
+
+
+@dataclass(frozen=True)
 class ToolCall:
     """Sazed about to run one of its tools, from any caller."""
 
@@ -34,6 +45,7 @@ class ToolCall:
     tainted: bool
     in_sensitive_tools: bool
     in_actor_tools: bool | None = None
+    policy: PolicySnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -102,7 +114,8 @@ def _tool_call(action: ToolCall) -> Decision:
         return Decision("pause", f"{tool} is irreversible")
     if action.outward:
         return Decision("pause", f"{tool} is outward")
-    if action.cls in ("reversible", "compensable") and settings.autonomy_line_strict:
+    policy = action.policy or snapshot()
+    if action.cls in ("reversible", "compensable") and policy.autonomy_line_strict:
         return Decision("pause", f"{tool} is {action.cls} and autonomy_line_strict is on")
     if action.tainted:
         return _tainted_run(action)

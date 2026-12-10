@@ -27,6 +27,7 @@ from app.agent.session import compress_context
 from app.agent.tools import execute_tool, get_think_tool_schemas
 from app.config import settings
 from app.db import get_pool
+from app.policy import snapshot
 from app.record import store as record_store
 
 logger = logging.getLogger(__name__)
@@ -287,7 +288,7 @@ async def _run_think_held(
             logger.debug(f"  think turn {turn}: tool calls → {[b.name for b in tool_blocks]}")
 
             tainted = await record_store.run_tainted(run_id, ctx.session_id)
-            ctx = dataclasses.replace(ctx, tainted=tainted)
+            ctx = dataclasses.replace(ctx, tainted=tainted, policy=snapshot())
             raw_results = await asyncio.gather(
                 *[execute_tool(b.name, b.input, ctx) for b in tool_blocks]
             )

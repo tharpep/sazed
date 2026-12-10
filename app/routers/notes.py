@@ -1,12 +1,13 @@
 import anthropic
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.notes.client import NotesError
 from app.notes.filer import file_text
 from app.notes.filing import FilerError, NothingToFile
 from app.notes.projects import project_topics
-from app.notes.service import file_note, sweep_once
+from app.notes.service import FilingHeld, file_note, sweep_once
 
 router = APIRouter()
 
@@ -74,6 +75,8 @@ async def try_filer(body: TryBody) -> TryOut:
 async def file_one(body: FileBody) -> dict:
     try:
         return await file_note(body.path)
+    except FilingHeld as exc:
+        return JSONResponse({"approval_id": exc.approval_id}, status_code=202)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except NotesError as exc:

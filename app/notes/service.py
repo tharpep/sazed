@@ -1,18 +1,27 @@
 """Filing real notes: one captured note, and the sweep over the inbox."""
 
+import json
 import logging
+import re
+from dataclasses import replace
 
 import anthropic
 
+from app.agent.context import FILER, FILING_TOOL
+from app.agent.tools import execute_tool
 from app.config import settings
-from app.notes.client import NotesError, file_under, list_notes, read_note, topics
+from app.notes.client import NotesError, list_notes, read_note, topics
 from app.notes.filer import file_text, tag_topic
-from app.notes.filing import FilerError, NothingToFile
+from app.notes.filing import FilerError, Filing, NothingToFile
 from app.notes.projects import project_topics
+from app.policy import snapshot
+from app.record import store as record_store
 
 logger = logging.getLogger(__name__)
 
 INBOX = "inbox"
+_GATEWAY_ERROR = re.compile(r"Error (\d{3}): (.*)", re.DOTALL)
+_TRANSPORT_ERROR = re.compile(r"Request timed out\.|Request error: .*", re.DOTALL)
 
 
 TEXT_TRIES_AFTER_IMAGES = 2
@@ -26,9 +35,39 @@ class ModelNeeded(Exception):
     pass
 
 
+class FilingHeld(Exception):
+    def __init__(self, approval_id: str):
+        super().__init__(f"filing is held for approval {approval_id}")
+        self.approval_id = approval_id
+
+
+async def file_under(path: str, filing: Filing) -> dict:
+    """File one inbox note through the tool check, so the change record sees it."""
+    body = {
+        "path": path,
+        "topic": filing.topic,
+        "reason": filing.reason,
+        "kind": filing.kind or "",
+        "filer": filing.filer,
+        "image_text": filing.image_text,
+    }
+    result = await execute_tool(FILING_TOOL, body, replace(FILER, policy=snapshot()))
+    if result.status == "success":
+        return json.loads(result.content)
+    if result.status == "held":
+        raise FilingHeld(result.approval_id)
+    if _TRANSPORT_ERROR.fullmatch(result.content):
+        raise NotesError(503, "The notes service could not be reached")
+    failed = _GATEWAY_ERROR.fullmatch(result.content)
+    raise NotesError(int(failed[1]), failed[2]) if failed else NotesError(502, result.content)
+
+
 async def file_note(path: str, allow_model: bool = True) -> dict:
     if not path.startswith(f"{INBOX}/"):
         raise ValueError("only an inbox note can be filed")
+    held = await record_store.held_filing(path)
+    if held is not None:
+        raise FilingHeld(held)
     note = await read_note(path)
     names, _ = await topics()
     if not allow_model and tag_topic(note["text"], names) is None:
@@ -106,7 +145,7 @@ async def sweep_once(limit: int | None = None) -> dict:
                 logger.warning("Notes sweep: the model is down, tagged notes only: %s", exc)
             model_down = True
             waiting += 1
-        except (ModelNeeded, NothingToFile):
+        except (ModelNeeded, NothingToFile, FilingHeld):
             waiting += 1
         except (FilerError, NotesError) as exc:
             logger.warning("Notes sweep: could not file %s: %s", path, exc)

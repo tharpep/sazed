@@ -6,4 +6,4 @@ tools:
   search_past_sessions: {class: read}
   ingest_text: {class: reversible}
   ingest_url: {class: reversible, egress: true, taints: true}
-  delete_kb_source: {class: irreversible}
+  delete_kb_source: {class: irreversible, sensitive: true}

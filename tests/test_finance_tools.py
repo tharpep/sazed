@@ -6,6 +6,7 @@ import pytest
 
 from app.agent import tools
 from app.config import settings
+from tests.conftest import sensitive_names
 
 OLD_SUBSCRIPTION_NAMES = (
     "get_subscriptions", "add_subscription", "update_subscription", "delete_subscription",
@@ -46,7 +47,7 @@ def test_no_list_or_set_mentions_budget_or_old_subscription_names():
         "THINK_TOOLS": tools.THINK_TOOLS,
         "_WRITE_CATEGORIES": set(tools._WRITE_CATEGORIES),
         "sonnet_write_tools": set(settings.sonnet_write_tools),
-        "sensitive_tools": set(settings.sensitive_tools),
+        "sensitive": sensitive_names(),
         "untrusted_content_tools": set(settings.untrusted_content_tools),
     }
     for category, names in tools._CATEGORY_READS.items():
@@ -98,4 +99,4 @@ def test_finance_write_clears_the_cached_overview():
 
 
 def test_deleting_a_recurring_charge_is_sensitive():
-    assert "delete_recurring_charge" in settings.sensitive_tools
+    assert "delete_recurring_charge" in sensitive_names()

@@ -1,12 +1,9 @@
-from dataclasses import replace
-
 import httpx
 import pytest
 
 from app.config import settings
 from app.notes import client
-from app.notes.client import NotesError, file_under, list_notes, read_image, read_note, topics
-from app.notes.filing import Filing
+from app.notes.client import NotesError, list_notes, read_image, read_note, topics
 
 
 class FakeClient:
@@ -44,15 +41,10 @@ def fake(monkeypatch):
     return install
 
 
-FILING = Filing(
-    topic="Homelab", new_topic=False, kind="idea", reason="Names the server.", by_tag=False
-)
-
 CALLS = [
     lambda: list_notes(),
     lambda: read_note("a.md"),
     lambda: topics(),
-    lambda: file_under("a.md", FILING),
     lambda: read_image("attachments/2026-12/abc12345-1.webp"),
 ]
 
@@ -99,26 +91,6 @@ async def test_topics_keeps_order_and_unfiled(fake):
     assert "params" not in check_request(fc, "get", "/topics")
 
 
-async def test_file_under_posts_the_filing(fake):
-    answer = {"path": "Homelab/a.md", "topic": "Homelab", "from": "a.md"}
-    fc = fake(json=answer)
-    assert await file_under("a.md", FILING) == answer
-    assert check_request(fc, "post", "/file")["json"] == {
-        "path": "a.md",
-        "topic": "Homelab",
-        "reason": "Names the server.",
-        "kind": "idea",
-        "filer": FILING.filer,
-        "image_text": "",
-    }
-
-
-async def test_file_under_sends_the_image_text(fake):
-    fc = fake(json={})
-    await file_under("a.md", replace(FILING, image_text="MILK 2.49"))
-    assert fc.calls[0][2]["json"]["image_text"] == "MILK 2.49"
-
-
 async def test_read_image_returns_the_bytes_and_bare_media_type(fake, monkeypatch):
     fc = FakeClient(
         httpx.Response(200, content=b"RIFFxxxxWEBP", headers={"content-type": "image/webp"})
@@ -127,13 +99,6 @@ async def test_read_image_returns_the_bytes_and_bare_media_type(fake, monkeypatc
     path = "attachments/2026-12/abc12345-1.webp"
     assert await read_image(path) == (b"RIFFxxxxWEBP", "image/webp")
     assert check_request(fc, "get", "/attachment")["params"] == {"path": path}
-
-
-async def test_file_under_sends_absent_kind_as_empty_string(fake):
-    fc = fake(json={})
-    filing = Filing(topic="Garden", new_topic=True, kind=None, reason="r", by_tag=True)
-    await file_under("a.md", filing)
-    assert fc.calls[0][2]["json"]["kind"] == ""
 
 
 @pytest.mark.parametrize("call", CALLS)
