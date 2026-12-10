@@ -17,7 +17,7 @@ import httpx
 
 from app import abilities
 from app.agent.client import CACHE_1H
-from app.agent.context import ToolContext
+from app.agent.context import FILER_ONLY_TOOLS, FILING_TOOL, ToolContext, is_filer
 from app.agent.memory import upsert_fact
 from app.automations import tools as automation_tools
 from app.automations.tools import AUTOMATION_TOOL_NAMES
@@ -49,6 +49,7 @@ class ToolResult:
     error: str | None
     duration_ms: int
     ran: bool = True
+    approval_id: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -3197,6 +3198,7 @@ _tool_index: dict[str, ToolDef] = {t.name: t for t in TOOLS}
 CHAT_TOOLS: list[dict] = [
     {"name": t.name, "description": t.description, "input_schema": t.input_schema}
     for t in TOOLS
+    if t.name not in FILER_ONLY_TOOLS
 ]
 CHAT_TOOLS[-1]["cache_control"] = CACHE_1H
 
@@ -3370,7 +3372,7 @@ _GATEWAY_RETRY_DELAY_SECONDS = 0.5
 
 
 async def _send_gateway_request(
-    client: httpx.AsyncClient, method: str, url: str, **kwargs: Any
+    client: httpx.AsyncClient, method: str, url: str, retry: bool = True, **kwargs: Any
 ) -> httpx.Response:
     """Send one gateway request, retrying once (short backoff) on a transient failure.
 
@@ -3378,13 +3380,13 @@ async def _send_gateway_request(
     502/503/504 response. Writes (POST/PATCH/PUT/DELETE) only retry when no
     response was received at all (connection error/timeout); a response —
     even a 5xx one — means the gateway processed the request to some point,
-    so retrying it risks double-submitting a side effect.
+    so retrying it risks double-submitting a side effect. `retry=False` sends once.
     """
     for attempt in range(2):
         try:
             resp = await client.request(method, url, **kwargs)
         except (httpx.TimeoutException, httpx.RequestError):
-            if attempt == 0:
+            if attempt == 0 and retry:
                 await asyncio.sleep(_GATEWAY_RETRY_DELAY_SECONDS)
                 continue
             raise
@@ -3395,6 +3397,7 @@ async def _send_gateway_request(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+SENT_ONCE_TOOLS = frozenset({FILING_TOOL})
 _DEFAULT_TOOL_TIMEOUT_SECONDS = 30.0
 _TOOL_TIMEOUT_OVERRIDES: dict[str, float] = {
     "aggregate_search": 90.0,  # fans out to HN/news/RSS concurrently
@@ -3462,6 +3465,9 @@ def check_call(
         return Decision("allow")
     c = classify(name)
     actor_tools = ACTOR_TOOLS.get(ctx.actor)
+    in_actor_tools = None if actor_tools is None else name in actor_tools
+    if name in FILER_ONLY_TOOLS and not is_filer(ctx):
+        in_actor_tools = False
     return decide(
         ToolCall(
             tool=name,
@@ -3473,7 +3479,7 @@ def check_call(
             egress=c.egress if c else False,
             tainted=ctx.tainted,
             in_sensitive_tools=c.sensitive if c else False,
-            in_actor_tools=None if actor_tools is None else name in actor_tools,
+            in_actor_tools=in_actor_tools,
             policy=ctx.policy,
         )
     )
@@ -3545,6 +3551,7 @@ async def _hold(
         error=None,
         duration_ms=0,
         ran=False,
+        approval_id=held.approval_id,
     )
 
 
@@ -3685,7 +3692,8 @@ async def _dispatch(name: str, args: dict[str, Any], actor: str) -> ToolResult:
             )
         elif tool.method == "POST":
             resp = await _send_gateway_request(
-                client, "POST", url, json=remaining, headers=headers, timeout=timeout
+                client, "POST", url, json=remaining, headers=headers, timeout=timeout,
+                **({"retry": False} if name in SENT_ONCE_TOOLS else {}),
             )
         elif tool.method == "PATCH":
             resp = await _send_gateway_request(

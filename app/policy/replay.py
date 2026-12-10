@@ -41,6 +41,7 @@ def _classify(overrides: Overrides) -> Callable[[str], abilities.Classification 
             entry.get("outward", base.outward if base else False),
             entry.get("egress", base.egress if base else False),
             base.taints if base else False,
+            base.sensitive if base else False,
         )
 
     return classify

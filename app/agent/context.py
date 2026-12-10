@@ -16,3 +16,18 @@ class ToolContext:
     tainted: bool = False
     releasing: bool = False
     policy: PolicySnapshot | None = field(default=None, compare=False)
+
+
+FILING_TOOL = "vault_file_note"
+FILER_ONLY_TOOLS = frozenset({FILING_TOOL})
+FILER = ToolContext(actor="automation", session_id=None, run_id=None, interactive=False)
+
+
+def is_filer(ctx: ToolContext) -> bool:
+    """True for the notes filer's own call, or the release of one it held."""
+    return (ctx.actor, ctx.session_id, ctx.run_id, ctx.interactive) == (
+        FILER.actor,
+        FILER.session_id,
+        FILER.run_id,
+        FILER.interactive,
+    )
