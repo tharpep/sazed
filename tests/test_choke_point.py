@@ -43,6 +43,7 @@ COMMENT = {"owner": "o", "repo": "r", "number": 1, "body": "hi"}
 EVENT = {"summary": "Lunch", "start": "2026-12-09T12:00:00Z"}
 TASK = {"list_id": "l-1", "title": "a"}
 FILE = {"name": "n.md", "content": "x"}
+SEARCH = {"query": "q"}
 
 SIX_NEW_ASKS = {
     "create_issue",
@@ -62,6 +63,12 @@ def gateway(monkeypatch):
     tools.clear_tool_cache()
     yield send
     tools.clear_tool_cache()
+
+
+@pytest.fixture
+def strict_line(monkeypatch):
+    """With the strict flag on, think's create_file is a pause, the held call these tests need."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
 
 
 @pytest.fixture
@@ -236,18 +243,18 @@ async def _approve(memory_record, holds, approval_id: str):
     return await holds.release(_held_row(memory_record, approval_id))
 
 
-async def test_a_think_send_email_is_held_and_runs_once_on_approve(
-    think_env, gateway, memory_record, holds
+async def test_a_think_create_file_is_held_and_runs_once_on_approve(
+    strict_line, think_env, gateway, memory_record, holds
 ):
-    """Think's send_email is held with its payload, then an approval runs it once and settles it."""
-    think_env(_reply("tool_use", _block("send_email", EMAIL)), _END)
+    """Think's create_file is held with its payload; an approval runs it once and settles it."""
+    think_env(_reply("tool_use", _block("create_file", FILE)), _END)
     session_id, acted, _ = await think_loop.run_think(None, "morning", None, None)
     assert acted is False
     gateway.assert_not_awaited()
     [row] = memory_record.rows
     assert (row["actor"], row["tool"], row["status"], row["decision"]) == (
         "think",
-        "send_email",
+        "create_file",
         "held",
         "pause",
     )
@@ -257,9 +264,9 @@ async def test_a_think_send_email_is_held_and_runs_once_on_approve(
     assert (approval["kind"], approval["status"]) == ("held_action", "pending")
     payload = approval["payload"]
     assert {k: payload[k] for k in ("tool", "args", "args_hash", "actor", "session_id")} == {
-        "tool": "send_email",
-        "args": EMAIL,
-        "args_hash": store.args_hash(EMAIL),
+        "tool": "create_file",
+        "args": FILE,
+        "args_hash": store.args_hash(FILE),
         "actor": "think",
         "session_id": session_id,
     }
@@ -272,24 +279,28 @@ async def test_a_think_send_email_is_held_and_runs_once_on_approve(
     assert released["status"] == "released"
     assert (ran["actor"], ran["tool"], ran["approval"], ran["status"]) == (
         "think",
-        "send_email",
+        "create_file",
         approval_id,
         "done",
     )
 
 
-async def test_a_second_release_of_the_same_row_runs_nothing(gateway, memory_record, holds):
+async def test_a_second_release_of_the_same_row_runs_nothing(
+    strict_line, gateway, memory_record, holds
+):
     """A second release of the same approved row returns None and dispatches nothing."""
-    await tools.execute_tool("send_email", EMAIL, THINK)
+    await tools.execute_tool("create_file", FILE, THINK)
     approval_id = _the_one_approval(memory_record)
     assert await _approve(memory_record, holds, approval_id) is not None
     assert await holds.release(_held_row(memory_record, approval_id)) is None
     gateway.assert_awaited_once()
 
 
-async def test_a_second_approve_of_the_same_row_runs_nothing(router, gateway, memory_record):
+async def test_a_second_approve_of_the_same_row_runs_nothing(
+    strict_line, router, gateway, memory_record
+):
     """The router answers a second approve of the same row with a 409 and runs nothing more."""
-    await tools.execute_tool("send_email", EMAIL, THINK)
+    await tools.execute_tool("create_file", FILE, THINK)
     approval_id = _the_one_approval(memory_record)
     first = await router.post(f"/approvals/{approval_id}/approve")
     assert first.status_code == 200
@@ -472,6 +483,7 @@ def test_check_call_builds_the_tool_call(monkeypatch):
 
     monkeypatch.setattr(tools, "decide", spy)
     tools.check_call("add_issue_comment", COMMENT, CHAT)
+    tools.check_call("create_file", FILE, THINK)
     tools.check_call("send_email", EMAIL, THINK)
     assert seen[0] == tool_call(
         tool="add_issue_comment",
@@ -484,9 +496,16 @@ def test_check_call_builds_the_tool_call(monkeypatch):
         in_sensitive_tools=False,
     )
     asked = seen[1]
-    assert (asked.actor, asked.interactive, asked.in_sensitive_tools) == ("think", False, True)
+    assert (asked.actor, asked.interactive, asked.in_sensitive_tools, asked.in_actor_tools) == (
+        "think",
+        False,
+        False,
+        True,
+    )
+    refused = seen[2]
+    assert (refused.in_sensitive_tools, refused.in_actor_tools) == (True, False)
     assert tools.check_call("no_such_tool", {}, CHAT).verdict == "allow"
-    assert len(seen) == 2
+    assert len(seen) == 3
 
 
 def test_exactly_six_tools_newly_ask_in_chat(monkeypatch):
@@ -577,12 +596,12 @@ async def test_an_allowed_call_leaves_its_approval_unused(gateway, memory_record
     assert memory_record.approvals[approval]["consumed"] is False
 
 
-async def test_a_held_result_says_held(gateway, memory_record):
+async def test_a_held_result_says_held(strict_line, gateway, memory_record):
     """A held call returns status held, no error, and text naming the tool and its approval."""
-    result = await tools.execute_tool("send_email", EMAIL, THINK)
+    result = await tools.execute_tool("create_file", FILE, THINK)
     approval_id = _the_one_approval(memory_record)
     assert (result.status, result.error, result.duration_ms) == ("held", None, 0)
-    assert "Held" in result.content and "send_email" in result.content
+    assert "Held" in result.content and "create_file" in result.content
     assert approval_id in result.content
     assert "Do not call it again" in result.content
 
@@ -599,11 +618,11 @@ async def test_think_counts_a_held_write_as_not_acted(
     assert gateway.await_count == (0 if strict else 1)
 
 
-async def test_a_failed_hold_runs_nothing(monkeypatch, gateway, memory_record):
+async def test_a_failed_hold_runs_nothing(strict_line, monkeypatch, gateway, memory_record):
     """When the hold cannot be written the call is not run and no row is left."""
     hold = AsyncMock(side_effect=RuntimeError("db down"))
     monkeypatch.setattr(store, "hold", hold)
-    result = await tools.execute_tool("send_email", EMAIL, THINK)
+    result = await tools.execute_tool("create_file", FILE, THINK)
     hold.assert_awaited_once()
     assert result.status == "error"
     assert "record" in result.content.lower()
@@ -611,14 +630,16 @@ async def test_a_failed_hold_runs_nothing(monkeypatch, gateway, memory_record):
     assert memory_record.rows == []
 
 
-async def test_a_think_hold_pushes_once_without_the_call(gateway, memory_record, held_pushes):
+async def test_a_think_hold_pushes_once_without_the_call(
+    strict_line, gateway, memory_record, held_pushes
+):
     """A new think hold sends one permission push that names the tool and leaks nothing else."""
-    private = {"to": "x@secret.example", "subject": "private subject", "body": "private body"}
-    await tools.execute_tool("send_email", private, THINK)
+    private = {"name": "secret-name.md", "content": "private body"}
+    await tools.execute_tool("create_file", private, THINK)
     await asyncio.sleep(0)
     held_pushes.assert_awaited_once()
     kind, title, body = held_pushes.await_args.args
-    assert (kind, title) == ("permission", "Held: send_email")
+    assert (kind, title) == ("permission", "Held: create_file")
     assert body == "think is waiting for your approval in the console."
     sent = json.dumps(held_pushes.await_args.args) + json.dumps(held_pushes.await_args.kwargs)
     approval = memory_record.approvals[_the_one_approval(memory_record)]["payload"]
@@ -626,10 +647,12 @@ async def test_a_think_hold_pushes_once_without_the_call(gateway, memory_record,
         assert secret not in sent
 
 
-async def test_a_second_hold_of_the_same_call_pushes_nothing(gateway, memory_record, held_pushes):
+async def test_a_second_hold_of_the_same_call_pushes_nothing(
+    strict_line, gateway, memory_record, held_pushes
+):
     """The pending twin of a held call returns its approval and sends no second push."""
-    first = await tools.execute_tool("send_email", EMAIL, THINK)
-    second = await tools.execute_tool("send_email", EMAIL, THINK)
+    first = await tools.execute_tool("create_file", FILE, THINK)
+    second = await tools.execute_tool("create_file", FILE, THINK)
     await asyncio.sleep(0)
     assert first.content == second.content
     assert memory_record.holds == [_the_one_approval(memory_record)]
@@ -637,13 +660,15 @@ async def test_a_second_hold_of_the_same_call_pushes_nothing(gateway, memory_rec
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("gateway down"), None])
-async def test_a_failed_push_leaves_the_call_held(gateway, memory_record, held_pushes, failure):
+async def test_a_failed_push_leaves_the_call_held(
+    strict_line, gateway, memory_record, held_pushes, failure
+):
     """A push that raises or is refused neither fails nor undoes the hold."""
     if failure:
         held_pushes.side_effect = failure
     else:
         held_pushes.return_value = False
-    result = await tools.execute_tool("send_email", EMAIL, THINK)
+    result = await tools.execute_tool("create_file", FILE, THINK)
     await asyncio.sleep(0)
     held_pushes.assert_awaited_once()
     assert (result.status, result.ran) == ("held", False)
@@ -653,7 +678,7 @@ async def test_a_failed_push_leaves_the_call_held(gateway, memory_record, held_p
 
 
 async def test_a_push_that_never_returns_does_not_delay_the_held_result(
-    gateway, memory_record, held_pushes
+    strict_line, gateway, memory_record, held_pushes
 ):
     """The push runs in the background, so a hung gateway cannot hold up the tool call."""
 
@@ -661,7 +686,7 @@ async def test_a_push_that_never_returns_does_not_delay_the_held_result(
         await asyncio.Event().wait()
 
     held_pushes.side_effect = hang
-    result = await asyncio.wait_for(tools.execute_tool("send_email", EMAIL, THINK), timeout=1)
+    result = await asyncio.wait_for(tools.execute_tool("create_file", FILE, THINK), timeout=1)
     assert result.status == "held"
     await asyncio.sleep(0)
     held_pushes.assert_awaited_once()
@@ -827,10 +852,10 @@ async def test_deny_records_denied_and_settles_the_run_for_an_automation(
 
 
 async def test_deny_records_denied_without_settling_a_run_for_think(
-    router, gateway, memory_record, settle_run
+    strict_line, router, gateway, memory_record, settle_run
 ):
     """Denying think's held action records denied and settles no automation run."""
-    await tools.execute_tool("send_email", EMAIL, THINK)
+    await tools.execute_tool("create_file", FILE, THINK)
     approval_id = _the_one_approval(memory_record)
     response = await router.post(f"/approvals/{approval_id}/deny")
     assert response.status_code == 200
@@ -1350,23 +1375,23 @@ async def test_a_batch_runs_on_the_ctx_it_is_given(gateway, memory_record, strea
 async def test_think_holds_a_later_batch_after_an_outside_read(
     think_env, gateway, offline, memory_record
 ):
-    """After get_email, a later batch's fetch_url, memory_update and create_event are held."""
+    """After get_email, a later batch's web_search, memory_update and create_file are held."""
     think_env(
         _reply("tool_use", _block("get_email", INBOX, "t1")),
         _reply(
             "tool_use",
-            _block("fetch_url", PAGE, "t2"),
+            _block("web_search", SEARCH, "t2"),
             _block("memory_update", FACT, "t3"),
-            _block("create_event", EVENT, "t4"),
+            _block("create_file", FILE, "t4"),
         ),
         _END,
     )
     await think_loop.run_think(None, "morning", None, None)
     assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
         ("get_email", "done"),
-        ("fetch_url", "held"),
+        ("web_search", "held"),
         ("memory_update", "held"),
-        ("create_event", "held"),
+        ("create_file", "held"),
     ]
     assert len(memory_record.holds) == 3
     assert gateway.await_count == 1
@@ -1381,18 +1406,18 @@ async def test_think_does_not_hold_in_the_batch_that_reads(
         _reply(
             "tool_use",
             _block("get_email", INBOX, "t1"),
-            _block("fetch_url", PAGE, "t2"),
+            _block("web_search", SEARCH, "t2"),
             _block("memory_update", FACT, "t3"),
-            _block("create_event", EVENT, "t4"),
+            _block("create_file", FILE, "t4"),
         ),
         _END,
     )
     await think_loop.run_think(None, "morning", None, None)
     assert sorted((r["tool"], r["status"]) for r in memory_record.rows) == [
-        ("create_event", "done"),
-        ("fetch_url", "done"),
+        ("create_file", "done"),
         ("get_email", "done"),
         ("memory_update", "done"),
+        ("web_search", "done"),
     ]
     assert gateway.await_count == 3
     assert len(memory_record.taint_queries) == 1
@@ -1425,28 +1450,29 @@ async def test_a_cached_outside_read_still_taints_its_run(
     await think_loop.run_think(None, "morning", None, None)
     think_env(
         _reply("tool_use", _block("get_email", INBOX, "t1")),
-        _reply("tool_use", _block("fetch_url", PAGE, "t2")),
+        _reply("tool_use", _block("web_search", SEARCH, "t2")),
         _END,
     )
     await think_loop.run_think(None, "morning", None, None)
     assert gateway.await_count == 1
     assert [(r["tool"], r["status"]) for r in memory_record.rows[-2:]] == [
         ("get_email", "done"),
-        ("fetch_url", "held"),
+        ("web_search", "held"),
     ]
 
 
 async def test_a_held_outside_read_does_not_taint_its_run(
-    monkeypatch, think_env, gateway, offline, memory_record
+    strict_line, gateway, offline, memory_record
 ):
     """A taints call that was held never ran, so a later fetch_url in the run is not held."""
-    monkeypatch.setattr(settings, "autonomy_line_strict", True)
-    think_env(
-        _reply("tool_use", _block("ingest_url", PAGE, "t1")),
-        _reply("tool_use", _block("fetch_url", PAGE, "t2")),
-        _END,
-    )
-    await think_loop.run_think(None, "morning", None, None)
+    ctx = ToolContext("automation", str(SID), "run-1", True)
+    held = await tools.execute_tool("ingest_url", PAGE, ctx)
+    assert held.status == "held"
+    tainted = await store.run_tainted("run-1", str(SID))
+    assert tainted is False
+    after = ToolContext("automation", str(SID), "run-1", True, tainted=tainted)
+    ran = await tools.execute_tool("fetch_url", PAGE, after)
+    assert ran.status == "success"
     assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
         ("ingest_url", "held"),
         ("fetch_url", "done"),
@@ -1454,8 +1480,8 @@ async def test_a_held_outside_read_does_not_taint_its_run(
 
 
 async def test_a_tainted_egress_call_is_held_and_recorded_tainted(gateway, memory_record):
-    """execute_tool holds a tainted think fetch_url; the row and the payload both say tainted."""
-    result = await tools.execute_tool("fetch_url", PAGE, _tainted("think"))
+    """execute_tool holds a tainted think web_search; the row and the payload both say tainted."""
+    result = await tools.execute_tool("web_search", SEARCH, _tainted("think"))
     assert result.status == "held"
     gateway.assert_not_awaited()
     [row] = memory_record.rows
@@ -1467,8 +1493,8 @@ async def test_a_tainted_egress_call_is_held_and_recorded_tainted(gateway, memor
 async def test_an_untainted_egress_read_runs_and_is_recorded_untainted(
     gateway, offline, memory_record
 ):
-    """An untainted think fetch_url runs, and its row says tainted false."""
-    result = await tools.execute_tool("fetch_url", PAGE, THINK)
+    """An untainted think web_search runs, and its row says tainted false."""
+    result = await tools.execute_tool("web_search", SEARCH, THINK)
     assert result.status == "success"
     assert [(r["status"], r["tainted"]) for r in memory_record.rows] == [("done", False)]
 
@@ -1760,7 +1786,7 @@ async def test_release_runs_a_tainted_held_call_under_its_taint(
     gateway, offline, memory_record, holds
 ):
     """Releasing a tainted hold runs it once, with the taint in its row and its pause approved."""
-    await tools.execute_tool("fetch_url", PAGE, _tainted("think"))
+    await tools.execute_tool("web_search", SEARCH, _tainted("think"))
     result = await _approve(memory_record, holds, _the_one_approval(memory_record))
     assert result.status == "success"
     gateway.assert_awaited_once()
@@ -1769,9 +1795,11 @@ async def test_release_runs_a_tainted_held_call_under_its_taint(
     assert (ran["status"], ran["decision"], ran["tainted"]) == ("done", "pause", True)
 
 
-async def test_release_of_a_payload_without_a_taint_runs_untainted(gateway, memory_record, holds):
+async def test_release_of_a_payload_without_a_taint_runs_untainted(
+    strict_line, gateway, memory_record, holds
+):
     """An approval payload from before taint existed releases as an untainted call."""
-    await tools.execute_tool("send_email", EMAIL, THINK)
+    await tools.execute_tool("create_file", FILE, THINK)
     approval_id = _the_one_approval(memory_record)
     memory_record.approvals[approval_id]["payload"].pop("tainted", None)
     result = await _approve(memory_record, holds, approval_id)
@@ -1783,18 +1811,18 @@ async def test_release_of_a_payload_without_a_taint_runs_untainted(gateway, memo
 async def test_a_think_taint_lasts_the_reading_run_and_the_next_two(
     think_env, gateway, offline, memory_record
 ):
-    """After a run that read email, the same context holds fetch_url in its next two runs."""
+    """After a run that read email, the same context holds web_search in its next two runs."""
     think_env(_reply("tool_use", _block("get_email", INBOX, "t1")), _END)
     await think_loop.run_think(None, "morning", None, None)
     for page in range(3):
-        fetch = _block("fetch_url", {"url": f"https://example.com/{page}"}, "t2")
-        think_env(_reply("tool_use", fetch), _END)
+        search = _block("web_search", {"query": f"q{page}"}, "t2")
+        think_env(_reply("tool_use", search), _END)
         await think_loop.run_think(None, "morning", None, None)
     assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
         ("get_email", "done"),
-        ("fetch_url", "held"),
-        ("fetch_url", "held"),
-        ("fetch_url", "done"),
+        ("web_search", "held"),
+        ("web_search", "held"),
+        ("web_search", "done"),
     ]
     assert len({r["run_id"] for r in memory_record.rows}) == 4
     assert len({r["session_id"] for r in memory_record.rows}) == 1
@@ -1803,16 +1831,16 @@ async def test_a_think_taint_lasts_the_reading_run_and_the_next_two(
 async def test_a_think_knowledge_base_read_taints_the_run(
     think_env, gateway, offline, memory_record
 ):
-    """After search_knowledge_base, a later fetch_url in the run is held."""
+    """After search_knowledge_base, a later web_search in the run is held."""
     think_env(
         _reply("tool_use", _block("search_knowledge_base", {"query": "q"}, "t1")),
-        _reply("tool_use", _block("fetch_url", PAGE, "t2")),
+        _reply("tool_use", _block("web_search", SEARCH, "t2")),
         _END,
     )
     await think_loop.run_think(None, "morning", None, None)
     assert [(r["tool"], r["status"]) for r in memory_record.rows] == [
         ("search_knowledge_base", "done"),
-        ("fetch_url", "held"),
+        ("web_search", "held"),
     ]
 
 
