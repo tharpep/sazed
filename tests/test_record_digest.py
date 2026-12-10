@@ -138,6 +138,16 @@ def test_migration_054_indexes_the_runs_by_session():
     )
 
 
+def test_migration_054_indexes_the_record_by_approval():
+    sql = _migration_054()
+
+    assert re.search(
+        r"CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+\w+\s+ON\s+change_record\s*\(\s*approval_id\s*\)",
+        sql,
+        re.IGNORECASE,
+    )
+
+
 def test_the_window_is_local_midnight_to_midnight(digest):
     now = datetime(2026, 12, 10, 3, 30, tzinfo=UTC)
 
@@ -221,6 +231,24 @@ def test_a_release_that_failed_reads_approved_failed(digest, release_status):
     [line] = _build(digest, [held, release]).lines
 
     assert (line.kind, line.outcome) == ("asked", "approved_failed")
+
+
+@pytest.mark.parametrize("newest_first", [True, False], ids=["newest-first", "oldest-first"])
+@pytest.mark.parametrize(
+    ("older", "newer", "outcome"),
+    [("failed", "done", "approved"), ("done", "interrupted", "approved_failed")],
+)
+def test_the_newest_release_row_decides_the_outcome(digest, older, newer, outcome, newest_first):
+    held = _row(10, status="released", approval_id="ap-1", tool="restart_container", at=START)
+    first = _row(11, status=older, approval_id="ap-1", tool="restart_container", at=NOON)
+    second = _row(
+        12, status=newer, approval_id="ap-1", tool="restart_container", at=NOON + timedelta(hours=1)
+    )
+    releases = [second, first] if newest_first else [first, second]
+
+    [line] = _build(digest, [*releases, held]).lines
+
+    assert (line.id, line.outcome) == ("record:10", outcome)
 
 
 @pytest.mark.parametrize("status", ["denied", "expired"])
@@ -455,6 +483,35 @@ async def test_marking_a_run_line_fine_updates_the_run(sql_log):
     assert sql_log.statements("update change_record") == []
 
 
+class OrphanPool:
+    """A pool whose update matches nothing and whose follow-up read finds an unmarked row."""
+
+    def __init__(self) -> None:
+        self.seen = {"status": "done", "verdict": None, "verdict_at": None}
+
+    async def fetchval(self, sql, *args):
+        return None
+
+    async def fetchrow(self, sql, *args):
+        return self.seen
+
+    async def fetch(self, sql, *args):
+        return [self.seen]
+
+
+@pytest.mark.parametrize(("kind", "key"), [("record", 5), ("run", RUN_ID)])
+async def test_an_update_that_matched_nothing_never_reads_back_as_already(monkeypatch, kind, key):
+    monkeypatch.setattr(store, "get_pool", lambda: OrphanPool())
+
+    assert await store.mark_fine(kind, key) == ("missing", None)
+
+
+def test_the_route_answers_404_not_500_when_the_update_lost_a_race(client, monkeypatch):
+    monkeypatch.setattr(store, "get_pool", lambda: OrphanPool())
+
+    assert client.post("/record/lines/record:5/fine").status_code == 404
+
+
 class MemoryFines:
     """store.mark_fine over a dict of the lines that exist, with the update's once-only rule."""
 
@@ -602,6 +659,17 @@ def test_marking_a_waiting_ask_is_a_409(client, fines):
 
 @pytest.mark.parametrize("line_id", ["foo:1", "record:x", "record:", "run:not-a-uuid", "812"])
 def test_a_line_id_of_another_shape_is_a_422(client, fines, line_id):
+    resp = client.post(f"/record/lines/{line_id}/fine")
+
+    assert resp.status_code == 422
+    assert fines.calls == []
+
+
+@pytest.mark.parametrize("line_id", ["record:1%0A", f"run:{RUN_ID}%0A"])
+def test_a_line_id_with_a_trailing_newline_is_a_422(client, fines, line_id):
+    fines.seed("record", 1)
+    fines.seed("run", RUN_ID)
+
     resp = client.post(f"/record/lines/{line_id}/fine")
 
     assert resp.status_code == 422

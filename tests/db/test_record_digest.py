@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from app.automations import store as automation_store
 from app.record import store as record_store
 
 pytestmark = pytest.mark.real_record
@@ -103,3 +104,52 @@ async def test_a_verdict_is_refused_for_chat_a_read_and_a_waiting_ask(pool):
     states = [(await record_store.mark_fine("record", row_id))[0] for row_id in (chat, read, held)]
 
     assert states == ["missing", "missing", "held"]
+
+
+async def test_a_record_row_is_marked_fine_only_once(pool):
+    row = await _row(pool, "automation", "create_task", "done")
+
+    first = await record_store.mark_fine("record", row)
+    again = await record_store.mark_fine("record", row)
+
+    assert (first[0], again[0]) == ("marked", "already")
+    assert first[1] is not None and first[1] == again[1]
+
+
+async def test_a_released_ask_whose_release_is_still_in_flight_is_held(pool):
+    approval = str(uuid.uuid4())
+    ask = await _row(pool, "automation", "restart_container", "released", approval=approval)
+    release = await _row(pool, "automation", "restart_container", "checked", approval=approval)
+
+    before = await record_store.mark_fine("record", ask)
+    await pool.execute("UPDATE change_record SET status = 'done' WHERE id = $1", release)
+    after = await record_store.mark_fine("record", ask)
+
+    assert before == ("held", None)
+    assert after[0] == "marked"
+
+
+async def test_reopening_a_held_call_clears_its_verdict(pool):
+    approval = str(uuid.uuid4())
+    ask = await _row(pool, "automation", "restart_container", "released", approval=approval)
+    await _row(pool, "automation", "restart_container", "done", approval=approval)
+    assert (await record_store.mark_fine("record", ask))[0] == "marked"
+
+    assert await record_store.reopen_held(approval)
+
+    row = await pool.fetchrow(
+        "SELECT status, verdict, verdict_at FROM change_record WHERE id = $1", ask
+    )
+    assert (row["status"], row["verdict"], row["verdict_at"]) == ("held", None, None)
+
+
+async def test_reopening_a_run_clears_its_verdict(pool):
+    run = await _automation_run(pool, "error")
+    assert (await record_store.mark_fine("run", run))[0] == "marked"
+
+    await automation_store.reopen_run(run)
+
+    row = await pool.fetchrow(
+        "SELECT status, verdict, verdict_at FROM automation_runs WHERE id = $1", run
+    )
+    assert (row["status"], row["verdict"], row["verdict_at"]) == ("running", None, None)
