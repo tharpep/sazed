@@ -12,3 +12,4 @@ class ToolContext:
     interactive: bool
     approval: str | None = None
     tainted: bool = False
+    releasing: bool = False

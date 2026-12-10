@@ -3529,10 +3529,10 @@ async def _hold(
 async def _refusal(
     name: str, args: dict[str, Any], ctx: ToolContext, decision: Decision
 ) -> str | None:
-    if decision.verdict == "allow":
-        return None
     if decision.verdict == "block":
         return f"Not run: {decision.reason}."
+    if decision.verdict == "allow" and not ctx.releasing:
+        return None
     if ctx.approval is None:
         return f"Not run: {name} needs Pryce's confirmation first."
     try:
@@ -3548,12 +3548,20 @@ async def _refusal(
 async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
     """Check, record and run one tool call; a paused call runs only on a valid approval."""
     if name not in _tool_index:
+        if ctx.releasing:
+            return _error_result(f"Unknown tool: {name}")
         return await _dispatch(name, args, ctx.actor)
     c = abilities.classification(name)
     decision = check_call(name, args, ctx)
     if ctx.tainted and name == "send_notification":
         args = downgrade_notification(args)
-    if decision.verdict == "allow" and c is not None and c.cls == "read" and not c.taints:
+    if (
+        decision.verdict == "allow"
+        and not ctx.releasing
+        and c is not None
+        and c.cls == "read"
+        and not c.taints
+    ):
         return await _dispatch(name, args, ctx.actor)
     if decision.verdict == "pause" and ctx.approval is None and not parks_in_chat(ctx):
         return await _hold(name, args, ctx, c, decision)

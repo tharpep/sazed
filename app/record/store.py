@@ -132,6 +132,17 @@ async def close_row(
         logger.warning("change_record row %s could not be closed", row_id, exc_info=True)
 
 
+async def sweep_interrupted(timeout_s: int) -> int:
+    """Close rows left 'checked' past the timeout as interrupted; returns how many."""
+    rows = await get_pool().fetch(
+        "UPDATE change_record SET status = 'interrupted', finished_at = now(),"
+        " result_summary = 'the process stopped before the call finished'"
+        " WHERE status = 'checked' AND at < now() - make_interval(secs => $1) RETURNING id",
+        float(timeout_s),
+    )
+    return len(rows)
+
+
 async def hold(
     ctx: ToolContext,
     tool: str,

@@ -1,13 +1,15 @@
-"""Every REAPER_INTERVAL_S, end silent jobs and dispatch tasks and alert on quiet sessions."""
+"""Every REAPER_INTERVAL_S, end silent jobs, tasks and stale records; alert on quiet sessions."""
 
 import asyncio
 import logging
 import time
 
+from app.agents import approvals
 from app.board import dispatch
 from app.config import settings
 from app.jobs import service, store
 from app.learning import service as learning
+from app.record import store as record_store
 from app.sessions import quiet
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,21 @@ async def reap_once() -> bool:
     except Exception:
         ok = False
         logger.exception("Reaping dispatch tasks failed")
+    try:
+        await record_store.sweep_interrupted(settings.change_record_timeout_s)
+    except Exception:
+        ok = False
+        logger.exception("Closing interrupted change records failed")
+    try:
+        await approvals.recover_stranded(settings.change_record_timeout_s)
+    except Exception:
+        ok = False
+        logger.exception("Recovering stranded approvals failed")
+    try:
+        await approvals.expire_old()
+    except Exception:
+        ok = False
+        logger.exception("Expiring held actions failed")
     try:
         await quiet.alert_once()
     except Exception:

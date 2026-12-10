@@ -14,6 +14,8 @@ from app.sessions import quiet
 
 JOB_ID = uuid.UUID("44444444-4444-4444-4444-444444444444")
 
+pytestmark = pytest.mark.usefixtures("no_record_sweeps")
+
 
 @pytest.fixture(autouse=True)
 def no_quiet_pass(monkeypatch):
