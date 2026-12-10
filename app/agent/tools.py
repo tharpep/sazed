@@ -3553,7 +3553,7 @@ async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> Too
         return await _dispatch(name, args, ctx.actor)
     c = abilities.classification(name)
     decision = check_call(name, args, ctx)
-    if ctx.tainted and name == "send_notification":
+    if ctx.tainted and not ctx.releasing and name == "send_notification":
         args = downgrade_notification(args)
     if (
         decision.verdict == "allow"
