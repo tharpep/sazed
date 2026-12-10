@@ -464,6 +464,36 @@ async def test_an_approved_held_pushover_posts_notify_with_its_kind_and_refs(
     assert posted["refs"] == {"automation": str(AUTO)}
 
 
+async def test_a_held_pushover_from_a_tainted_run_releases_once_with_its_kind_and_refs(
+    run, memory_record, monkeypatch
+):
+    """A tainted run's Pushover was downgraded when held, so its release matches the approval
+    and posts kind and refs as fields."""
+    _hold(monkeypatch, ["send_notification"])
+    run_id = uuid.uuid4()
+    await _taint(run_id)
+    await run.go(PROMPT, PUSHOVER, run_id=run_id, text="See https://example.com")
+    [(approval_id, approval)] = memory_record.approvals.items()
+    approval["status"] = "approved"
+    monkeypatch.setattr(tools, "get_client", lambda: ReleaseClient(run.wire))
+    ctx = ToolContext(
+        "automation",
+        str(SID),
+        str(run_id),
+        False,
+        approval=approval_id,
+        tainted=True,
+        releasing=True,
+    )
+    result = await tools.execute_tool("send_notification", approval["payload"]["args"], ctx)
+    assert result.status == "success"
+    assert memory_record.approvals[approval_id]["consumed"] is True
+    [posted] = run.wire.sent("/notify")
+    assert posted["kind"] == "routine"
+    assert posted["refs"] == {"automation": str(AUTO)}
+    assert "hxxps://example.com" in posted["message"]
+
+
 class ReleaseClient:
     """The client tools.execute_tool dispatches through, forwarding each request to the wire."""
 
