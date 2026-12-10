@@ -17,10 +17,9 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
-
 from app import spend_alert
-from app.automations import store
+from app.agent.context import ToolContext
+from app.automations import gate, store
 from app.config import settings
 from app.http_client import get_client as get_http_client
 from app.notices import NoticeKind, notify_simple
@@ -104,16 +103,20 @@ async def _execute(
             notify_text, notify_refs = outcome.notify_text, outcome.notify_refs
             session_id = None
         else:
-            status, text = await _run_gateway_call(automation["action"])
+            status, text = await gate.gateway_call(automation["action"], run_id, _run_gateway_call)
             session_id = None
         refs = {**(notify_refs or {}), "automation": str(automation["id"])}
         delivered: list[str] = []
         if status in ("success", "needs_approval"):
+            tainted = bool(outputs) and await record_store.run_tainted(
+                str(run_id), None if session_id is None else str(session_id)
+            )
             delivered = await _deliver(
                 name,
                 outputs,
                 text,
                 refs,
+                ctx=gate.context(run_id, session_id, tainted),
                 needs_approval=status == "needs_approval",
                 notify_text=notify_text,
             )
@@ -314,6 +317,7 @@ async def _deliver(
     outputs: dict,
     text: str,
     refs: dict[str, str],
+    ctx: ToolContext,
     needs_approval: bool,
     notify_text: str | None = None,
 ) -> list[str]:
@@ -325,26 +329,18 @@ async def _deliver(
         if needs_approval:
             title = f"Needs approval: {title}"
         kind: NoticeKind = "permission" if needs_approval else "routine"
-        if await notify_simple(kind, title, notify_text or _plain(text), refs):
+        if await gate.send_pushover(ctx, kind, title, notify_text or _plain(text), refs):
             delivered.append("pushover")
     if journal := outputs.get("journal"):
-        try:
-            resp = await get_http_client().post(
-                f"{settings.gateway_url}/journal/entries",
-                json={
-                    "category": journal.get("category", "personal"),
-                    "subcategory": journal.get("subcategory", "Automations"),
-                    "title": name,
-                    "body": text,
-                    "tags": ["automation"],
-                },
-                headers={"X-API-Key": settings.gateway_api_key},
-                timeout=30.0,
-            )
-            if resp.is_success:
-                delivered.append("journal")
-        except httpx.HTTPError:
-            logger.warning("Journal delivery failed", exc_info=True)
+        entry = {
+            "category": journal.get("category", "personal"),
+            "subcategory": journal.get("subcategory", "Automations"),
+            "title": name,
+            "body": text,
+            "tags": ["automation"],
+        }
+        if await gate.write_journal(ctx, entry):
+            delivered.append("journal")
     return delivered
 
 
