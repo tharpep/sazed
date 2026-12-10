@@ -13,7 +13,7 @@ from app.record import digest, store
 
 router = APIRouter()
 
-LINE_ID = re.compile(r"^(?:record:(?P<record>\d{1,18})|run:(?P<run>[0-9a-fA-F-]{36}))$")
+LINE_ID = re.compile(r"record:(?P<record>\d{1,18})|run:(?P<run>[0-9a-fA-F-]{36})")
 
 
 class FineOut(BaseModel):
@@ -35,7 +35,7 @@ async def get_digest(days: int = Query(1, ge=1, le=7)) -> digest.Digest:
 
 
 def _parse(line_id: str) -> tuple[Literal["record", "run"], int | uuid.UUID]:
-    found = LINE_ID.match(line_id)
+    found = LINE_ID.fullmatch(line_id)
     try:
         if found and found["record"]:
             return "record", int(found["record"])

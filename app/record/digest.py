@@ -133,11 +133,11 @@ def build(
     timezone: str,
 ) -> Digest:
     """Shape fetched rows into lines, pairing release rows with asks and folding failed runs."""
-    releases = {
-        r["approval_id"]: r["status"]
-        for r in records
-        if r["approval_id"] and r["status"] in {"done", *FAILED}
-    }
+    settling = sorted(
+        (r for r in records if r["approval_id"] and r["status"] in {"done", *FAILED}),
+        key=lambda r: r["at"],
+    )
+    releases = {r["approval_id"]: r["status"] for r in settling}
     run_ids = {str(run["id"]) for run in runs}
     lines = [
         line
