@@ -37,6 +37,7 @@ OTHER_AUTOMATIONS = [
     ToolContext(actor="automation", session_id=None, run_id="run-1", interactive=False),
     ToolContext(actor="automation", session_id="s-1", run_id=None, interactive=False),
     ToolContext(actor="automation", session_id=None, run_id=None, interactive=True),
+    ToolContext(actor="automation", session_id=None, run_id=None, interactive=False),
 ]
 
 
@@ -209,7 +210,15 @@ def test_the_notes_filer_is_the_automation_context_the_service_exposes():
 @pytest.mark.parametrize(
     "ctx",
     [CHAT, replace(CHAT, interactive=False), THINK, *OTHER_AUTOMATIONS],
-    ids=["chat", "chat-quiet", "think", "automation-run", "automation-session", "automation-live"],
+    ids=[
+        "chat",
+        "chat-quiet",
+        "think",
+        "automation-run",
+        "automation-session",
+        "automation-live",
+        "automation-bare",
+    ],
 )
 def test_only_the_filer_may_call_the_filing_tool(monkeypatch, ctx, strict_on):
     """check_call blocks vault_file_note for chat, think and any automation but the filer's."""

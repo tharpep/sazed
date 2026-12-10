@@ -20,7 +20,7 @@ class ToolContext:
 
 FILING_TOOL = "vault_file_note"
 FILER_ONLY_TOOLS = frozenset({FILING_TOOL})
-FILER = ToolContext(actor="automation", session_id=None, run_id=None, interactive=False)
+FILER = ToolContext(actor="automation", session_id=None, run_id="notes-filer", interactive=False)
 
 
 def is_filer(ctx: ToolContext) -> bool:
