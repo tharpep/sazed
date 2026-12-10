@@ -17,6 +17,7 @@ from app.agent.context import ToolContext
 from app.agents import approvals
 from app.automations import runner
 from app.automations import store as run_store
+from app.config import settings
 from app.policy import Decision
 from app.record import store
 from app.routers import approvals as approvals_router
@@ -25,6 +26,7 @@ from tests.test_change_record import _http
 pytestmark = pytest.mark.real_record
 
 EMAIL = {"to": "a@example.com", "subject": "hi", "body": "hi"}
+FILE = {"name": "n.md", "content": "x"}
 PAUSE = Decision("pause", "send_email needs confirmation")
 
 
@@ -353,6 +355,12 @@ def gateway(monkeypatch):
     tools.clear_tool_cache()
 
 
+@pytest.fixture
+def strict_line(monkeypatch):
+    """With the strict flag on, think's create_file is a pause: the held call a think test needs."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
+
+
 @pytest_asyncio.fixture
 async def client(pool):
     app = FastAPI()
@@ -362,11 +370,13 @@ async def client(pool):
         yield http
 
 
-async def _held_by_the_tool(pool, session_id: str, actor: str = "automation", args=EMAIL) -> str:
+async def _held_by_the_tool(
+    pool, session_id: str, actor: str = "automation", args=EMAIL, tool: str = "send_email"
+) -> str:
     ctx = ToolContext(
         actor, session_id, None if actor == "automation" else "run-1", actor != "think"
     )
-    result = await tools.execute_tool("send_email", args, ctx)
+    result = await tools.execute_tool(tool, args, ctx)
     assert result.status == "held", result.content
     return re.search(r"approval ([0-9a-f-]{36})", result.content).group(1)
 
@@ -429,10 +439,12 @@ async def test_an_approve_whose_release_is_refused_leaves_the_action_waiting_and
     ids=["big float", "negative zero", "nul"],
 )
 async def test_a_held_action_whose_args_change_in_jsonb_still_releases(
-    pool, client, gateway, extra
+    strict_line, pool, client, gateway, extra
 ):
     session_id = await _session(pool)
-    approval_id = await _held_by_the_tool(pool, session_id, "think", {**EMAIL, **extra})
+    approval_id = await _held_by_the_tool(
+        pool, session_id, "think", {**FILE, **extra}, "create_file"
+    )
 
     response = await client.post(f"/approvals/{approval_id}/approve")
 
@@ -491,9 +503,11 @@ async def test_a_run_approved_before_its_runner_records_needs_approval_ends_succ
 
 
 @pytest.mark.parametrize("case", ["session", "actor"])
-async def test_consume_approval_refuses_a_call_from_another_session_or_actor(pool, gateway, case):
+async def test_consume_approval_refuses_a_call_from_another_session_or_actor(
+    strict_line, pool, gateway, case
+):
     session_id = await _session(pool)
-    approval_id = await _held_by_the_tool(pool, session_id, "think")
+    approval_id = await _held_by_the_tool(pool, session_id, "think", FILE, "create_file")
     await pool.execute(
         "UPDATE approvals SET status = 'approved' WHERE id = $1", uuid.UUID(approval_id)
     )
@@ -502,22 +516,24 @@ async def test_consume_approval_refuses_a_call_from_another_session_or_actor(poo
         "actor": ToolContext("automation", session_id, None, True, approval=approval_id),
     }[case]
 
-    result = await tools.execute_tool("send_email", EMAIL, asker)
+    result = await tools.execute_tool("create_file", FILE, asker)
 
     assert result.status == "error" and result.content.startswith("Not run")
     gateway.assert_not_awaited()
     assert (await _approval(pool, approval_id))["consumed_at"] is None
 
 
-async def test_consume_approval_accepts_the_session_and_actor_that_were_held(pool, gateway):
+async def test_consume_approval_accepts_the_session_and_actor_that_were_held(
+    strict_line, pool, gateway
+):
     session_id = await _session(pool)
-    approval_id = await _held_by_the_tool(pool, session_id, "think")
+    approval_id = await _held_by_the_tool(pool, session_id, "think", FILE, "create_file")
     await pool.execute(
         "UPDATE approvals SET status = 'approved' WHERE id = $1", uuid.UUID(approval_id)
     )
     asker = ToolContext("think", session_id, "run-1", False, approval=approval_id)
 
-    result = await tools.execute_tool("send_email", EMAIL, asker)
+    result = await tools.execute_tool("create_file", FILE, asker)
 
     assert result.status == "success"
     assert (await _approval(pool, approval_id))["consumed_at"] is not None
