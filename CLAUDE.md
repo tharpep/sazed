@@ -174,6 +174,7 @@ app/
     sessions.py        — POST /sessions/events (hooks), GET /sessions, GET /sessions/{id}
     notes.py           — POST /notes/filer/try (dry run of the notes filer), POST /notes/file, POST /notes/sweep
     devices.py         — POST /devices/register, GET /devices, POST /devices/{id}/approve, POST /devices/{id}/send, WS /devices/socket (device token)
+    record.py          — GET /record/digest, POST /record/lines/{id}/fine
   notes/               — Notes filer: filer.py (file_text), filing.py (Filing, FilerUsage, FilerError), prompt.py, client.py (gateway vault routes, NotesError), service.py (file_note, sweep_once), sweep.py (background sweep), tools.py (chat's notes read tools)
   sessions/            — Claude Code sessions from hooks: service.py (ingest, card links, reads), store.py (SQL)
   devices/             — Device presence and commands: service.py (tokens, online, frame rules, timers, sends), store.py (SQL), live.py (the device_command listener), tools.py (chat's `devices` and `send_to_device` tools)

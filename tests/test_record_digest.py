@@ -1,6 +1,5 @@
 """Card e0672284: the daily digest of what Sazed did on its own, built from the change record."""
 
-import importlib
 import re
 import uuid
 from contextlib import asynccontextmanager
@@ -14,7 +13,9 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.dependencies import verify_api_key
 from app.migrations import _discover
+from app.record import digest as digest_module
 from app.record import store
+from app.routers import record as record_router
 
 ET = ZoneInfo("America/New_York")
 START = datetime(2026, 12, 9, 5, tzinfo=UTC)
@@ -36,19 +37,9 @@ LINE_KEYS = {
 }
 
 
-class _Unbuilt:
-    """A module imported at first use, so a missing one fails the test that needs it."""
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-
-    def __getattr__(self, attr):
-        return getattr(importlib.import_module(self._name), attr)
-
-
 @pytest.fixture
 def digest():
-    return _Unbuilt("app.record.digest")
+    return digest_module
 
 
 def _migration_054() -> str:
@@ -538,36 +529,19 @@ class MemoryFines:
 @pytest.fixture
 def fines(monkeypatch) -> MemoryFines:
     memory = MemoryFines()
-    monkeypatch.setattr(store, "mark_fine", memory.mark_fine, raising=False)
+    monkeypatch.setattr(store, "mark_fine", memory.mark_fine)
     return memory
-
-
-class _Client:
-    """The record router behind the api key, mounted at first request."""
-
-    def __init__(self) -> None:
-        self._client: TestClient | None = None
-
-    def _mounted(self) -> TestClient:
-        if self._client is None:
-            api = FastAPI()
-            router = importlib.import_module("app.routers.record").router
-            api.include_router(router, prefix="/record", dependencies=[Depends(verify_api_key)])
-            self._client = TestClient(api)
-        return self._client
-
-    def get(self, *args, **kwargs):
-        return self._mounted().get(*args, **kwargs)
-
-    def post(self, *args, **kwargs):
-        return self._mounted().post(*args, **kwargs)
 
 
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(settings, "api_key", "")
     monkeypatch.setattr(settings, "spend_alert_timezone", "America/New_York")
-    return _Client()
+    api = FastAPI()
+    api.include_router(
+        record_router.router, prefix="/record", dependencies=[Depends(verify_api_key)]
+    )
+    return TestClient(api)
 
 
 @pytest.fixture
@@ -582,8 +556,8 @@ def reads(monkeypatch) -> dict:
     async def runs(start, end):
         return seen["runs"]
 
-    monkeypatch.setattr(store, "digest_records", records, raising=False)
-    monkeypatch.setattr(store, "digest_runs", runs, raising=False)
+    monkeypatch.setattr(store, "digest_records", records)
+    monkeypatch.setattr(store, "digest_runs", runs)
     return seen
 
 
