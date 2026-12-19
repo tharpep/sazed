@@ -52,3 +52,16 @@ async def test_held_count_reads_only_open_held_actions(monkeypatch):
     assert "kind = 'held_action'" in held
     assert "status = 'pending'" in held
     assert "expires_at > NOW()" in held
+
+
+async def test_open_approvals_count_every_kind_until_expiry(monkeypatch):
+    pool = FakePool()
+    monkeypatch.setattr(service, "get_pool", lambda: pool)
+
+    await service.summary()
+
+    (sql,) = pool.fetchrow_sql
+    flat = " ".join(sql.split())
+    open_ = flat[flat.index("AS confirmations_pending") : flat.index("AS approvals_open")]
+    assert "expires_at > NOW()" in open_
+    assert "kind =" not in open_
