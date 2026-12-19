@@ -166,6 +166,17 @@ async def events(session_id: str) -> list[dict[str, Any]]:
     return [dict(r) for r in rows]
 
 
+async def events_since(session_ids: list[str], since: float) -> list[dict[str, Any]]:
+    """The (session_id, ts) of each step these sessions logged since `since`, epoch seconds."""
+    rows = await get_pool().fetch(
+        "SELECT session_id, ts FROM agent_session_events"
+        " WHERE session_id = ANY($1::text[]) AND ts >= $2",
+        session_ids,
+        since,
+    )
+    return [dict(r) for r in rows]
+
+
 async def last_heard_at() -> datetime | None:
     return await get_pool().fetchval("SELECT MAX(last_heard_at) FROM agent_sessions")
 

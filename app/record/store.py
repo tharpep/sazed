@@ -291,6 +291,24 @@ async def held_filing(path: str) -> str | None:
     return None if approval_id is None else str(approval_id)
 
 
+async def pending_held() -> list[dict[str, Any]]:
+    """Each pending, unexpired held action: its id, title and when it was held, oldest first."""
+    rows = await get_pool().fetch(
+        "SELECT id::text AS id, title, created_at FROM approvals"
+        " WHERE kind = 'held_action' AND status = 'pending' AND expires_at > now()"
+        " ORDER BY created_at"
+    )
+    return [dict(r) for r in rows]
+
+
+async def confirmations_pending() -> int:
+    """The chat confirmations that still wait for a yes, by the ten-minute window chat applies."""
+    return await get_pool().fetchval(
+        "SELECT count(*) FROM pending_actions"
+        " WHERE status = 'pending' AND created_at > now() - INTERVAL '10 minutes'"
+    )
+
+
 async def held_count(session_id: str) -> int:
     """The held actions of one session that still wait for Pryce."""
     return await get_pool().fetchval(
