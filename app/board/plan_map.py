@@ -10,6 +10,7 @@ MAX_LANES = 8
 MAX_STOPS = 80
 MAX_EDGES = 120
 MAX_BYTES = 64 * 1024
+MAX_DEPTH = 16
 TEXT_LIMITS = {"title": 60, "sub": 80, "note": 300}
 STATUSES = ("done", "needs_me", "in_flight", "blocked", "next", "planned", "dropped")
 DROPPED = ("dismissed", "stale")
@@ -105,6 +106,8 @@ def validate(m: Any) -> None:
     """Raise MapError (422) unless `m` is a map: its shape, ids, links and limits."""
     if not isinstance(m, dict) or any(key not in m for key in _PARTS):
         raise _fail("a map is an object with lanes, stops and edges")
+    if _too_deep(m):
+        raise _fail(f"a map nests more than {MAX_DEPTH} levels deep")
     if _RESERVED & set(m):
         raise _fail(f"a map can't carry {sorted(_RESERVED & set(m))[0]!r}; the board sets it")
     if not all(isinstance(m[key], list) for key in _PARTS):
@@ -126,8 +129,25 @@ def validate(m: Any) -> None:
         pairs.add((edge["from"], edge["to"]))
     if len(pairs) != len(m["edges"]):
         raise _fail("two edges join the same stops")
-    if len(json.dumps(m).encode()) > MAX_BYTES:
+    try:
+        size = len(json.dumps(m, allow_nan=False).encode())
+    except ValueError:
+        raise _fail("a map can't hold NaN or Infinity") from None
+    if size > MAX_BYTES:
         raise _fail(f"a map is at most {MAX_BYTES // 1024} KiB; this one is bigger")
+
+
+def _too_deep(value: Any) -> bool:
+    """Whether lists and objects nest past MAX_DEPTH, checked without recursion."""
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            if depth > MAX_DEPTH:
+                return True
+            children = item.values() if isinstance(item, dict) else item
+            stack.extend((child, depth + 1) for child in children)
+    return False
 
 
 def _merge(target: dict[str, Any], fields: Any, kind: str) -> None:
@@ -235,6 +255,8 @@ def apply(current: dict[str, Any] | None, ops: list[dict[str, Any]], reason: str
     """The map after `ops` applied in order, all or nothing; MapError for a bad or empty result."""
     if not isinstance(ops, list) or not ops:
         raise _fail("send at least one op")
+    if _too_deep(ops):
+        raise _fail(f"ops nest more than {MAX_DEPTH} levels deep")
     work = copy.deepcopy(current)
     for op in ops:
         kind = op.get("op") if isinstance(op, dict) else None

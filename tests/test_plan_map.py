@@ -890,3 +890,30 @@ def test_resolve_keeps_extra_fields_on_every_level():
     assert out["edges"] == m["edges"]
     assert out["stops"][0]["pos"] == {"x": 1, "y": [2, 3]}
     assert out["stops"][1]["tags"] == ["a", "b"]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_an_extra_field_holding_nan_or_infinity_is_refused(value):
+    assert "NaN" in str(invalid(with_stop(weight=value)))
+
+
+def nested(depth: int) -> dict:
+    value: dict = {}
+    for _ in range(depth):
+        value = {"x": value}
+    return value
+
+
+def test_extra_fields_may_nest_a_few_levels():
+    plan_map.validate(with_stop(meta=nested(5)))
+
+
+def test_an_extra_field_nested_past_the_limit_is_refused_not_a_crash():
+    assert "deep" in str(invalid(with_stop(meta=nested(500))))
+
+
+def test_ops_nested_past_the_limit_are_refused_before_they_are_copied():
+    op = {"op": "put_stop", "stop": {"id": "extra", "lane": "here", "meta": nested(2000)}}
+    with pytest.raises(MapError) as caught:
+        plan_map.apply(base(), [op], "deep")
+    assert caught.value.status == 422
