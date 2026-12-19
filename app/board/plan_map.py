@@ -15,13 +15,9 @@ STATUSES = ("done", "needs_me", "in_flight", "blocked", "next", "planned", "drop
 DROPPED = ("dismissed", "stale")
 
 _ID = re.compile(r"[a-z0-9-]{1,40}")
-_HEADING_ID = re.compile(r"[a-z0-9-]{1,60}")
-_KEYS = {
-    "map": {"lanes", "stops", "edges"},
-    "lane": {"id", "name", "sub"},
-    "stop": {"id", "lane", "title", "sub", "note", "links", "status"},
-    "edge": {"from", "to", "label"},
-}
+_HEADING_ID = re.compile(r"[a-z0-9-]{1,64}")
+_PARTS = ("lanes", "stops", "edges")
+_RESERVED = {"resolved", "problems"}
 _REWRITE = "rewrite:"
 
 
@@ -53,9 +49,8 @@ def _id(value: Any, what: str) -> str:
 def _item(value: Any, kind: str) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise _fail(f"a {kind} must be an object")
-    extra = set(value) - _KEYS[kind]
-    if extra:
-        raise _fail(f"a {kind} has no field {sorted(extra)[0]!r}")
+    if kind == "stop" and _RESERVED & set(value):
+        raise _fail(f"a stop can't carry {sorted(_RESERVED & set(value))[0]!r}; the board sets it")
     return value
 
 
@@ -87,8 +82,9 @@ def _lanes(lanes: list[Any]) -> set[str]:
 def _stop(stop: Any, lane_ids: set[str]) -> str:
     stop = _item(stop, "stop")
     sid = _id(stop.get("id"), "stop")
-    if stop.get("lane") not in lane_ids:
-        raise _fail(f"stop {sid!r} is in lane {stop.get('lane')!r}, which does not exist")
+    lane = stop.get("lane")
+    if not isinstance(lane, str) or lane not in lane_ids:
+        raise _fail(f"stop {sid!r} is in lane {lane!r}, which does not exist")
     _text(stop.get("title"), f"stop {sid!r} title", TEXT_LIMITS["title"], required=True)
     for field in ("sub", "note"):
         _text(stop.get(field, ""), f"stop {sid!r} {field}", TEXT_LIMITS[field])
@@ -107,9 +103,11 @@ def _stop(stop: Any, lane_ids: set[str]) -> str:
 
 def validate(m: Any) -> None:
     """Raise MapError (422) unless `m` is a map: its shape, ids, links and limits."""
-    if not isinstance(m, dict) or set(m) - _KEYS["map"] or _KEYS["map"] - set(m):
-        raise _fail("a map is an object with lanes, stops and edges, and nothing else")
-    if not all(isinstance(m[key], list) for key in _KEYS["map"]):
+    if not isinstance(m, dict) or any(key not in m for key in _PARTS):
+        raise _fail("a map is an object with lanes, stops and edges")
+    if _RESERVED & set(m):
+        raise _fail(f"a map can't carry {sorted(_RESERVED & set(m))[0]!r}; the board sets it")
+    if not all(isinstance(m[key], list) for key in _PARTS):
         raise _fail("lanes, stops and edges must each be a list")
     for key, limit in (("lanes", MAX_LANES), ("stops", MAX_STOPS), ("edges", MAX_EDGES)):
         if len(m[key]) > limit:
@@ -179,7 +177,7 @@ def _put_edge(m: dict[str, Any], op: dict[str, Any]) -> None:
         raise _fail("put_edge needs an edge")
     stops = {s["id"] for s in m["stops"]}
     for end in ("from", "to"):
-        if fields.get(end) not in stops:
+        if not isinstance(fields.get(end), str) or fields[end] not in stops:
             raise _fail(f"no stop {fields.get(end)!r} for an edge to join")
     for edge in m["edges"]:
         if (edge["from"], edge["to"]) == (fields["from"], fields["to"]):
@@ -188,6 +186,21 @@ def _put_edge(m: dict[str, Any], op: dict[str, Any]) -> None:
     edge = {}
     _merge(edge, fields, "edge")
     m["edges"].append(edge)
+
+
+def _shape(m: Any) -> dict[str, Any]:
+    """`m` as a dict of lanes, stops and edges that the ops can walk, or a 422."""
+    if not isinstance(m, dict) or not all(isinstance(m.get(key), list) for key in _PARTS):
+        raise _fail("this map is malformed; replace it with put_map")
+    for key in ("lanes", "stops"):
+        if not all(isinstance(i, dict) and isinstance(i.get("id"), str) for i in m[key]):
+            raise _fail(f"every {key[:-1]} needs an id; replace the map with put_map")
+    for edge in m["edges"]:
+        if not isinstance(edge, dict) or not all(
+            isinstance(edge.get(e), str) for e in ("from", "to")
+        ):
+            raise _fail("every edge needs a from and a to; replace the map with put_map")
+    return m
 
 
 def _remove(m: dict[str, Any], op: dict[str, Any]) -> None:
@@ -209,6 +222,15 @@ def _remove(m: dict[str, Any], op: dict[str, Any]) -> None:
         raise _fail(f"no stop, lane or edge {target!r} to remove")
 
 
+def _stop_ids(m: dict[str, Any]) -> set[str]:
+    stops = m.get("stops")
+    return (
+        {s["id"] for s in stops if isinstance(s, dict) and "id" in s}
+        if isinstance(stops, list)
+        else set()
+    )
+
+
 def apply(current: dict[str, Any] | None, ops: list[dict[str, Any]], reason: str) -> dict[str, Any]:
     """The map after `ops` applied in order, all or nothing; MapError for a bad or empty result."""
     if not isinstance(ops, list) or not ops:
@@ -221,8 +243,7 @@ def apply(current: dict[str, Any] | None, ops: list[dict[str, Any]], reason: str
             continue
         if work is None:
             raise _fail("this plan has no map yet; start with put_map")
-        if not isinstance(work.get("stops"), list) or not isinstance(work.get("lanes"), list):
-            raise _fail("this plan's map is malformed; replace it with put_map")
+        work = _shape(work)
         if kind == "put_lane":
             _put(work, op, "lane", "lanes")
         elif kind == "put_stop":
@@ -238,8 +259,8 @@ def apply(current: dict[str, Any] | None, ops: list[dict[str, Any]], reason: str
     if work == current:
         raise _fail("nothing changed")
     if current:
-        before = {s["id"] for s in current["stops"]}
-        lost = before - {s["id"] for s in work["stops"]}
+        before = _stop_ids(current)
+        lost = before - _stop_ids(work)
         if len(lost) * 2 > len(before) and not reason.lower().startswith(_REWRITE):
             raise _fail(
                 f"this removes {len(lost)} of {len(before)} stops; "

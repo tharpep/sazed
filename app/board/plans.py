@@ -286,17 +286,24 @@ async def _resolved(
         return None
     m = json.loads(stored)
     seen = {c["id"] for c in cards}
+    links = [link for stop in m["stops"] for link in stop.get("links", [])]
     missing = {
         uuid.UUID(link.removeprefix("item:"))
-        for stop in m["stops"]
-        for link in stop.get("links", [])
+        for link in links
         if link.startswith("item:") and link not in seen
     }
-    if missing:
+    linked = sorted(
+        {link.removeprefix("section:") for link in links if link.startswith("section:")}
+    )
+    if missing or linked:
         rows = await get_pool().fetch(
             "SELECT id, title, status, plan_id, plan_section FROM backlog_items "
-            "WHERE id = ANY($1::uuid[]) AND status = ANY($2::text[])",
+            "WHERE (id = ANY($1::uuid[]) "
+            "OR (plan_id = $2::uuid AND plan_section = ANY($3::text[]))) "
+            "AND status = ANY($4::text[])",
             list(missing),
+            uuid.UUID(plan),
+            linked,
             list(store.OFF_BOARD),
         )
         cards = cards + [
@@ -345,6 +352,8 @@ async def _check_links(new: dict[str, Any], old: dict[str, Any] | None, body: st
         if link.startswith("section:") and link.removeprefix("section:") not in sections:
             raise MapError(f"no section {link.removeprefix('section:')!r} in this plan")
     cards = [uuid.UUID(link.removeprefix("item:")) for link in added if link.startswith("item:")]
+    if not cards:
+        return
     found = await get_pool().fetch("SELECT id FROM backlog_items WHERE id = ANY($1::uuid[])", cards)
     gone = set(cards) - {r["id"] for r in found}
     if gone:
