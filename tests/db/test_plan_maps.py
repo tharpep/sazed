@@ -12,11 +12,11 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from app.board.plan_map import MapError
 from fastapi import FastAPI
 
 from app.backlog import store as backlog
 from app.board import events, plan_map, plans, projects
+from app.board.plan_map import MapError
 from app.routers import board as router
 
 SLUG = "p31"
@@ -440,21 +440,104 @@ async def test_a_body_save_after_a_patch_is_activity_again(db):
 
 
 async def test_filing_and_saving_never_resolve_a_map(db, monkeypatch):
+    await make()
+    await patch(expected=1)
+
     def boom(*args, **kwargs):
         raise AssertionError("get_plan, save, create and update must not resolve the map")
 
     monkeypatch.setattr(plan_map, "resolve", boom)
+    with pytest.raises(AssertionError, match="must not resolve"):
+        await plans.get_map(SLUG)
+
+    created = await plans.create(
+        slug="other", title="Other", body=BODY, author="pryce", reason="first draft"
+    )
+    saved = await plans.save(
+        SLUG,
+        body=BODY.replace("Wire both parts", "Wire the parts"),
+        author="pryce",
+        reason="tweak",
+        expected_version=2,
+    )
+    updated = await plans.update(SLUG, title="Maps again")
+    got = await plans.get_plan(SLUG)
+    await plans.list_plans()
+    for result in (created, saved, updated, got):
+        assert "map" not in result
+    assert got["version"] == 3
+
+
+@pytest.mark.parametrize(
+    ("raw", "status"), [("dismissed", "dropped"), ("stale", "dropped"), ("parked", "planned")]
+)
+async def test_a_section_whose_only_card_is_off_the_board_reads_that_cards_status(db, raw, status):
     await make()
-    await plans.get_plan(SLUG)
+    pid = await plans.plan_id(SLUG)
+    await _card(db, raw, plan_id=pid, plan_section="step-1", plan_version=1)
+    await patch(expected=1)
+    for read in (await plans.get_map(SLUG), await plans.read_plan(SLUG)):
+        stop = next(s for s in read["map"]["stops"] if s["id"] == "one")
+        assert (stop["resolved"]["status"], stop["resolved"]["by_hand"]) == (status, False)
+        assert "no cards yet" not in json.dumps(stop["resolved"])
+
+
+async def test_a_section_with_one_live_card_and_one_dismissed_counts_only_the_live_one(db):
+    await make()
+    pid = await plans.plan_id(SLUG)
+    await _card(db, "new", plan_id=pid, plan_section="step-1", plan_version=1)
+    await _card(db, "dismissed", plan_id=pid, plan_section="step-1", plan_version=1)
+    await patch(expected=1)
+    stop = next(s for s in (await plans.get_map(SLUG))["map"]["stops"] if s["id"] == "one")
+    assert stop["resolved"]["progress"] == {"done": 0, "total": 1}
+    assert stop["resolved"]["status"] == "planned"
+
+
+EXTRAS = {
+    "lanes": [{"id": "main", "name": "Main", "sub": "", "colour": "teal"}],
+    "stops": [
+        {"id": "one", "lane": "main", "title": "One", "links": ["section:step-1"], "pos": {"x": 1}},
+        {"id": "two", "lane": "main", "title": "Two", "status": "next", "tags": ["a"]},
+    ],
+    "edges": [{"from": "one", "to": "two", "style": "dashed"}],
+    "theme": {"dark": True},
+}
+
+
+async def test_extra_fields_are_stored_as_written_read_back_resolved_and_carried_by_a_body_save(db):
+    await make()
+    await patch([{"op": "put_map", "map": EXTRAS}], expected=1)
+    [_, v2] = await stored(db)
+    assert v2["map"] == EXTRAS
+    read = (await plans.get_map(SLUG))["map"]
+    assert read["theme"] == {"dark": True}
+    assert read["lanes"] == EXTRAS["lanes"]
+    assert read["edges"] == EXTRAS["edges"]
+    assert [(s.get("pos"), s.get("tags")) for s in read["stops"]] == [
+        ({"x": 1}, None),
+        (None, ["a"]),
+    ]
     await plans.save(
         SLUG,
         body=BODY.replace("Wire both parts", "Wire the parts"),
         author="pryce",
         reason="tweak",
+        expected_version=2,
     )
-    await plans.update(SLUG, title="Maps again")
-    await plans.list_plans()
-    assert "map" not in await plans.get_plan(SLUG)
+    *_, v3 = await stored(db)
+    assert v3["map"] == EXTRAS
+
+
+async def test_a_stored_map_never_holds_resolved_or_problems(db):
+    await make()
+    await patch(expected=1)
+    read = (await plans.get_map(SLUG))["map"]
+    with pytest.raises(MapError) as caught:
+        await patch([{"op": "put_map", "map": read}], expected=2, reason="rewrite: echo the read")
+    assert caught.value.status == 422
+    [*_, last] = await stored(db)
+    assert "problems" not in last["map"]
+    assert all("resolved" not in stop for stop in last["map"]["stops"])
 
 
 @pytest.fixture

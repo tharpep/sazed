@@ -12,9 +12,9 @@ import json
 import uuid
 
 import pytest
-from app.board.plan_map import MapError
 
-from app.board import plan_map
+from app.board import plan_map, plan_text
+from app.board.plan_map import MapError
 
 PLAN = "11111111-0000-0000-0000-000000000001"
 OTHER_PLAN = "11111111-0000-0000-0000-000000000002"
@@ -673,3 +673,220 @@ def test_a_resolved_map_is_the_input_with_resolved_and_problems_added():
     for s in stripped["stops"]:
         s.pop("resolved")
     assert stripped == base()
+
+
+UNHASHABLE = [["x"], [], {}, {"id": "here"}]
+FOLLOWERS = [
+    {"op": "put_stop", "stop": {"id": "new", "lane": "here", "title": "N"}},
+    {"op": "put_lane", "lane": {"id": "mid", "name": "Middle"}},
+    {"op": "put_edge", "edge": {"from": "triage", "to": "gemini"}},
+    {"op": "remove", "id": "triage"},
+]
+
+
+def refused(start, *ops, reason="rewrite: whatever it takes"):
+    with pytest.raises(MapError) as caught:
+        plan_map.apply(start, list(ops), reason)
+    assert caught.value.status == 422
+
+
+def refused_or_valid(start, *ops):
+    """A bad map may be refused or repaired, but whatever comes out must be a valid map."""
+    try:
+        out = plan_map.apply(start, list(ops), "rewrite: whatever it takes")
+    except MapError as e:
+        assert e.status == 422
+        return
+    assert plan_map.validate(out) is None
+
+
+@pytest.mark.parametrize("lane", UNHASHABLE)
+def test_a_stop_whose_lane_is_a_list_or_an_object_is_refused_not_a_crash(lane):
+    invalid(with_stop(lane=lane))
+
+
+@pytest.mark.parametrize("lane", UNHASHABLE)
+def test_put_stop_with_a_list_or_object_lane_is_refused_for_a_new_stop_and_an_existing_one(lane):
+    refused(base(), {"op": "put_stop", "stop": {"id": "new", "lane": lane, "title": "N"}})
+    refused(base(), {"op": "put_stop", "stop": {"id": "gemini", "lane": lane}})
+
+
+@pytest.mark.parametrize("end", ["from", "to"])
+@pytest.mark.parametrize("bad", UNHASHABLE)
+def test_put_edge_with_a_list_or_object_end_is_refused_not_a_crash(end, bad):
+    edge = {"from": "triage", "to": "gemini"} | {end: bad}
+    refused(base(), {"op": "put_edge", "edge": edge})
+
+
+@pytest.mark.parametrize("bad", ["text", 7, [], [1], True])
+def test_put_map_with_something_that_is_not_a_map_is_refused(bad):
+    refused(None, {"op": "put_map", "map": bad})
+
+
+@pytest.mark.parametrize("bad", ["text", 7, [], [1], True, None])
+@pytest.mark.parametrize("follower", FOLLOWERS, ids=lambda op: op["op"])
+def test_put_map_with_something_that_is_not_a_map_then_another_op_is_refused(bad, follower):
+    refused(None, {"op": "put_map", "map": bad}, follower)
+    refused(base(), {"op": "put_map", "map": bad}, follower)
+
+
+@pytest.mark.parametrize("missing", ["lanes", "stops", "edges"])
+@pytest.mark.parametrize("follower", FOLLOWERS, ids=lambda op: op["op"])
+def test_put_map_missing_a_part_then_another_op_is_refused_or_repaired_not_a_crash(
+    missing, follower
+):
+    partial = {k: v for k, v in base().items() if k != missing}
+    refused_or_valid(None, {"op": "put_map", "map": partial}, follower)
+
+
+@pytest.mark.parametrize("follower", FOLLOWERS, ids=lambda op: op["op"])
+def test_a_stored_map_without_edges_is_refused_or_repaired_by_the_next_op_not_a_crash(follower):
+    stored = {k: v for k, v in base().items() if k != "edges"}
+    refused_or_valid(stored, follower)
+
+
+def test_removing_a_stop_from_a_map_put_without_edges_is_refused_or_repaired():
+    partial = {k: v for k, v in base().items() if k != "edges"}
+    refused_or_valid(None, {"op": "put_map", "map": partial}, {"op": "remove", "id": "gemini"})
+    refused_or_valid(None, {"op": "put_map", "map": partial}, {"op": "remove", "id": "a->b"})
+
+
+@pytest.mark.parametrize(
+    ("raw", "status"), [("dismissed", "dropped"), ("stale", "dropped"), ("parked", "planned")]
+)
+def test_a_section_whose_only_card_is_off_the_board_reads_that_cards_status(raw, status):
+    r = resolved(["section:step-1"], [card(1, raw, "step-1")])
+    assert (r["status"], r["by_hand"]) == (status, False)
+    assert "no cards yet" not in json.dumps(r)
+
+
+def test_a_section_with_a_live_card_and_a_dismissed_one_counts_only_the_live_one():
+    cards = [card(1, "doing", "step-1"), card(2, "dismissed", "step-1")]
+    r = resolved(["section:step-1"], cards)
+    assert (r["status"], r["progress"]) == ("in_flight", {"done": 0, "total": 1})
+
+
+def test_a_section_link_may_name_a_deduplicated_long_heading_id():
+    heading = "word " * 30
+    ids = [s["id"] for s in plan_text.sections("\n\n".join(f"## {heading}" for _ in range(10)))]
+    assert len(ids[-1]) == 63
+    assert plan_map.validate(with_stop(links=[f"section:{ids[-1]}"])) is None
+
+
+@pytest.mark.parametrize("size", [63, 64])
+def test_a_section_link_accepts_ids_up_to_64_characters(size):
+    assert plan_map.validate(with_stop(links=["section:" + "a" * size])) is None
+
+
+RESERVED = [("stop", "resolved"), ("map", "problems"), ("stop", "problems"), ("map", "resolved")]
+
+
+def with_extras() -> dict:
+    m = base()
+    m["theme"] = {"dark": True, "levels": [1, 2]}
+    m["lanes"][0]["colour"] = "teal"
+    m["stops"][0]["pos"] = {"x": 1, "y": [2, 3]}
+    m["stops"][1]["tags"] = ["a", "b"]
+    m["edges"][0]["style"] = "dashed"
+    return m
+
+
+def test_extra_fields_on_the_map_a_lane_a_stop_and_an_edge_are_accepted():
+    assert plan_map.validate(with_extras()) is None
+
+
+def test_put_map_returns_extra_fields_exactly_as_written():
+    assert apply(None, {"op": "put_map", "map": with_extras()}) == with_extras()
+
+
+def test_validate_leaves_extra_fields_alone():
+    m = with_extras()
+    plan_map.validate(m)
+    assert m == with_extras()
+
+
+def test_put_stop_merges_extra_fields_like_named_ones_and_null_clears_them():
+    out = apply(with_extras(), {"op": "put_stop", "stop": {"id": "triage", "colour": "red"}})
+    assert out["stops"][0]["pos"] == {"x": 1, "y": [2, 3]}
+    assert out["stops"][0]["colour"] == "red"
+    out = apply(out, {"op": "put_stop", "stop": {"id": "triage", "pos": None}})
+    assert "pos" not in out["stops"][0]
+    assert out["stops"][0]["colour"] == "red"
+
+
+def test_put_stop_adds_a_new_stop_with_extra_fields():
+    stop = {"id": "new", "lane": "here", "title": "N", "icon": "flag"}
+    out = apply(base(), {"op": "put_stop", "stop": stop})
+    assert out["stops"][-1] == stop
+
+
+def test_put_lane_merges_extra_fields_and_null_clears_them():
+    out = apply(with_extras(), {"op": "put_lane", "lane": {"id": "here", "width": 3}})
+    assert out["lanes"][0]["colour"] == "teal"
+    assert out["lanes"][0]["width"] == 3
+    out = apply(out, {"op": "put_lane", "lane": {"id": "here", "colour": None}})
+    assert "colour" not in out["lanes"][0]
+
+
+def test_put_edge_merges_extra_fields_and_null_clears_them():
+    edge = {"from": "triage", "to": "cards-true"}
+    out = apply(with_extras(), {"op": "put_edge", "edge": edge | {"weight": 2}})
+    assert out["edges"][0] == edge | {"style": "dashed", "weight": 2}
+    out = apply(out, {"op": "put_edge", "edge": edge | {"style": None}})
+    assert out["edges"][0] == edge | {"weight": 2}
+
+
+def test_a_patch_that_changes_only_an_extra_field_is_a_change():
+    out = apply(with_extras(), {"op": "put_stop", "stop": {"id": "gemini", "icon": "flag"}})
+    assert out["stops"][2]["icon"] == "flag"
+
+
+def test_extra_fields_count_toward_the_64_kib_cap():
+    m = base()
+    m["stops"][2]["blob"] = "x" * (64 * 1024)
+    assert "64" in str(invalid(m)) or "size" in str(invalid(m)).lower()
+    ok = base()
+    ok["stops"][2]["blob"] = "x" * (32 * 1024)
+    assert plan_map.validate(ok) is None
+
+
+def test_extra_fields_count_toward_the_stop_and_lane_limits_like_any_other():
+    m = {"lanes": [{"id": "l", "name": "L", "sub": "", "x": 1}], "stops": [], "edges": []}
+    assert plan_map.validate(m) is None
+    over = _wide(81)
+    over["stops"][0]["x"] = 1
+    invalid(over)
+
+
+@pytest.mark.parametrize(("where", "key"), RESERVED)
+def test_resolved_and_problems_are_reserved_and_refused_with_a_422(where, key):
+    m = base()
+    target = m if where == "map" else m["stops"][0]
+    target[key] = {"status": "done"} if key == "resolved" else []
+    invalid(m)
+
+
+def test_put_stop_writing_resolved_is_refused():
+    refused(base(), {"op": "put_stop", "stop": {"id": "gemini", "resolved": {"status": "done"}}})
+    refused(
+        base(),
+        {"op": "put_stop", "stop": {"id": "n", "lane": "here", "title": "N", "resolved": {}}},
+    )
+
+
+def test_put_map_writing_problems_or_resolved_is_refused():
+    refused(None, {"op": "put_map", "map": base() | {"problems": []}})
+    m = base()
+    m["stops"][0]["resolved"] = {"status": "done", "progress": {"done": 1, "total": 1}}
+    refused(None, {"op": "put_map", "map": m})
+
+
+def test_resolve_keeps_extra_fields_on_every_level():
+    m = with_extras()
+    out = plan_map.resolve(m, [card(1, "done")], ["step-1"], PLAN)
+    assert m == with_extras()
+    assert out["theme"] == m["theme"]
+    assert out["lanes"] == m["lanes"]
+    assert out["edges"] == m["edges"]
+    assert out["stops"][0]["pos"] == {"x": 1, "y": [2, 3]}
+    assert out["stops"][1]["tags"] == ["a", "b"]

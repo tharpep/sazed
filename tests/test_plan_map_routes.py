@@ -6,6 +6,7 @@ None) and raise `plan_map.MapError` with its own status; the routes turn that st
 response without reading its text.
 """
 
+import itertools
 import re
 import uuid
 from pathlib import Path
@@ -15,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.board import plans, views
+from app.board import plan_map, plans, views
 from app.routers import board as router
 
 MIGRATIONS = Path(__file__).parent.parent / "app" / "migrations"
@@ -215,3 +216,113 @@ def test_a_plan_without_a_map_is_bounded_as_before():
     out = views.plan_view(plan)
     assert views.result_chars(out) <= views.RESULT_CHARS
     assert out["map"] is None
+
+
+PLAN_ID = "11111111-0000-0000-0000-000000000001"
+
+
+def _resolved_plan(m: dict, card_title: int = 100, **plan) -> dict:
+    assert plan_map.validate(m) is None
+    cards = [
+        {
+            "id": link,
+            "title": "c" * card_title,
+            "stage": "doing",
+            "plan_id": PLAN_ID,
+            "plan_section": None,
+        }
+        for stop in m["stops"]
+        for link in stop.get("links", [])
+    ]
+    resolved = plan_map.resolve(m, cards, [], PLAN_ID)
+    return views.jsonable({"slug": "p31", "body": "hi", "sections": [], "map": resolved} | plan)
+
+
+def heavy_map() -> dict:
+    lane = "l" * 40
+    ids = [f"{n:02d}" + "s" * 38 for n in range(80)]
+    stops = [
+        {
+            "id": sid,
+            "lane": lane,
+            "title": ("é" * 10 + f"{n:02d}").ljust(60, "t"),
+            "links": [f"item:{uuid.UUID(int=n + 1)}"],
+        }
+        for n, sid in enumerate(ids)
+    ]
+    pairs = itertools.islice(itertools.combinations(ids, 2), 120)
+    edges = [{"from": a, "to": b, "label": "é" + "e" * 59} for a, b in pairs]
+    return {"lanes": [{"id": lane, "name": "Lane", "sub": ""}], "stops": stops, "edges": edges}
+
+
+def assert_bounded_whole_stops(out: dict, edges: int) -> None:
+    assert views.result_chars(out) <= views.RESULT_CHARS
+    shown = out["map"]
+    assert [s["id"] for s in shown["stops"]] == [s["id"] for s in heavy_map()["stops"]][
+        : len(shown["stops"])
+    ]
+    assert all(s["resolved"]["status"] == "in_flight" for s in shown["stops"])
+    assert len(shown.get("edges", [])) + shown.get("edges_omitted", 0) == edges
+
+
+def test_a_valid_map_of_80_stops_and_120_edges_with_accented_titles_stays_under_the_cap():
+    plan = _resolved_plan(heavy_map())
+    assert views.result_chars(plan) > views.RESULT_CHARS
+    out = views.plan_view(plan)
+    assert_bounded_whole_stops(out, 120)
+    assert len(out["map"]["stops"]) == 80
+    assert "truncated" in out
+
+
+def test_a_valid_heavy_map_beside_a_large_body_still_fits_with_every_stop_and_status():
+    plan = _resolved_plan(heavy_map(), body="word " * 40_000)
+    out = views.plan_view(plan)
+    assert_bounded_whole_stops(out, 120)
+    assert len(out["map"]["stops"]) == 80
+
+
+def test_edges_dropped_to_fit_are_counted_in_edges_omitted():
+    plan = _resolved_plan(heavy_map(), body="word " * 40_000, sections=[{"id": "a", "cards": []}])
+    out = views.plan_view(plan)
+    assert views.result_chars(out) <= views.RESULT_CHARS
+    shown = out["map"]
+    assert shown.get("edges_omitted", 0) == 120 - len(shown.get("edges", []))
+    assert all({"from", "to"} <= set(e) for e in shown.get("edges", []))
+
+
+def extras_map() -> dict:
+    m = heavy_map()
+    m["stops"] = m["stops"][:40]
+    for stop in m["stops"]:
+        stop["data"] = "d" * 300
+    m["edges"] = [
+        e
+        for e in m["edges"]
+        if e["from"] in {s["id"] for s in m["stops"]} and e["to"] in {s["id"] for s in m["stops"]}
+    ][:30]
+    for edge in m["edges"]:
+        edge["style"] = "z" * 100
+    m["lanes"][0]["colour"] = "c" * 100
+    m["theme"] = {"blob": "m" * 28_000}
+    return m
+
+
+def test_a_map_with_extra_fields_on_every_level_is_bounded_and_keeps_its_stops():
+    plan = _resolved_plan(extras_map(), card_title=300)
+    assert views.result_chars(plan) > views.RESULT_CHARS
+    out = views.plan_view(plan)
+    assert views.result_chars(out) <= views.RESULT_CHARS
+    assert [s["id"] for s in out["map"]["stops"]] == [s["id"] for s in extras_map()["stops"]]
+    assert all(s["resolved"]["status"] == "in_flight" for s in out["map"]["stops"])
+    assert "truncated" in out
+
+
+def test_a_small_map_with_extra_fields_comes_back_whole():
+    m = {
+        "lanes": [{"id": "l", "name": "L", "colour": "teal"}],
+        "stops": [{"id": "a", "lane": "l", "title": "A", "pos": {"x": 1}}],
+        "edges": [],
+        "theme": "dark",
+    }
+    plan = _resolved_plan(m)
+    assert views.plan_view(plan) == plan
