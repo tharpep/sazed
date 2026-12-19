@@ -48,6 +48,7 @@ from app.routers import (
     memory,
     notes,
     procedures,
+    record,
     sessions,
     think,
     tools,
@@ -241,4 +242,7 @@ app.include_router(
     prefix="/procedures",
     tags=["procedures"],
     dependencies=[Depends(verify_api_key)],
+)
+app.include_router(
+    record.router, prefix="/record", tags=["record"], dependencies=[Depends(verify_api_key)]
 )

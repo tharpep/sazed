@@ -216,7 +216,9 @@ async def automation_for_run(run_id: uuid.UUID) -> dict[str, Any] | None:
 async def reopen_run(run_id: uuid.UUID) -> None:
     """A paused run that Pryce approved goes back to running."""
     await get_pool().execute(
-        "UPDATE automation_runs SET status = 'running', finished_at = NULL WHERE id = $1", run_id
+        "UPDATE automation_runs SET status = 'running', finished_at = NULL,"
+        " verdict = NULL, verdict_at = NULL WHERE id = $1",
+        run_id,
     )
 
 

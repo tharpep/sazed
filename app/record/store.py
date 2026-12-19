@@ -5,7 +5,10 @@ import json
 import logging
 import re
 import uuid
+from datetime import datetime
 from typing import Any, Literal, NamedTuple
+
+from asyncpg import Record
 
 from app.abilities import CLASSIFICATIONS, TAINTING_CALLS, Classification
 from app.agent.context import FILING_TOOL, ToolContext
@@ -311,8 +314,97 @@ async def held_tools(session_id: str) -> list[str]:
 async def reopen_held(approval_id: str) -> bool:
     """Put a released row back to held; False when it was not released."""
     moved = await get_pool().fetchval(
-        "UPDATE change_record SET status = 'held', finished_at = NULL"
+        "UPDATE change_record SET status = 'held', finished_at = NULL,"
+        " verdict = NULL, verdict_at = NULL"
         " WHERE approval_id = $1 AND status = 'released' RETURNING id",
         approval_id,
     )
     return moved is not None
+
+
+DIGEST_LINE = (
+    "actor IN ('automation', 'think') AND class IS DISTINCT FROM 'read' AND ("
+    "(status = 'done' AND approval_id IS NULL)"
+    " OR status IN ('held', 'released', 'denied', 'expired')"
+    " OR (status IN ('failed', 'interrupted') AND approval_id IS NULL))"
+)
+RUN_LINE = "status IN ('error', 'missed')"
+_UUID_TEXT = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+RELEASE_IN_FLIGHT = (
+    "(status = 'released' AND EXISTS (SELECT 1 FROM change_record rel"
+    " WHERE rel.approval_id = change_record.approval_id AND rel.status = 'checked'))"
+)
+FineState = Literal["marked", "already", "held", "missing"]
+
+
+async def digest_records(start: datetime, end: datetime) -> list[Record]:
+    """The digest's lines in the window plus the terminal rows that settled their asks."""
+    return await get_pool().fetch(
+        f"WITH lines AS (SELECT * FROM change_record WHERE {DIGEST_LINE}"
+        " AND at >= $1 AND at < $2),"
+        " every AS (SELECT * FROM lines UNION ALL SELECT * FROM change_record"
+        " WHERE approval_id IN (SELECT approval_id FROM lines WHERE status <> 'held')"
+        " AND status IN ('done', 'failed', 'interrupted'))"
+        " SELECT c.id, c.at, c.actor, c.run_id, c.approval_id, c.tool, c.decision, c.reason,"
+        " c.status, c.result_summary, c.effect, c.target, c.verdict,"
+        " coalesce(by_run.name, by_session.name) AS automation_name"
+        " FROM every c LEFT JOIN automation_runs rr"
+        f" ON rr.id = CASE WHEN c.run_id ~ '{_UUID_TEXT}' THEN c.run_id::uuid END"
+        " LEFT JOIN automations by_run ON by_run.id = rr.automation_id"
+        " LEFT JOIN LATERAL (SELECT a.name FROM automation_runs r JOIN automations a"
+        " ON a.id = r.automation_id WHERE c.actor = 'automation' AND r.session_id = c.session_id"
+        " ORDER BY r.started_at DESC LIMIT 1) by_session ON true"
+        " ORDER BY c.at DESC, c.id DESC",
+        start,
+        end,
+    )
+
+
+async def digest_runs(start: datetime, end: datetime) -> list[Record]:
+    """Failed and missed automation runs started in the window, which leave no record row."""
+    return await get_pool().fetch(
+        "SELECT r.id, r.automation_id, a.name, r.status, r.error, r.started_at AS at, r.verdict"
+        " FROM automation_runs r JOIN automations a ON a.id = r.automation_id"
+        f" WHERE r.{RUN_LINE} AND r.started_at >= $1 AND r.started_at < $2"
+        " ORDER BY r.started_at DESC",
+        start,
+        end,
+    )
+
+
+async def mark_fine(
+    kind: Literal["record", "run"], key: int | uuid.UUID
+) -> tuple[FineState, datetime | None]:
+    """Record the 'fine' verdict once on a digest line; say why when nothing was marked."""
+    table, line, markable = (
+        (
+            "change_record",
+            DIGEST_LINE,
+            f"{DIGEST_LINE} AND status <> 'held' AND NOT {RELEASE_IN_FLIGHT}",
+        )
+        if kind == "record"
+        else ("automation_runs", RUN_LINE, RUN_LINE)
+    )
+    pool = get_pool()
+    marked = await pool.fetchval(
+        f"UPDATE {table} SET verdict = 'fine', verdict_at = now()"
+        f" WHERE id = $1 AND {markable} AND verdict IS NULL RETURNING verdict_at",
+        key,
+    )
+    if marked is not None:
+        return "marked", marked
+    status = (
+        f"CASE WHEN status = 'held' OR {RELEASE_IN_FLIGHT} THEN 'held' ELSE status END"
+        if kind == "record"
+        else "status"
+    )
+    seen = await pool.fetchrow(
+        f"SELECT {status} AS status, verdict_at FROM {table} WHERE id = $1 AND {line}", key
+    )
+    if seen is None:
+        return "missing", None
+    if seen["status"] == "held":
+        return "held", None
+    if seen["verdict_at"] is None:
+        return "missing", None
+    return "already", seen["verdict_at"]
