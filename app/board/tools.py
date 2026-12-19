@@ -76,7 +76,7 @@ async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
         version = args.get("version")
         if version is not None and (not isinstance(version, int) or version < 1):
             raise ValueError("version must be a whole number from 1")
-        found = await plans.get_plan(_slug(args.get("slug"), "slug"), version)
+        found = await plans.read_plan(_slug(args.get("slug"), "slug"), version)
         return views.plan_view(views.jsonable(found))
 
     raise ValueError(f"unknown board tool {name}")
