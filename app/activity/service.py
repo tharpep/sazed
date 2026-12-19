@@ -211,11 +211,11 @@ async def summary() -> dict[str, Any]:
           -- gets another message.
           (SELECT count(*) FROM pending_actions
            WHERE status = 'pending' AND created_at > NOW() - INTERVAL '10 minutes')
-            + (SELECT count(*) FROM approvals WHERE status = 'pending') AS approvals_pending,
-          (SELECT count(*) FROM pending_actions
-           WHERE status = 'pending' AND created_at > NOW() - INTERVAL '10 minutes')
             AS confirmations_pending,
-          (SELECT count(*) FROM approvals WHERE kind = 'held_action' AND status = 'pending')
+          (SELECT count(*) FROM approvals WHERE status = 'pending' AND expires_at > NOW())
+            AS approvals_open,
+          (SELECT count(*) FROM approvals
+           WHERE kind = 'held_action' AND status = 'pending' AND expires_at > NOW())
             AS held_pending,
           (SELECT count(*) FROM jobs WHERE created_at > NOW() - INTERVAL '24 hours') AS jobs_24h
         """
@@ -243,5 +243,12 @@ async def summary() -> dict[str, Any]:
             "cost_usd": round(cost, 4),
             "tokens": tokens,
         },
-        "now": {k: v for k, v in dict(running).items() if k != "jobs_24h"} if running else {},
+        "now": _now(running) if running else {},
     }
+
+
+def _now(running) -> dict[str, Any]:
+    """The live counts; approvals_pending is chat confirmations plus every open approval."""
+    now = {k: v for k, v in dict(running).items() if k not in ("jobs_24h", "approvals_open")}
+    now["approvals_pending"] = running["confirmations_pending"] + running["approvals_open"]
+    return now

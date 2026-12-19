@@ -1,5 +1,4 @@
-"""Activity's summary reports chat confirmations and held actions apart, so the console does not
-count a held action twice. approvals_pending stays the total."""
+"""Activity's summary reports chat confirmations and held actions apart from their total."""
 
 from app.activity import service
 
@@ -8,9 +7,9 @@ NOW_COLUMNS = {
     "jobs_queued": 22,
     "jobs_waiting": 33,
     "runs_running": 44,
-    "approvals_pending": 55,
-    "confirmations_pending": 66,
-    "held_pending": 77,
+    "confirmations_pending": 2,
+    "approvals_open": 5,
+    "held_pending": 3,
     "jobs_24h": 88,
 }
 
@@ -29,23 +28,27 @@ class FakePool:
         return dict(NOW_COLUMNS)
 
 
-async def test_now_carries_the_total_and_both_parts(monkeypatch):
-    pool = FakePool()
-    monkeypatch.setattr(service, "get_pool", lambda: pool)
+async def test_total_is_confirmations_plus_open_approvals(monkeypatch):
+    monkeypatch.setattr(service, "get_pool", lambda: FakePool())
 
     now = (await service.summary())["now"]
 
-    assert now["approvals_pending"] == 55
-    assert now["confirmations_pending"] == 66
-    assert now["held_pending"] == 77
+    assert now["approvals_pending"] == 7
+    assert now["confirmations_pending"] == 2
+    assert now["held_pending"] == 3
     assert "jobs_24h" not in now
+    assert "approvals_open" not in now
 
 
-async def test_held_actions_are_counted_by_kind(monkeypatch):
+async def test_held_count_reads_only_open_held_actions(monkeypatch):
     pool = FakePool()
     monkeypatch.setattr(service, "get_pool", lambda: pool)
 
     await service.summary()
 
     (sql,) = pool.fetchrow_sql
-    assert "kind = 'held_action'" in " ".join(sql.split())
+    flat = " ".join(sql.split())
+    held = flat[flat.index("AS approvals_open") : flat.index("AS held_pending")]
+    assert "kind = 'held_action'" in held
+    assert "status = 'pending'" in held
+    assert "expires_at > NOW()" in held
