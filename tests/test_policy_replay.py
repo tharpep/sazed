@@ -50,3 +50,27 @@ def test_a_bad_override_is_refused(overrides):
     """An override with a stray key, a class outside the five, or an unknown tool raises."""
     with pytest.raises(ValueError):
         replay(ROW, overrides)
+
+
+UNDO_ROW = {
+    "tool": "vault_unfile_note",
+    "args": {"path": "Homelab/a.md", "version": "f1"},
+    "actor": "console",
+    "interactive": True,
+    "tainted": False,
+}
+
+
+@pytest.mark.parametrize(("strict_on", "verdict"), [(False, "allow"), (True, "pause")])
+def test_a_recorded_undo_replays_with_its_undo_of(monkeypatch, strict_on, verdict):
+    """A row that carries undo_of replays past the undo-only block to the class rules' verdict."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", strict_on)
+
+    assert replay({**UNDO_ROW, "undo_of": 7}).verdict == verdict
+
+
+def test_a_recorded_undo_without_undo_of_replays_as_blocked(monkeypatch):
+    """The same call with no undo_of is blocked, as it is live."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+
+    assert replay(UNDO_ROW).verdict == "block"

@@ -1,5 +1,6 @@
 """Card c0209fa4, slice 2: every tool is classified once; a plain read leaves no row."""
 
+import ast
 import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -20,6 +21,8 @@ SID = uuid.UUID("dddddddd-dddd-dddd-dddd-dddddddddddd")
 CHAT = ToolContext(actor="chat", session_id=str(SID), run_id=None, interactive=True)
 ABILITIES_DIR = Path(abilities.__file__).parent
 TOOL_NAMES = [t.name for t in tools.TOOLS]
+ROOT = Path(abilities.__file__).parent.parent.parent
+DRILL = "tests/test_undo_drill.py::test_filing_round_trip"
 
 
 def _write(directory: Path, stem: str, body: str) -> None:
@@ -32,6 +35,13 @@ def _unclassified(classified: dict[str, Classification]) -> set[str]:
 
 def _stray(classified: dict[str, Classification]) -> set[str]:
     return set(classified) - set(TOOL_NAMES)
+
+
+@pytest.fixture
+def recipes():
+    from app.abilities import undo
+
+    return undo
 
 
 def _http(body) -> httpx.Response:
@@ -302,3 +312,145 @@ async def test_open_row_writes_nulls_when_there_is_no_classification(monkeypatch
     params = pool.calls[0][1]
     assert sum(p is None for p in params) == 3
     assert not {"email", "tasks", "self"} & set(params)
+
+
+def _entries(directory: Path) -> dict[str, dict]:
+    """Every tool's raw manifest entry, keyed by tool name."""
+    entries: dict[str, dict] = {}
+    for path in sorted(directory.glob("*.yaml")):
+        entries |= yaml.safe_load(path.read_text(encoding="utf-8"))["tools"]
+    return entries
+
+
+def _undo_names_no_tool(entries: dict[str, dict], tool_names: set[str]) -> set[str]:
+    return {n for n, e in entries.items() if e.get("undo") and e["undo"] not in tool_names}
+
+
+def _undo_without_recipe(entries: dict[str, dict], recipe_tools: set[str]) -> set[str]:
+    return {n for n, e in entries.items() if e.get("undo") and n not in recipe_tools}
+
+
+def _recipe_without_entry(entries: dict[str, dict], recipe_tools: set[str]) -> set[str]:
+    return {n for n in recipe_tools if not entries.get(n, {}).get("undo")}
+
+
+def _missing_drills(entries: dict[str, dict], root: Path) -> set[str]:
+    """Drills whose file does not parse or does not define the named test function."""
+    missing: set[str] = set()
+    for entry in entries.values():
+        drill = entry.get("drill")
+        if not drill:
+            continue
+        file, _, function = drill.partition("::")
+        try:
+            tree = ast.parse((root / file).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError):
+            missing.add(drill)
+            continue
+        defined = {
+            n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+        }
+        if function not in defined:
+            missing.add(drill)
+    return missing
+
+
+def test_filing_names_its_undo_and_its_drill_and_the_undo_tool_is_reversible():
+    """vault_file_note is undone by vault_unfile_note and drilled; the undo has neither."""
+    filing = classification("vault_file_note")
+    assert (filing.cls, filing.undo, filing.drilled) == ("reversible", "vault_unfile_note", True)
+    assert _entries(ABILITIES_DIR)["vault_file_note"]["drill"] == DRILL
+    unfile = classification("vault_unfile_note")
+    assert (unfile.cls, unfile.undo, unfile.drilled) == ("reversible", None, False)
+    assert (unfile.outward, unfile.egress, unfile.taints, unfile.sensitive) == (False,) * 4
+
+
+def test_a_tool_with_no_undo_is_not_drilled():
+    """memory_update names no undo and no drill, so both fields are at their defaults."""
+    assert (classification("memory_update").undo, classification("memory_update").drilled) == (
+        None,
+        False,
+    )
+
+
+def test_load_reads_undo_and_drill_from_the_file(tmp_path):
+    """An undo is kept as the tool's name, and a drill makes the tool drilled."""
+    _write(
+        tmp_path,
+        "core",
+        "tools:\n  a: {class: reversible, undo: b, drill: tests/test_x.py::test_a}\n"
+        "  b: {class: reversible}\n  c: {class: reversible, undo: b}\n",
+    )
+    loaded = load_classifications(tmp_path)
+    assert (loaded["a"].undo, loaded["a"].drilled) == ("b", True)
+    assert (loaded["b"].undo, loaded["b"].drilled) == (None, False)
+    assert (loaded["c"].undo, loaded["c"].drilled) == ("b", False)
+
+
+def test_every_undo_names_a_tool_and_has_a_recipe_and_every_recipe_has_an_entry(recipes):
+    """The four manifest rules hold for the real manifests, recipes and tool list."""
+    entries = _entries(ABILITIES_DIR)
+    recipe_tools = set(recipes.RECIPES)
+    assert _undo_names_no_tool(entries, set(TOOL_NAMES)) == set()
+    assert _undo_without_recipe(entries, recipe_tools) == set()
+    assert _missing_drills(entries, ROOT) == set()
+    assert _recipe_without_entry(entries, recipe_tools) == set()
+    assert recipe_tools == {"vault_file_note"}
+
+
+def test_the_guard_catches_an_undo_that_names_no_tool(tmp_path):
+    """An undo naming a tool TOOLS lacks is flagged."""
+    _write(tmp_path, "core", "tools:\n  vault_file_note: {class: reversible, undo: no_such}\n")
+    assert _undo_names_no_tool(_entries(tmp_path), set(TOOL_NAMES)) == {"vault_file_note"}
+
+
+def test_the_guard_catches_an_undo_with_no_recipe(tmp_path, recipes):
+    """An undo on a tool that has no recipe is flagged, and one with a recipe is not."""
+    _write(
+        tmp_path,
+        "core",
+        "tools:\n  create_task: {class: self, undo: vault_unfile_note}\n"
+        "  vault_file_note: {class: reversible, undo: vault_unfile_note}\n",
+    )
+    assert _undo_without_recipe(_entries(tmp_path), set(recipes.RECIPES)) == {"create_task"}
+
+
+def test_the_guard_catches_a_recipe_with_no_manifest_entry(tmp_path):
+    """A recipe whose tool names no undo in the manifests is flagged."""
+    _write(tmp_path, "core", "tools:\n  vault_file_note: {class: reversible}\n")
+    assert _recipe_without_entry(_entries(tmp_path), {"vault_file_note"}) == {"vault_file_note"}
+
+
+@pytest.mark.parametrize(
+    "drill",
+    [
+        "tests/test_here.py::test_missing",
+        "tests/test_gone.py::test_here",
+        "tests/test_here.py::test_not_a_function",
+    ],
+    ids=["function-missing", "file-missing", "name-is-not-a-function"],
+)
+def test_the_guard_catches_a_drill_naming_a_missing_test(tmp_path, drill):
+    """A drill naming a file that is absent, or a function the file does not define, is flagged."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_here.py").write_text(
+        "not_a_function = 1\n\n\ndef test_here():\n    pass\n", encoding="utf-8"
+    )
+    manifests = tmp_path / "abilities"
+    manifests.mkdir()
+    _write(manifests, "core", f"tools:\n  a: {{class: reversible, drill: '{drill}'}}\n")
+    assert _missing_drills(_entries(manifests), tmp_path) == {drill}
+
+
+@pytest.mark.parametrize("keyword", ["async def", "def"])
+def test_the_guard_accepts_a_drill_that_names_a_defined_test(tmp_path, keyword):
+    """A drill naming a sync or async test function the file defines is not flagged."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_here.py").write_text(
+        f"{keyword} test_here():\n    pass\n", encoding="utf-8"
+    )
+    manifests = tmp_path / "abilities"
+    manifests.mkdir()
+    drill = "tests/test_here.py::test_here"
+    _write(manifests, "core", f"tools:\n  a: {{class: reversible, drill: {drill}}}\n")
+    assert _missing_drills(_entries(manifests), tmp_path) == set()

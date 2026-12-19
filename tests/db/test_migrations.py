@@ -1,6 +1,7 @@
 """Every migration applies on an empty database, and a second apply changes nothing."""
 
 import asyncpg
+import pytest
 
 from app.migrations import _discover, run_migrations
 
@@ -52,3 +53,37 @@ async def test_the_record_columns_exist_and_their_migration_applies_twice(pool, 
     except asyncpg.PostgresError as exc:
         raise AssertionError("migration 053 is not safe to run twice") from exc
     assert 53 in {r[0] for r in await _recorded(pool)}
+
+
+async def test_the_undo_column_and_its_one_live_undo_index_exist_and_apply_twice(
+    pool, database_dsn
+):
+    """Migration 055 adds a nullable JSONB undo, and a row has at most one checked or done undo."""
+    column = await pool.fetchrow(
+        "SELECT data_type, is_nullable FROM information_schema.columns"
+        " WHERE table_name = 'change_record' AND column_name = 'undo'"
+    )
+    assert (column["data_type"], column["is_nullable"]) == ("jsonb", "YES")
+
+    insert = (
+        "INSERT INTO change_record (actor, interactive, tool, status, undo_of)"
+        " VALUES ('console', true, 'vault_unfile_note', $2, $1)"
+    )
+    filed = await pool.fetchval(
+        "INSERT INTO change_record (actor, interactive, tool, status)"
+        " VALUES ('automation', false, 'vault_file_note', 'done') RETURNING id"
+    )
+    await pool.execute(insert, filed, "failed")
+    await pool.execute(insert, filed, "held")
+    await pool.execute(insert, filed, "checked")
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await pool.execute(insert, filed, "done")
+    with pytest.raises(asyncpg.UniqueViolationError):
+        await pool.execute(insert, filed, "checked")
+
+    await pool.execute("DELETE FROM schema_migrations WHERE version = 55")
+    try:
+        await run_migrations(database_dsn)
+    except asyncpg.PostgresError as exc:
+        raise AssertionError("migration 055 is not safe to run twice") from exc
+    assert 55 in {r[0] for r in await _recorded(pool)}

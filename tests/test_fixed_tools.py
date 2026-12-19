@@ -13,7 +13,7 @@ from tests.test_conversational_cards import FakeClient, _response
 
 SID_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 SID_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
-FILER_ONLY_TOOLS = {"vault_file_note"}
+FILER_ONLY_TOOLS = {"vault_file_note", "vault_unfile_note"}
 
 
 class RecordingPool:
@@ -96,8 +96,8 @@ def test_only_the_last_tool_carries_the_cache_mark():
     assert tools.CHAT_TOOLS[-1]["cache_control"] == loop.CACHE_1H
 
 
-def test_every_registered_tool_but_the_filer_only_set_is_declared_in_registry_order():
-    """Chat declares TOOLS minus the tools only the notes filer may call."""
+def test_every_registered_tool_but_the_filer_and_undo_only_set_is_declared_in_registry_order():
+    """Chat declares TOOLS minus the tools only the notes filer or an undo may call."""
     assert [t["name"] for t in tools.CHAT_TOOLS] == [
         t.name for t in tools.TOOLS if t.name not in FILER_ONLY_TOOLS
     ]
