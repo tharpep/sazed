@@ -1,14 +1,18 @@
-"""The change record's daily digest, and the verdict Pryce gives a line of it."""
+"""The change record's daily digest, and the verdict or undo Pryce gives a line of it."""
 
+import json
 import re
 import uuid
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app import spend_alert
+from app.agent.context import UNDO_ONLY_TOOLS, ToolContext
+from app.agent.tools import execute_tool
 from app.record import digest, store
 
 router = APIRouter()
@@ -55,3 +59,66 @@ async def mark_fine(line_id: str) -> FineOut:
     if state == "held":
         raise HTTPException(409, "this ask is waiting on you or its approved run has not finished")
     return FineOut(id=line_id, verdict="fine", verdict_at=verdict_at, changed=state == "marked")
+
+
+_GATEWAY_REFUSAL = re.compile(r"Error (\d{3}): (.*)", re.DOTALL)
+_MOVED = "the note has moved or is gone"
+
+
+def _refusal_reason(content: str) -> str | None:
+    """The reason the vault refused an un-file, from the tool's error text."""
+    found = _GATEWAY_REFUSAL.fullmatch(content)
+    if found is None:
+        return None
+    status, detail = int(found[1]), found[2]
+    if status == 403 or (status == 409 and "re-filed" in detail):
+        return _MOVED
+    if status == 409 and "changed since" in detail:
+        return "the note changed since it was filed"
+    if status == 409 and "is taken now" in detail:
+        return "the inbox name is taken now"
+    return None
+
+
+def _stored_undo(raw: Any) -> dict[str, Any] | None:
+    inverse = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(inverse, dict) or inverse.get("tool") not in UNDO_ONLY_TOOLS:
+        return None
+    return inverse if isinstance(inverse.get("args"), dict) else None
+
+
+async def _already(row_id: int) -> HTTPException | None:
+    live = await store.live_undo(row_id)
+    if live is None:
+        return None
+    return HTTPException(409, "already undone" if live == "done" else "an undo is still running")
+
+
+@router.post("/lines/{line_id}/undo", response_model=None)
+async def undo_line(line_id: str) -> dict[str, Any] | JSONResponse:
+    kind, key = _parse(line_id)
+    row = await store.undo_target(key) if kind == "record" else None
+    if row is None and kind == "record":
+        raise HTTPException(404, "no such line")
+    inverse = _stored_undo(row["undo"]) if row is not None and row["status"] == "done" else None
+    if row is None or inverse is None:
+        raise HTTPException(422, "this line has nothing to undo")
+    if (taken := await _already(row["id"])) is not None:
+        raise taken
+    ctx = ToolContext(
+        actor="console",
+        session_id=None,
+        run_id=f"undo:{row['id']}",
+        interactive=True,
+        undo_of=row["id"],
+    )
+    result = await execute_tool(inverse["tool"], inverse["args"], ctx)
+    if result.status == "success":
+        return json.loads(result.content)
+    if result.status == "held":
+        return JSONResponse({"approval_id": result.approval_id}, status_code=202)
+    if (reason := _refusal_reason(result.content)) is not None:
+        raise HTTPException(409, reason)
+    if not result.ran and (taken := await _already(row["id"])) is not None:
+        raise taken
+    raise HTTPException(502, "the undo did not finish; check the note before trying again")

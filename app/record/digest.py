@@ -24,6 +24,7 @@ Outcome = Literal[
     "interrupted",
     "error",
     "missed",
+    "undone",
 ]
 
 
@@ -38,6 +39,7 @@ class DigestLine(BaseModel):
     outcome: Outcome
     detail: str | None
     verdict: Literal["fine"] | None
+    undoable: bool
 
 
 class Digest(BaseModel):
@@ -72,17 +74,20 @@ def _who(row: dict[str, Any]) -> str:
     return row["automation_name"] or "An automation"
 
 
-def _asked_outcome(row: dict[str, Any], releases: dict[str, str]) -> Outcome:
+def _asked_outcome(row: dict[str, Any], releases: dict[str, dict[str, Any]]) -> Outcome:
     if row["status"] == "released":
-        return "approved_failed" if releases.get(row["approval_id"]) in FAILED else "approved"
+        release = releases.get(row["approval_id"])
+        return "approved_failed" if release and release["status"] in FAILED else "approved"
     return "waiting" if row["status"] == "held" else row["status"]
 
 
-def _record_line(row: dict[str, Any], releases: dict[str, str]) -> DigestLine | None:
+def _record_line(row: dict[str, Any], releases: dict[str, dict[str, Any]]) -> DigestLine | None:
     status = row["status"]
     detail = None
+    worked = row
     if status in ASKED:
         kind, outcome = "asked", _asked_outcome(row, releases)
+        worked = releases.get(row["approval_id"]) or row
     elif row["approval_id"] is not None:
         return None
     elif status == "done":
@@ -95,6 +100,9 @@ def _record_line(row: dict[str, Any], releases: dict[str, str]) -> DigestLine | 
             outcome, detail = status, _first_line(row["result_summary"])
     else:
         return None
+    done = worked["status"] == "done"
+    if done and worked["undo_of"]:
+        outcome = "undone"
     return DigestLine(
         id=f"record:{row['id']}",
         kind=kind,
@@ -106,6 +114,7 @@ def _record_line(row: dict[str, Any], releases: dict[str, str]) -> DigestLine | 
         outcome=outcome,
         detail=detail,
         verdict=row["verdict"],
+        undoable=done and bool(worked["undo"]) and not worked["undo_of"],
     )
 
 
@@ -121,6 +130,7 @@ def _run_line(run: dict[str, Any]) -> DigestLine:
         outcome=run["status"],
         detail=_first_line(run["error"]),
         verdict=run["verdict"],
+        undoable=False,
     )
 
 
@@ -137,7 +147,7 @@ def build(
         (r for r in records if r["approval_id"] and r["status"] in {"done", *FAILED}),
         key=lambda r: r["at"],
     )
-    releases = {r["approval_id"]: r["status"] for r in settling}
+    releases = {r["approval_id"]: r for r in settling}
     run_ids = {str(run["id"]) for run in runs}
     lines = [
         line
@@ -147,7 +157,9 @@ def build(
     ]
     lines += [_run_line(run) for run in runs]
     lines.sort(key=lambda line: line.at, reverse=True)
-    unreviewed = sum(1 for line in lines if line.verdict is None and line.outcome != "waiting")
+    unreviewed = sum(
+        1 for line in lines if line.verdict is None and line.outcome not in {"waiting", "undone"}
+    )
     return Digest(
         timezone=timezone,
         start=start,
