@@ -166,7 +166,12 @@ async def test_a_running_dispatch_item_carries_when_its_run_started(monkeypatch)
 
 
 async def test_a_rerun_after_a_failed_row_starts_its_run_at_the_rerun(monkeypatch):
-    rows = [_row("api", "running", 600), _row("api", "failed", 400), _row("api", "running", 60)]
+    now = datetime.now(UTC)
+    rows = [
+        _row("api", "running", 600, now=now),
+        _row("api", "failed", 400, now=now),
+        _row("api", "running", 60, now=now),
+    ]
     result = await _summary_with(monkeypatch, rows)
     [running] = result["working"]
     assert running["running_since"] == rows[2]["ts"]
