@@ -649,6 +649,30 @@ async def test_approving_a_held_undo_after_a_direct_undo_settles_once_and_runs_n
     assert vault.notes == {SOURCE: ORIGINAL}
 
 
+async def test_the_reaper_leaves_an_already_undone_approval_settled(pool, api, vault, monkeypatch):
+    from app.agents import approvals as approvals_module
+
+    row_id = await _filed(pool)
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
+    approval_id = (await _undo(api, row_id)).json()["approval_id"]
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    assert (await _undo(api, row_id)).status_code == 200
+    await api.post(f"/approvals/{approval_id}/approve")
+
+    await approvals_module.recover_stranded(0)
+
+    approval = await pool.fetchrow(
+        "SELECT status, consumed_at FROM approvals WHERE id = $1::uuid", approval_id
+    )
+    assert approval["status"] == "approved"
+    assert approval["consumed_at"] is not None
+    held = await pool.fetchval(
+        "SELECT status FROM change_record WHERE approval_id = $1 AND status = 'held'",
+        approval_id,
+    )
+    assert held is None
+
+
 def _lose_the_precheck(monkeypatch, pool, winner_then_fails: bool = False) -> None:
     """Hide the live un-file from the route until it runs the undo, so the tap reaches the index."""
     real_live, real_execute = store.live_undo, record_router.execute_tool

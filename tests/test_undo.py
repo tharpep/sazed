@@ -494,6 +494,7 @@ async def test_a_release_that_lost_the_undo_race_settles_the_approval_and_does_n
     reopen_held.assert_not_awaited()
     assert memory_record.settled == [(approval_id, "released")]
     assert [r["status"] for r in memory_record.rows] == ["done", "released"]
+    assert memory_record.approvals[approval_id]["consumed"] is True
     assert len(vault.unfile_posts()) == 0
 
 

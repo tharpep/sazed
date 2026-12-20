@@ -42,6 +42,9 @@ async def release(approval: dict[str, Any]) -> ToolResult | None:
         raise
     result = await execute_tool(p["tool"], p["args"], ctx)
     if is_already_undone(result):
+        await record_store.consume_approval(
+            approval_id, p["tool"], p["args"], p["session_id"], p["actor"]
+        )
         return result
     if not result.ran:
         await _recover(approval_id)
