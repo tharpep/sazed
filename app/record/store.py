@@ -69,6 +69,16 @@ def _filed_path(result_summary: str | None) -> str | None:
     return path if isinstance(path, str) else None
 
 
+def _restored(result_summary: str | None) -> tuple[str, str] | None:
+    """The inbox path and version an un-file put back, from its full result."""
+    try:
+        restored = json.loads(result_summary or "")
+        path, version = restored["path"], restored["version"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return (path, version) if isinstance(path, str) and isinstance(version, str) else None
+
+
 def _insert_row(status: str, undoes: bool) -> str:
     return (
         "INSERT INTO change_record"
@@ -170,15 +180,21 @@ async def close_row(
             summary,
         )
         tool = row["tool"]
-        filed = _filed_path(result_summary) if tool == FILING_TOOL and status == "done" else None
+        target = version = effect = None
+        if status == "done" and tool == FILING_TOOL and (filed := _filed_path(result_summary)):
+            target, effect = filed, f"filed note {filed}"
+        elif status == "done" and tool == UNDO_TOOL and (restored := _restored(result_summary)):
+            (target, version), effect = restored, f"unfiled note {restored[0]}"
         undo = _inverse(tool, row["args"], result_summary) if status == "done" else None
-        if filed is not None or undo is not None:
+        if target is not None or undo is not None:
             await get_pool().execute(
-                "UPDATE change_record SET target = $2, effect = $3, undo = $4::jsonb WHERE id = $1",
+                "UPDATE change_record SET target = $2, effect = $3, undo = $4::jsonb,"
+                " target_version = $5 WHERE id = $1",
                 row_id,
-                filed,
-                None if filed is None else f"filed note {filed}"[:EFFECT_CHARS],
+                target,
+                None if effect is None else effect[:EFFECT_CHARS],
                 None if undo is None else _jsonb(undo),
+                version,
             )
     except Exception:
         logger.warning("change_record row %s could not be closed", row_id, exc_info=True)
@@ -437,9 +453,6 @@ async def mark_fine(
     return "already", seen["verdict_at"]
 
 
-UNDONE_SCAN = 200
-
-
 async def undo_target(line_id: int) -> Record | None:
     """The row that did a digest line's work: a released ask's release row, else the line's own."""
     pool = get_pool()
@@ -471,21 +484,15 @@ async def live_undo(row_id: int) -> Literal["checked", "done"] | None:
     )
 
 
-async def undone_notes() -> dict[str, str]:
-    """Inbox path to the version of each note a done un-file put back, newest un-file first."""
+async def undone_notes(paths: list[str]) -> dict[str, str]:
+    """Each asked inbox path to the version its newest done un-file put back."""
+    if not paths:
+        return {}
     rows = await get_pool().fetch(
-        "SELECT result_summary FROM change_record WHERE tool = $1 AND status = 'done'"
-        " ORDER BY id DESC LIMIT $2",
+        "SELECT DISTINCT ON (target) target, target_version FROM change_record"
+        " WHERE tool = $1 AND status = 'done' AND target = ANY($2::text[])"
+        " ORDER BY target, id DESC",
         UNDO_TOOL,
-        UNDONE_SCAN,
+        paths,
     )
-    notes: dict[str, str] = {}
-    for row in rows:
-        try:
-            restored = json.loads(row["result_summary"] or "")
-            path, version = restored["path"], restored["version"]
-        except (ValueError, KeyError, TypeError):
-            continue
-        if isinstance(path, str) and isinstance(version, str):
-            notes.setdefault(path, version)
-    return notes
+    return {row["target"]: row["target_version"] for row in rows}

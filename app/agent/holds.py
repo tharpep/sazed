@@ -5,7 +5,7 @@ import uuid
 from typing import Any
 
 from app.agent.context import ToolContext
-from app.agent.tools import ToolResult, execute_tool
+from app.agent.tools import ToolResult, execute_tool, is_already_undone
 from app.agents import approvals
 from app.automations import store as run_store
 from app.record import store as record_store
@@ -41,6 +41,8 @@ async def release(approval: dict[str, Any]) -> ToolResult | None:
         await _recover(approval_id)
         raise
     result = await execute_tool(p["tool"], p["args"], ctx)
+    if is_already_undone(result):
+        return result
     if not result.ran:
         await _recover(approval_id)
         return result

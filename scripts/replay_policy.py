@@ -48,7 +48,7 @@ async def fetch_rows(dsn: str, limit: int) -> list[dict[str, Any]]:
     try:
         async with conn.transaction(readonly=True):
             found = await conn.fetch(
-                "SELECT tool, args, actor, interactive, tainted"
+                "SELECT tool, args, actor, interactive, tainted, undo_of"
                 " FROM change_record ORDER BY id DESC LIMIT $1",
                 limit,
             )

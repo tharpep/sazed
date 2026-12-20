@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from app import spend_alert
 from app.agent.context import UNDO_ONLY_TOOLS, ToolContext
-from app.agent.tools import execute_tool
+from app.agent.tools import execute_tool, is_already_undone
 from app.record import digest, store
 
 router = APIRouter()
@@ -65,18 +65,20 @@ _GATEWAY_REFUSAL = re.compile(r"Error (\d{3}): (.*)", re.DOTALL)
 _MOVED = "the note has moved or is gone"
 
 
-def _refusal_reason(content: str) -> str | None:
-    """The reason the vault refused an un-file, from the tool's error text."""
+def _refusal(content: str) -> HTTPException | None:
+    """The answer for a vault refusal of an un-file, from the tool's error text."""
     found = _GATEWAY_REFUSAL.fullmatch(content)
     if found is None:
         return None
     status, detail = int(found[1]), found[2]
+    if status == 400:
+        return HTTPException(422, detail)
     if status == 403 or (status == 409 and "re-filed" in detail):
-        return _MOVED
+        return HTTPException(409, _MOVED)
     if status == 409 and "changed since" in detail:
-        return "the note changed since it was filed"
+        return HTTPException(409, "the note changed since it was filed")
     if status == 409 and "is taken now" in detail:
-        return "the inbox name is taken now"
+        return HTTPException(409, "the inbox name is taken now")
     return None
 
 
@@ -101,6 +103,8 @@ async def undo_line(line_id: str) -> dict[str, Any] | JSONResponse:
     if row is None and kind == "record":
         raise HTTPException(404, "no such line")
     inverse = _stored_undo(row["undo"]) if row is not None and row["status"] == "done" else None
+    if row is not None and row["status"] == "checked":
+        raise HTTPException(409, "the filing is still running")
     if row is None or inverse is None:
         raise HTTPException(422, "this line has nothing to undo")
     if (taken := await _already(row["id"])) is not None:
@@ -117,8 +121,8 @@ async def undo_line(line_id: str) -> dict[str, Any] | JSONResponse:
         return json.loads(result.content)
     if result.status == "held":
         return JSONResponse({"approval_id": result.approval_id}, status_code=202)
-    if (reason := _refusal_reason(result.content)) is not None:
-        raise HTTPException(409, reason)
-    if not result.ran and (taken := await _already(row["id"])) is not None:
-        raise taken
+    if is_already_undone(result):
+        raise await _already(row["id"]) or HTTPException(409, "an undo is still running")
+    if (refusal := _refusal(result.content)) is not None:
+        raise refusal
     raise HTTPException(502, "the undo did not finish; check the note before trying again")

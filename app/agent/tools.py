@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import quote, urlparse
 
+import asyncpg
 import cachetools
 import httpx
 
@@ -3540,6 +3541,14 @@ def _error_result(msg: str) -> ToolResult:
     return ToolResult(content=msg, status="error", error=msg, duration_ms=0, ran=False)
 
 
+ALREADY_UNDONE = "already undone"
+
+
+def is_already_undone(result: ToolResult) -> bool:
+    """True when a call lost the one-live-undo index: the row is undone or being undone."""
+    return not result.ran and (result.error or "").startswith(ALREADY_UNDONE)
+
+
 _push_tasks: set[asyncio.Task] = set()
 
 
@@ -3627,7 +3636,9 @@ async def execute_tool(name: str, args: dict[str, Any], ctx: ToolContext) -> Too
         return await _hold(name, args, ctx, c, decision)
     try:
         row_id = await store.open_row(ctx, name, args, c, decision)
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, asyncpg.UniqueViolationError) and ctx.undo_of is not None:
+            return _error_result(ALREADY_UNDONE)
         logger.exception("change_record row for %s could not be opened", name)
         return _error_result("The change record is unavailable, so the tool was not run.")
     refusal = await _refusal(name, args, ctx, decision)
