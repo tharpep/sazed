@@ -80,6 +80,73 @@ def test_pulse_with_a_custom_window_drops_what_the_default_would_keep():
     assert live.pulse([NOW_TS - 100], NOW, buckets=4, width_s=10) == [0, 0, 0, 0]
 
 
+def test_pulse_ends_its_newest_bucket_at_the_next_25_second_boundary():
+    now = NOW + timedelta(seconds=7)
+
+    result = live.pulse([NOW_TS + 3, NOW_TS - 1, NOW_TS - 26], now)
+
+    assert result == [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1]
+
+
+def test_pulse_keeps_a_timestamp_in_the_part_of_the_newest_bucket_that_is_not_yet_over():
+    now = NOW + timedelta(seconds=7)
+
+    assert live.pulse([NOW_TS + 6], now)[-1] == 1
+    assert live.pulse([NOW_TS + 7], now)[-1] == 1
+
+
+def test_pulse_still_ignores_a_timestamp_after_now_inside_the_newest_bucket():
+    now = NOW + timedelta(seconds=7)
+
+    assert live.pulse([NOW_TS + 8, NOW_TS + 20, NOW + timedelta(seconds=24)], now) == [0] * 12
+
+
+def test_pulse_polls_five_seconds_apart_in_one_bucket_see_the_same_bars():
+    events = [NOW_TS - 160, NOW_TS - 21, NOW_TS - 1, NOW_TS + 1]
+
+    first = live.pulse(events, NOW + timedelta(seconds=2))
+    second = live.pulse(events, NOW + timedelta(seconds=7))
+
+    assert first == second
+    assert sum(first) == 4
+
+
+def test_pulse_crossing_a_boundary_shifts_every_bar_one_bucket_older():
+    events = [NOW_TS - 100, NOW_TS - 30, NOW_TS + 10]
+
+    before = live.pulse(events, NOW + timedelta(seconds=24))
+    after = live.pulse(events, NOW + timedelta(seconds=26))
+
+    assert before[0] == 0
+    assert after == before[1:] + [0]
+    assert sum(before) == 3
+
+
+def test_pulse_boundary_follows_a_fractional_now():
+    result = live.pulse([NOW_TS], NOW + timedelta(milliseconds=1))
+
+    assert result[10] == 1
+    assert sum(result) == 1
+
+
+def test_pulse_window_stays_twelve_buckets_from_the_boundary():
+    now = NOW + timedelta(seconds=7)
+
+    result = live.pulse([NOW_TS - 275, NOW_TS - 274], now)
+
+    assert len(result) == 12
+    assert result[0] == 1
+    assert sum(result) == 1
+
+
+def test_pulse_boundary_uses_the_width_it_is_given():
+    now = NOW + timedelta(seconds=3)
+
+    result = live.pulse([NOW_TS - 1], now, buckets=4, width_s=10)
+
+    assert result == [0, 0, 1, 0]
+
+
 def question(text="Which branch should I use?", asked_ago=600, agent_id=None):
     return {"text": text, "agent_id": agent_id, "asked_at": ago(asked_ago)}
 
@@ -290,14 +357,29 @@ def saved_plan(slug, saved_ago, *, state="active"):
     }
 
 
-def test_payload_has_exactly_the_four_sections_now_and_degraded():
+def test_payload_has_exactly_the_documented_keys_and_empty_defaults():
     payload = assemble()
 
-    assert set(payload) == {"now", "needs_you", "running", "projects", "maps", "degraded"}
+    assert set(payload) == {
+        "now",
+        "pulse_end",
+        "needs_you",
+        "running",
+        "paused_sessions",
+        "recent",
+        "last_event_at",
+        "projects",
+        "maps",
+        "degraded",
+    }
     assert iso(payload["now"]) == NOW
+    assert iso(payload["pulse_end"]) == NOW
     assert payload["degraded"] == []
     assert payload["needs_you"] == []
     assert payload["running"] == []
+    assert payload["paused_sessions"] == 0
+    assert payload["recent"] == []
+    assert payload["last_event_at"] is None
     assert payload["projects"] == []
     assert payload["maps"] == []
 
@@ -345,12 +427,13 @@ def test_each_needs_you_entry_has_the_documented_keys():
 
     assert payload["needs_you"]
     for entry in payload["needs_you"]:
-        assert set(entry) == {"kind", "title", "source", "since", "ref"}
+        assert set(entry) == {"kind", "title", "source", "since", "ref", "blocking"}
+        assert isinstance(entry["blocking"], bool)
         assert isinstance(entry["title"], str)
         assert isinstance(entry["ref"], dict)
 
 
-def test_needs_you_is_oldest_first_across_kinds_with_confirmations_last():
+def test_needs_you_puts_blocking_first_then_oldest_first_with_confirmations_last():
     payload = assemble(
         command=command(
             needs=[needs_card(updated_ago=4 * 3600), dispatch_need(updated_ago=3600)],
@@ -362,15 +445,18 @@ def test_needs_you_is_oldest_first_across_kinds_with_confirmations_last():
     )
 
     assert [e["kind"] for e in payload["needs_you"]] == [
-        "plan",
         "job",
         "held",
         "question",
         "dispatch",
+        "plan",
         "confirmations",
     ]
-    since = [iso(e["since"]) for e in payload["needs_you"][:-1]]
-    assert since == sorted(since)
+    blocking = [e for e in payload["needs_you"] if e["blocking"]]
+    rest = [e for e in payload["needs_you"][:-1] if not e["blocking"]]
+    for part in (blocking, rest):
+        since = [iso(e["since"]) for e in part]
+        assert since == sorted(since)
 
 
 def test_an_open_session_question_is_a_question_entry():
@@ -460,7 +546,7 @@ def test_a_question_card_stays_a_job_entry_and_adds_no_card_entry():
     assert by_kind["card"]["ref"] == {"card_id": "item:card-2"}
 
 
-def test_card_entries_sort_oldest_first_with_the_other_needs():
+def test_card_entries_sort_oldest_first_after_the_blocking_needs():
     payload = assemble(
         command=command(
             needs=[
@@ -473,12 +559,12 @@ def test_card_entries_sort_oldest_first_with_the_other_needs():
     )
 
     assert [e["kind"] for e in payload["needs_you"]] == [
-        "card",
         "dispatch",
+        "card",
         "card",
         "confirmations",
     ]
-    assert [e["source"] for e in payload["needs_you"][:3:2]] == ["Older", "Newer"]
+    assert [e["source"] for e in payload["needs_you"][1:3]] == ["Older", "Newer"]
 
 
 def test_a_dispatch_need_is_a_dispatch_entry():
@@ -547,7 +633,9 @@ def test_each_running_unit_has_the_documented_keys_and_a_twelve_bucket_pulse():
             "quiet_s",
             "status",
             "pulse",
+            "has_activity_data",
         }
+        assert isinstance(unit["has_activity_data"], bool)
         assert isinstance(unit["elapsed_s"], int)
         assert isinstance(unit["quiet_s"], int)
         assert isinstance(unit["quiet"], bool)
@@ -613,16 +701,13 @@ def test_a_session_silent_too_long_is_quiet():
     assert unit["status"] == "not_heard_from"
 
 
-def test_a_session_waiting_on_pryce_is_not_quiet_however_long_it_has_waited():
-    waiting = session("idle-1", state="idle", heard_ago=3 * 3600)
+def test_a_session_asking_pryce_is_not_quiet_however_long_it_has_waited():
     asking = session("ask-1", state="running", heard_ago=2 * 3600, asking=question())
-    payload = assemble(command=command(sessions=[waiting, asking]))
+    payload = assemble(command=command(sessions=[asking]))
 
-    by_id = running_by_id(payload)
-    assert by_id["idle-1"]["quiet"] is False
-    assert by_id["idle-1"]["quiet_s"] == 3 * 3600
-    assert by_id["ask-1"]["quiet"] is False
-    assert by_id["ask-1"]["quiet_s"] == 2 * 3600
+    unit = running_by_id(payload)["ask-1"]
+    assert unit["quiet"] is False
+    assert unit["quiet_s"] == 2 * 3600
 
 
 def test_only_not_heard_from_makes_a_unit_quiet():
@@ -1126,6 +1211,302 @@ def test_plans_that_are_not_active_are_not_maps():
     )
 
     assert [m["slug"] for m in payload["maps"]] == ["live"]
+
+
+def test_assemble_names_the_boundary_its_pulses_end_at():
+    now = NOW + timedelta(seconds=7)
+    payload = assemble(
+        now=now,
+        command=command(sessions=[session("s1", heard_ago=1)]),
+        session_events=[{"session_id": "s1", "ts": NOW_TS - 1}],
+    )
+
+    assert iso(payload["pulse_end"]) == NOW + timedelta(seconds=25)
+    assert payload["running"][0]["pulse"] == live.pulse([NOW_TS - 1], now)
+    assert payload["running"][0]["pulse"][10] == 1
+
+
+def test_a_need_that_blocks_is_flagged_and_one_that_does_not_is_not():
+    payload = assemble(
+        command=command(
+            needs=[needs_card(), dispatch_need()],
+            sessions=[session(asking=question())],
+            plans_to_approve=[plan_card()],
+        ),
+        held=[{"id": "held-1", "title": "Restart a container", "created_at": ago(900)}],
+        confirmations=1,
+    )
+
+    blocking = {e["kind"]: e["blocking"] for e in payload["needs_you"]}
+    assert blocking == {
+        "question": True,
+        "held": True,
+        "job": True,
+        "dispatch": True,
+        "plan": False,
+        "confirmations": False,
+    }
+
+
+@pytest.mark.parametrize(
+    ("next_text", "blocks"),
+    [
+        ("Approve the job", True),
+        ("Ready to merge", False),
+        ("CI still failing", False),
+        ("Answer its question", False),
+    ],
+)
+def test_a_card_need_blocks_only_when_it_waits_for_a_job_approval(next_text, blocks):
+    card = needs_card("Ship the feed", asking=None, next_text=next_text, card_id="item:card-7")
+
+    (entry,) = assemble(command=command(needs=[card]))["needs_you"]
+
+    assert entry["kind"] == "card"
+    assert entry["blocking"] is blocks
+
+
+def test_a_job_asking_is_blocking_whatever_its_card_says_next():
+    card = needs_card("Pick a merge strategy", asking="Merge?", next_text="Ready to merge")
+
+    (entry,) = assemble(command=command(needs=[card]))["needs_you"]
+
+    assert entry["kind"] == "job"
+    assert entry["blocking"] is True
+
+
+def test_blocking_needs_come_first_each_part_oldest_first_and_confirmations_last():
+    payload = assemble(
+        command=command(
+            needs=[
+                needs_card(
+                    "Merge it", asking=None, next_text="Ready to merge", updated_ago=4 * 3600
+                ),
+                needs_card(
+                    "Approve it",
+                    asking=None,
+                    next_text="Approve the job",
+                    updated_ago=1800,
+                    card_id="item:approve",
+                ),
+            ],
+            sessions=[session(asking=question(asked_ago=2 * 3600))],
+            plans_to_approve=[plan_card(updated_ago=5 * 3600)],
+        ),
+        held=[{"id": "held-1", "title": "Restart a container", "created_at": ago(3 * 3600)}],
+        confirmations=2,
+    )
+
+    assert [(e["kind"], e["blocking"]) for e in payload["needs_you"]] == [
+        ("held", True),
+        ("question", True),
+        ("card", True),
+        ("plan", False),
+        ("card", False),
+        ("confirmations", False),
+    ]
+    assert payload["needs_you"][2]["source"] == "Approve it"
+    assert payload["needs_you"][4]["source"] == "Merge it"
+
+
+def test_an_idle_session_is_paused_and_leaves_running():
+    payload = assemble(
+        command=command(
+            sessions=[
+                session("idle-1", state="idle", heard_ago=3 * 3600),
+                session("busy-1", heard_ago=5),
+            ]
+        )
+    )
+
+    assert [u["id"] for u in payload["running"]] == ["busy-1"]
+    assert payload["paused_sessions"] == 1
+
+
+def test_paused_sessions_counts_every_idle_session_without_a_question():
+    payload = assemble(
+        command=command(
+            sessions=[
+                session("idle-1", state="idle"),
+                session("idle-2", state="idle", heard_ago=7200),
+                session("idle-3", state="idle", asking=question()),
+                session("busy-1"),
+                session("gone-1", state="ended"),
+            ]
+        )
+    )
+
+    assert payload["paused_sessions"] == 2
+    assert [u["id"] for u in payload["running"]] == ["busy-1"]
+
+
+def test_an_idle_session_with_a_question_is_in_needs_you_only():
+    payload = assemble(
+        command=command(sessions=[session("ask-1", state="idle", asking=question())])
+    )
+
+    assert payload["running"] == []
+    assert payload["paused_sessions"] == 0
+    assert [e["kind"] for e in payload["needs_you"]] == ["question"]
+
+
+def test_an_idle_session_not_heard_from_for_too_long_stays_in_running_as_quiet():
+    stalled = session("stalled-1", state="idle", status="not_heard_from", heard_ago=2 * 86_400)
+
+    payload = assemble(command=command(sessions=[stalled]))
+
+    (unit,) = payload["running"]
+    assert unit["id"] == "stalled-1"
+    assert unit["quiet"] is True
+    assert unit["status"] == "not_heard_from"
+    assert payload["paused_sessions"] == 0
+
+
+def test_last_event_at_is_null_with_nothing_running():
+    assert assemble()["last_event_at"] is None
+    assert (
+        assemble(command=command(sessions=[session("gone", state="ended")]))["last_event_at"]
+        is None
+    )
+
+
+def test_last_event_at_is_the_newest_activity_across_the_running_units():
+    payload = assemble(
+        command=command(
+            sessions=[session("s1", heard_ago=100)],
+            working=[job("job-1"), dispatch_task("plan-a", "t1", beat_ago=500)],
+        ),
+        job_events={"job-1": [{"at": ago(300)}, {"at": ago(30)}]},
+        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(900)}],
+    )
+
+    assert iso(payload["last_event_at"]) == ago(30)
+
+
+def test_last_event_at_counts_a_session_event_newer_than_it_was_last_heard():
+    payload = assemble(
+        command=command(sessions=[session("s1", heard_ago=100)]),
+        session_events=[{"session_id": "s1", "ts": NOW_TS - 20}],
+    )
+
+    assert iso(payload["last_event_at"]) == ago(20)
+
+
+def test_last_event_at_counts_a_dispatch_step_newer_than_its_heartbeat():
+    working = [dispatch_task("plan-a", "t1", beat_ago=200)]
+    (unit_id,) = [u["id"] for u in assemble(command=command(working=working))["running"]]
+
+    payload = assemble(
+        command=command(working=working), dispatch_steps={unit_id: [{"ts": NOW_TS - 6}]}
+    )
+
+    assert iso(payload["last_event_at"]) == ago(6)
+
+
+def test_last_event_at_for_an_automation_alone_is_when_it_started():
+    payload = assemble(
+        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(120)}]
+    )
+
+    assert iso(payload["last_event_at"]) == ago(120)
+
+
+def test_a_finished_unit_in_recent_does_not_move_last_event_at():
+    payload = assemble(recent=[finished("job", "job-1", ago(10))])
+
+    assert payload["last_event_at"] is None
+
+
+def test_sessions_jobs_and_dispatch_tasks_have_activity_data_and_automations_do_not():
+    payload = assemble(
+        command=command(sessions=[session("s1")], working=[job("job-1"), dispatch_task()]),
+        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(120)}],
+    )
+
+    flags = {u["kind"]: u["has_activity_data"] for u in payload["running"]}
+    assert flags == {"session": True, "job": True, "dispatch": True, "automation": False}
+
+
+def test_a_job_with_no_events_still_has_activity_data():
+    payload = assemble(command=command(working=[job("job-1")]), job_events={})
+
+    assert payload["running"][0]["has_activity_data"] is True
+    assert payload["running"][0]["pulse"] == [0] * 12
+
+
+def finished(
+    kind="job", unit_id="job-1", at=None, *, outcome="done", title="Review the PR", **over
+):
+    return {
+        "kind": kind,
+        "id": unit_id,
+        "title": title,
+        "outcome": outcome,
+        "finished_at": at or ago(60),
+        "project": None,
+    } | over
+
+
+def test_recent_entries_have_the_documented_keys_with_an_iso_finish_time():
+    payload = assemble(recent=[finished("job", "job-1", ago(90), project="board")])
+
+    json.dumps(payload)
+    (entry,) = payload["recent"]
+    assert entry == {
+        "kind": "job",
+        "id": "job-1",
+        "title": "Review the PR",
+        "outcome": "done",
+        "finished_at": ago(90).isoformat(),
+        "project": "board",
+    }
+    assert iso(entry["finished_at"]) == ago(90)
+
+
+def test_recent_keeps_a_null_project_null():
+    (entry,) = assemble(recent=[finished()])["recent"]
+
+    assert entry["project"] is None
+
+
+@pytest.mark.parametrize("kind", ["job", "session", "dispatch", "automation"])
+@pytest.mark.parametrize("outcome", ["done", "failed", "timed_out", "cancelled"])
+def test_recent_passes_every_kind_and_outcome_through(kind, outcome):
+    (entry,) = assemble(recent=[finished(kind, "u-1", outcome=outcome)])["recent"]
+
+    assert (entry["kind"], entry["outcome"]) == (kind, outcome)
+
+
+def test_recent_is_newest_first_across_kinds():
+    payload = assemble(
+        recent=[
+            finished("job", "old", ago(7200)),
+            finished("automation", "newest", ago(30)),
+            finished("session", "mid", ago(3600)),
+            finished("dispatch", "second", ago(600)),
+        ]
+    )
+
+    assert [e["id"] for e in payload["recent"]] == ["newest", "second", "mid", "old"]
+
+
+def test_recent_is_capped_at_eight_keeping_the_newest():
+    rows = [finished("job", f"job-{n}", ago(100 * (n + 1))) for n in range(11)]
+
+    payload = assemble(recent=list(reversed(rows)))
+
+    assert [e["id"] for e in payload["recent"]] == [f"job-{n}" for n in range(8)]
+
+
+def test_recent_drops_what_finished_more_than_a_day_ago():
+    payload = assemble(
+        recent=[
+            finished("job", "inside", ago(23 * 3600 + 3000)),
+            finished("job", "outside", ago(24 * 3600 + 60)),
+        ]
+    )
+
+    assert [e["id"] for e in payload["recent"]] == ["inside"]
 
 
 @pytest.fixture
