@@ -1,24 +1,38 @@
 """GET /board/live: the payload the console's live board panel polls."""
 
 import asyncio
+import logging
 import math
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Awaitable, Iterable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypeVar
 
 from app.automations import store as automations
-from app.board import command, plans, projects
+from app.board import command, dispatch, plans, projects
 from app.jobs import store as jobs
 from app.record import store as record
 from app.sessions import store as sessions
 
+logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
+SOURCES = (
+    "command",
+    "session_events",
+    "job_events",
+    "dispatch_steps",
+    "automations",
+    "held",
+    "confirmations",
+    "projects",
+    "plans",
+)
 PULSE_BUCKETS = 12
 PULSE_WIDTH_S = 25
 MAPS_SHOWN = 6
 TITLE_CHARS = 200
-JOB_EVENTS_READ = 500
 
 
 def pulse(
@@ -71,6 +85,8 @@ def _needs(
         elif n.get("question"):
             ref = {"card_id": n["id"], "job_id": n["job_id"]}
             add("job", _line(n["question"], n["title"]), n["title"], n["updated_at"], ref)
+        else:
+            add("card", n["next"], n["title"], n["updated_at"], {"card_id": n["id"]})
     for c in cmd["plans_to_approve"]:
         ref = {"card_id": c["id"], "plan_id": c["plan_id"]}
         add("plan", c["title"], c["repo"] or "plan", c["updated_at"], ref)
@@ -107,13 +123,20 @@ def _unit(kind, unit_id, title, now, **fields) -> tuple[datetime, dict[str, Any]
     }
 
 
+def _moment(value: float | datetime) -> datetime:
+    return value if isinstance(value, datetime) else datetime.fromtimestamp(value, UTC)
+
+
 def _running(
     cmd: dict[str, Any],
     session_events: list[dict[str, Any]],
     job_events: dict[str, list[dict[str, Any]]],
+    dispatch_steps: dict[str, list[dict[str, Any]]],
     automation_runs: list[dict[str, Any]],
     now: datetime,
 ) -> list[dict[str, Any]]:
+    """The running units, latest activity first; a job's pulse comes in bursts as its worker posts
+    events in batches about every 20 s."""
     by_session: dict[str, list[float]] = defaultdict(list)
     for e in session_events:
         by_session[e["session_id"]].append(e["ts"])
@@ -138,8 +161,8 @@ def _running(
             )
         )
     for w in cmd["working"]:
-        started = datetime.fromtimestamp(now.timestamp() - w["elapsed_s"], UTC)
         if w["kind"] == "job":
+            started = datetime.fromtimestamp(now.timestamp() - w["elapsed_s"], UTC)
             times = [e["at"] for e in job_events.get(w["job_id"], [])]
             units.append(
                 _unit(
@@ -155,20 +178,26 @@ def _running(
                 )
             )
         else:
+            unit_id = f"{w['plan']}:{w['task']}"
+            started = _moment(w["running_since"])
+            times = [s["ts"] for s in dispatch_steps.get(unit_id, [])]
             units.append(
                 _unit(
                     "dispatch",
-                    f"{w['plan']}:{w['task']}",
+                    unit_id,
                     w["title"],
                     now,
                     doing=w["line"] or (w["steps"][0] if w["steps"] else None),
                     started=started,
-                    last=w["heartbeat_at"] or started,
+                    last=max(map(_moment, times), default=w["heartbeat_at"] or started),
+                    pulse=pulse(times, now),
                 )
             )
     for r in automation_runs:
         units.append(
-            _unit("automation", r["id"], r["name"], now, started=r["started_at"], last=now)
+            _unit(
+                "automation", r["id"], r["name"], now, started=r["started_at"], last=r["started_at"]
+            )
         )
     units.sort(key=lambda pair: (pair[1]["quiet"], -pair[0].timestamp()))
     return [unit for _, unit in units]
@@ -176,14 +205,23 @@ def _running(
 
 def _project(row: dict[str, Any]) -> dict[str, Any]:
     steps = row["workstreams"]
-    current = next((w for w in steps if w["status"] == "in_flight"), None) or next(
-        (w for w in steps if w["status"] == "next"), None
+    ordered = sorted(steps, key=lambda w: w["position"])
+    current = next((w for w in ordered if w["status"] in ("needs_me", "in_flight")), None) or next(
+        (w for w in ordered if w["status"] == "next"), None
     )
     if current is None:
         state, step = "quiet", None
     else:
         progress = current["progress"]
-        state = "running" if progress["in_flight"] else "ready" if progress["next"] else "quiet"
+        state = (
+            "needs_you"
+            if progress["needs_me"]
+            else "running"
+            if progress["in_flight"]
+            else "ready"
+            if progress["next"]
+            else "quiet"
+        )
         step = {
             "position": current["position"],
             "title": current["title"],
@@ -207,45 +245,89 @@ def assemble(
     command: dict[str, Any],
     session_events: list[dict[str, Any]],
     job_events: dict[str, list[dict[str, Any]]],
+    dispatch_steps: dict[str, list[dict[str, Any]]],
     automation_runs: list[dict[str, Any]],
     held: list[dict[str, Any]],
     confirmations: int,
     projects: list[dict[str, Any]],
     plans: list[dict[str, Any]],
     now: datetime,
+    degraded: list[str] | None = None,
 ) -> dict[str, Any]:
     return {
         "now": now.isoformat(),
         "needs_you": _needs(command, held, confirmations),
-        "running": _running(command, session_events, job_events, automation_runs, now),
+        "running": _running(
+            command, session_events, job_events, dispatch_steps, automation_runs, now
+        ),
         "projects": [_project(p) for p in projects if p["tier"] == "active"],
         "maps": _maps(plans),
+        "degraded": degraded or [],
     }
 
 
+async def _read(source: str, read: Awaitable[T], empty: T, failed: set[str]) -> T:
+    """What `read` returns, or `empty` once it fails, with the failure logged and recorded."""
+    try:
+        return await read
+    except Exception:
+        logger.warning(
+            "live board source %s failed; its part of the panel is empty", source, exc_info=True
+        )
+        failed.add(source)
+        return empty
+
+
 async def summary() -> dict[str, Any]:
-    now = datetime.now(UTC)
-    cmd = await command.summary()
-    live_sessions = [s["session_id"] for s in cmd["sessions"] if s["state"] != "ended"]
-    job_ids = [w["job_id"] for w in cmd["working"] if w["kind"] == "job"]
-    since = now.timestamp() - PULSE_BUCKETS * PULSE_WIDTH_S
-    events, runs, held, confirmations, project_rows, plan_rows, *per_job = await asyncio.gather(
-        sessions.events_since(live_sessions, since),
-        automations.running_runs(),
-        record.pending_held(),
-        record.confirmations_pending(),
-        projects.list_projects(),
-        plans.list_plans(state="active"),
-        *(jobs.get_recent_events(uuid.UUID(j), JOB_EVENTS_READ) for j in job_ids),
+    failed: set[str] = set()
+    cmd = await _read(
+        "command",
+        command.summary(),
+        {"needs": [], "working": [], "sessions": [], "plans_to_approve": []},
+        failed,
     )
+    live_sessions = [s["session_id"] for s in cmd["sessions"] if s["state"] != "ended"]
+    job_ids = [uuid.UUID(w["job_id"]) for w in cmd["working"] if w["kind"] == "job"]
+    starts = {
+        (w["plan"], w["task"]): w["running_since"]
+        for w in cmd["working"]
+        if w["kind"] == "dispatch"
+    }
+    since = datetime.now(UTC).timestamp() - PULSE_BUCKETS * PULSE_WIDTH_S
+    reads: dict[str, Awaitable[Any]] = {
+        "session_events": _read(
+            "session_events", sessions.events_since(live_sessions, since), [], failed
+        ),
+        "job_events": _read(
+            "job_events",
+            jobs.event_times_since(job_ids, datetime.fromtimestamp(since, UTC)),
+            [],
+            failed,
+        ),
+        "automations": _read("automations", automations.running_runs(), [], failed),
+        "held": _read("held", record.pending_held(), [], failed),
+        "confirmations": _read("confirmations", record.confirmations_pending(), 0, failed),
+        "projects": _read("projects", projects.list_projects(), [], failed),
+        "plans": _read("plans", plans.list_plans(state="active"), [], failed),
+    }
+    if starts:
+        reads["dispatch_steps"] = _read("dispatch_steps", dispatch.steps_since(starts), {}, failed)
+    found = dict(zip(reads, await asyncio.gather(*reads.values()), strict=True))
+    job_times: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in found["job_events"]:
+        job_times[str(row["job_id"])].append({"at": row["at"]})
     return assemble(
         command=cmd,
-        session_events=events,
-        job_events=dict(zip(job_ids, per_job, strict=True)),
-        automation_runs=runs,
-        held=held,
-        confirmations=confirmations,
-        projects=project_rows,
-        plans=plan_rows,
-        now=now,
+        session_events=found["session_events"],
+        job_events=dict(job_times),
+        dispatch_steps={
+            f"{plan}:{task}": rows for (plan, task), rows in found.get("dispatch_steps", {}).items()
+        },
+        automation_runs=found["automations"],
+        held=found["held"],
+        confirmations=found["confirmations"],
+        projects=found["projects"],
+        plans=found["plans"],
+        now=datetime.now(UTC),
+        degraded=[name for name in SOURCES if name in failed],
     )

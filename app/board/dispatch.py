@@ -475,6 +475,7 @@ async def command_parts(now: datetime) -> tuple[list[dict], list[dict]]:
                     "model": defn.get("model"),
                     "profile": defn.get("profile"),
                     "elapsed_s": int(age),
+                    "running_since": running_since(history[(plan, task)]),
                     "line": row["line"],
                     "steps": [f"{s['tool']}: {s['text']}" for s in run[-2:][::-1]],
                     "tools": len(run),

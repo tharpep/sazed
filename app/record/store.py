@@ -17,6 +17,7 @@ from app.policy import Decision, snapshot
 
 logger = logging.getLogger(__name__)
 
+PENDING_CONFIRMATIONS = "status = 'pending' AND created_at > NOW() - INTERVAL '10 minutes'"
 SUMMARY_CHARS = 300
 EFFECT_CHARS = 200
 _NUL_ESCAPE = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")
@@ -266,9 +267,7 @@ async def consume_approval(
     return used == 1
 
 
-async def settle_held(
-    approval_id: str, status: Literal["released", "denied", "expired"]
-) -> bool:
+async def settle_held(approval_id: str, status: Literal["released", "denied", "expired"]) -> bool:
     """End a held row; False when it was already settled."""
     moved = await get_pool().fetchval(
         "UPDATE change_record SET status = $2, finished_at = now()"
@@ -304,8 +303,7 @@ async def pending_held() -> list[dict[str, Any]]:
 async def confirmations_pending() -> int:
     """The chat confirmations that still wait for a yes, by the ten-minute window chat applies."""
     return await get_pool().fetchval(
-        "SELECT count(*) FROM pending_actions"
-        " WHERE status = 'pending' AND created_at > now() - INTERVAL '10 minutes'"
+        f"SELECT count(*) FROM pending_actions WHERE {PENDING_CONFIRMATIONS}"
     )
 
 
