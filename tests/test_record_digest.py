@@ -1,6 +1,7 @@
 """Card e0672284: the daily digest of what Sazed did on its own, built from the change record."""
 
 import re
+import typing
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -34,6 +35,7 @@ LINE_KEYS = {
     "outcome",
     "detail",
     "verdict",
+    "undoable",
 }
 
 
@@ -69,6 +71,8 @@ def _row(row_id: int, **fields) -> dict:
         "target": "Thor Pro/2026-12-10 grocery list.md",
         "verdict": None,
         "automation_name": None,
+        "undo": False,
+        "undo_of": False,
         **fields,
     }
 
@@ -661,3 +665,77 @@ def test_the_app_mounts_the_record_routes_behind_the_api_key(monkeypatch):
     client = TestClient(app)
     assert client.get("/record/digest").status_code == 401
     assert client.post("/record/lines/record:1/fine").status_code == 401
+
+
+def test_a_done_filing_with_an_undo_is_undoable_and_one_without_is_not(digest):
+    result = _build(digest, [_row(1, undo=True), _row(2, undo=False, at=NOON - timedelta(hours=1))])
+
+    assert [(line.id, line.undoable) for line in result.lines] == [
+        ("record:1", True),
+        ("record:2", False),
+    ]
+
+
+def test_a_filing_undone_by_a_done_unfile_is_an_undone_line_and_not_unreviewed(digest):
+    result = _build(
+        digest,
+        [_row(1, undo=True, undo_of=True), _row(2, at=NOON - timedelta(hours=1))],
+    )
+
+    undone, other = result.lines
+    assert (undone.outcome, undone.undoable, undone.kind) == ("undone", False, "did")
+    assert (other.outcome, other.verdict) == ("done", None)
+    assert result.unreviewed == 1
+    assert "undone" in typing.get_args(digest_module.Outcome)
+
+
+def test_undoing_leaves_the_verdict_column_to_fine_only(digest):
+    result = _build(digest, [_row(1, undo=True, undo_of=True, verdict="fine")])
+
+    [line] = result.lines
+    assert (line.outcome, line.verdict, result.unreviewed) == ("undone", "fine", 0)
+
+
+def test_an_approved_filing_is_undoable_through_its_release_row(digest):
+    held = _row(1, status="released", approval_id="a-1", effect=None, target=None)
+    release = _row(2, approval_id="a-1", undo=True, at=NOON + timedelta(minutes=1))
+
+    [line] = _build(digest, [held, release]).lines
+
+    assert (line.id, line.kind, line.outcome, line.undoable) == (
+        "record:1",
+        "asked",
+        "approved",
+        True,
+    )
+
+
+def test_an_approved_filing_undone_through_its_release_row_is_an_undone_line(digest):
+    held = _row(1, status="released", approval_id="a-1", effect=None, target=None)
+    release = _row(2, approval_id="a-1", undo=True, undo_of=True, at=NOON + timedelta(minutes=1))
+
+    result = _build(digest, [held, release])
+
+    [line] = result.lines
+    assert (line.id, line.outcome, line.undoable) == ("record:1", "undone", False)
+    assert result.unreviewed == 0
+
+
+def test_the_undo_route_is_mounted_behind_the_api_key(monkeypatch):
+    from app.main import app
+
+    monkeypatch.setattr(settings, "api_key", "secret")
+    paths = app.openapi()["paths"]
+
+    assert "post" in paths["/record/lines/{line_id}/undo"]
+    assert TestClient(app).post("/record/lines/record:1/undo").status_code == 401
+
+
+@pytest.mark.parametrize("line_id", ["foo:1", "record:x", "record:", "run:not-a-uuid", "812"])
+def test_an_undo_of_a_line_id_of_another_shape_is_a_422(client, line_id):
+    assert client.post(f"/record/lines/{line_id}/undo").status_code == 422
+
+
+@pytest.mark.parametrize("line_id", ["record:1%0A", f"run:{RUN_ID}%0A"])
+def test_an_undo_of_a_line_id_with_a_trailing_newline_is_a_422(client, line_id):
+    assert client.post(f"/record/lines/{line_id}/undo").status_code == 422

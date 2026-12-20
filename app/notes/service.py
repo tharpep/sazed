@@ -126,14 +126,36 @@ def model_is_down(exc: anthropic.APIError) -> bool:
     return isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500
 
 
+async def _undone_versions(paths: list[str]) -> dict[str, str]:
+    """The asked notes an undo put back, by path and version; empty when the record cannot say."""
+    try:
+        return await record_store.undone_notes(paths)
+    except Exception:
+        logger.info("Notes sweep: could not read the undone notes", exc_info=True)
+        return {}
+
+
+async def _is_undone(path: str, undone: dict[str, str]) -> bool:
+    """True when the note at this path is the one an undo put back, unedited since."""
+    if path not in undone:
+        return False
+    try:
+        return (await read_note(path)).get("version") == undone[path]
+    except NotesError:
+        return False
+
+
 async def sweep_once(limit: int | None = None) -> dict:
     listing = await list_notes(folder=INBOX, limit=limit or settings.notes_sweep_batch)
     paths = [note["path"] for note in reversed(listing["notes"])]
+    undone = await _undone_versions(paths)
     filed: list[dict] = []
     waiting = 0
     failed = 0
     model_down = False
     for path in paths:
+        if await _is_undone(path, undone):
+            continue
         try:
             result = await file_note(path, allow_model=not model_down)
         except anthropic.APIError as exc:

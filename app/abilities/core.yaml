@@ -1,4 +1,8 @@
 tools:
   request_escalation: {class: self}
   memory_update: {class: compensable}
-  vault_file_note: {class: reversible}
+  vault_file_note:
+    class: reversible
+    undo: vault_unfile_note
+    drill: tests/test_undo_drill.py::test_filing_round_trip
+  vault_unfile_note: {class: reversible}

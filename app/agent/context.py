@@ -8,18 +8,21 @@ from app.policy import PolicySnapshot
 
 @dataclass(frozen=True)
 class ToolContext:
-    actor: Literal["chat", "automation", "think"]
+    actor: Literal["chat", "automation", "think", "console"]
     session_id: str | None
     run_id: str | None
     interactive: bool
     approval: str | None = None
     tainted: bool = False
     releasing: bool = False
+    undo_of: int | None = None
     policy: PolicySnapshot | None = field(default=None, compare=False)
 
 
 FILING_TOOL = "vault_file_note"
 FILER_ONLY_TOOLS = frozenset({FILING_TOOL})
+UNDO_TOOL = "vault_unfile_note"
+UNDO_ONLY_TOOLS = frozenset({UNDO_TOOL})
 FILER = ToolContext(actor="automation", session_id=None, run_id="notes-filer", interactive=False)
 
 

@@ -1,0 +1,19 @@
+"""How each tool's action is taken back: a recipe turns a call into its inverse."""
+
+from collections.abc import Callable
+from typing import Any
+
+from app.agent.context import FILING_TOOL, UNDO_TOOL
+
+Inverse = dict[str, Any]
+Recipe = Callable[[dict[str, Any], dict[str, Any]], Inverse | None]
+
+
+def _unfile(args: dict[str, Any], result: dict[str, Any]) -> Inverse | None:
+    path, version = result.get("path"), result.get("version")
+    if not isinstance(path, str) or not isinstance(version, str):
+        return None
+    return {"tool": UNDO_TOOL, "args": {"path": path, "version": version}}
+
+
+RECIPES: dict[str, Recipe] = {FILING_TOOL: _unfile}

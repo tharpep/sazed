@@ -115,6 +115,7 @@ async def recover_stranded(grace_s: int) -> None:
                     payload["session_id"],
                     payload["run_id"],
                     payload["interactive"],
+                    undo_of=payload.get("undo_of"),
                 )
                 task = asyncio.create_task(tools._push_held(payload["tool"], ctx))
                 tools._push_tasks.add(task)

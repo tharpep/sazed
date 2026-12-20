@@ -11,7 +11,8 @@ from typing import Any, Literal, NamedTuple
 from asyncpg import Record
 
 from app.abilities import CLASSIFICATIONS, TAINTING_CALLS, Classification
-from app.agent.context import FILING_TOOL, ToolContext
+from app.abilities.undo import RECIPES
+from app.agent.context import FILING_TOOL, UNDO_ONLY_TOOLS, UNDO_TOOL, ToolContext
 from app.db import get_pool
 from app.policy import Decision, snapshot
 
@@ -39,7 +40,7 @@ def args_hash(args: dict[str, Any]) -> str:
 def held_payload(
     ctx: ToolContext, tool: str, args: dict[str, Any], decision: Decision
 ) -> dict[str, Any]:
-    return {
+    payload = {
         "tool": tool,
         "args": args,
         "args_hash": args_hash(args),
@@ -50,6 +51,9 @@ def held_payload(
         "reason": decision.reason,
         "tainted": ctx.tainted,
     }
+    if tool in UNDO_ONLY_TOOLS or ctx.undo_of is not None:
+        payload["undo_of"] = ctx.undo_of
+    return payload
 
 
 def level(ctx: ToolContext) -> str:
@@ -65,13 +69,23 @@ def _filed_path(result_summary: str | None) -> str | None:
     return path if isinstance(path, str) else None
 
 
-def _insert_row(status: str) -> str:
+def _restored(result_summary: str | None) -> tuple[str, str] | None:
+    """The inbox path and version an un-file put back, from its full result."""
+    try:
+        restored = json.loads(result_summary or "")
+        path, version = restored["path"], restored["version"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return (path, version) if isinstance(path, str) and isinstance(version, str) else None
+
+
+def _insert_row(status: str, undoes: bool) -> str:
     return (
         "INSERT INTO change_record"
         " (actor, session_id, run_id, interactive, approval_id, tool, args, ability, class,"
-        " outward, decision, reason, tainted, level, status)"
+        f" outward, decision, reason, tainted, level, {'undo_of, ' if undoes else ''}status)"
         " VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, $11, $12, $13, $14,"
-        f" '{status}') RETURNING id"
+        f" {'$15, ' if undoes else ''}'{status}') RETURNING id"
     )
 
 
@@ -98,6 +112,7 @@ def _row_params(
         decision.reason,
         ctx.tainted,
         level(ctx),
+        *(() if ctx.undo_of is None else (ctx.undo_of,)),
     )
 
 
@@ -110,7 +125,8 @@ async def open_row(
 ) -> int:
     """Insert a 'checked' row for a call about to run and return its id."""
     return await get_pool().fetchval(
-        _insert_row("checked"), *_row_params(ctx, ctx.approval, tool, args, c, decision)
+        _insert_row("checked", ctx.undo_of is not None),
+        *_row_params(ctx, ctx.approval, tool, args, c, decision),
     )
 
 
@@ -135,26 +151,50 @@ async def run_tainted(run_id: str, session_id: str | None) -> bool:
         return True
 
 
+def _inverse(tool: str, args: Any, result_summary: str | None) -> dict[str, Any] | None:
+    """The tool's recipe applied to the full result; None when it has none, or it fails."""
+    recipe = RECIPES.get(tool)
+    if recipe is None:
+        return None
+    try:
+        if isinstance(args, str):
+            args = json.loads(args)
+        result = json.loads(result_summary or "")
+        return recipe(args, result) if isinstance(result, dict) else None
+    except Exception:
+        logger.warning("the undo recipe for %s failed", tool, exc_info=True)
+        return None
+
+
 async def close_row(
     row_id: int, status: Literal["done", "failed"], result_summary: str | None
 ) -> None:
     """Set a row's outcome; a failure is logged, since the tool already ran."""
     summary = None if result_summary is None else result_summary[:SUMMARY_CHARS]
     try:
-        tool = await get_pool().fetchval(
+        row = await get_pool().fetchrow(
             "UPDATE change_record SET status = $2, result_summary = $3, finished_at = now()"
-            " WHERE id = $1 RETURNING tool",
+            " WHERE id = $1 RETURNING tool, args",
             row_id,
             status,
             summary,
         )
-        filed = _filed_path(result_summary) if tool == FILING_TOOL and status == "done" else None
-        if filed is not None:
+        tool = row["tool"]
+        target = version = effect = None
+        if status == "done" and tool == FILING_TOOL and (filed := _filed_path(result_summary)):
+            target, effect = filed, f"filed note {filed}"
+        elif status == "done" and tool == UNDO_TOOL and (restored := _restored(result_summary)):
+            (target, version), effect = restored, f"unfiled note {restored[0]}"
+        undo = _inverse(tool, row["args"], result_summary) if status == "done" else None
+        if target is not None or undo is not None:
             await get_pool().execute(
-                "UPDATE change_record SET target = $2, effect = $3 WHERE id = $1",
+                "UPDATE change_record SET target = $2, effect = $3, undo = $4::jsonb,"
+                " target_version = $5 WHERE id = $1",
                 row_id,
-                filed,
-                f"filed note {filed}"[:EFFECT_CHARS],
+                target,
+                None if effect is None else effect[:EFFECT_CHARS],
+                None if undo is None else _jsonb(undo),
+                version,
             )
     except Exception:
         logger.warning("change_record row %s could not be closed", row_id, exc_info=True)
@@ -232,7 +272,8 @@ async def hold(
                 _jsonb(payload),
             )
         await conn.fetchval(
-            _insert_row("held"), *_row_params(ctx, str(approval_id), tool, args, c, decision)
+            _insert_row("held", ctx.undo_of is not None),
+            *_row_params(ctx, str(approval_id), tool, args, c, decision),
         )
     return HeldCall(str(approval_id), is_new=True)
 
@@ -266,9 +307,7 @@ async def consume_approval(
     return used == 1
 
 
-async def settle_held(
-    approval_id: str, status: Literal["released", "denied", "expired"]
-) -> bool:
+async def settle_held(approval_id: str, status: Literal["released", "denied", "expired"]) -> bool:
     """End a held row; False when it was already settled."""
     moved = await get_pool().fetchval(
         "UPDATE change_record SET status = $2, finished_at = now()"
@@ -347,6 +386,10 @@ async def digest_records(start: datetime, end: datetime) -> list[Record]:
         " AND status IN ('done', 'failed', 'interrupted'))"
         " SELECT c.id, c.at, c.actor, c.run_id, c.approval_id, c.tool, c.decision, c.reason,"
         " c.status, c.result_summary, c.effect, c.target, c.verdict,"
+        " (c.status = 'done' AND c.undo IS NOT NULL AND NOT EXISTS (SELECT 1 FROM change_record u"
+        " WHERE u.undo_of = c.id AND u.status = 'checked')) AS undo,"
+        " EXISTS (SELECT 1 FROM change_record u"
+        " WHERE u.undo_of = c.id AND u.status = 'done') AS undo_of,"
         " coalesce(by_run.name, by_session.name) AS automation_name"
         " FROM every c LEFT JOIN automation_runs rr"
         f" ON rr.id = CASE WHEN c.run_id ~ '{_UUID_TEXT}' THEN c.run_id::uuid END"
@@ -408,3 +451,48 @@ async def mark_fine(
     if seen["verdict_at"] is None:
         return "missing", None
     return "already", seen["verdict_at"]
+
+
+async def undo_target(line_id: int) -> Record | None:
+    """The row that did a digest line's work: a released ask's release row, else the line's own."""
+    pool = get_pool()
+    columns = "SELECT id, status, undo FROM change_record"
+    line = await pool.fetchrow(
+        f"SELECT id, status, approval_id FROM change_record WHERE id = $1 AND {DIGEST_LINE}",
+        line_id,
+    )
+    if line is None:
+        return None
+    if line["status"] == "released":
+        release = await pool.fetchrow(
+            f"{columns} WHERE approval_id = $1 AND id <> $2"
+            " AND status IN ('checked', 'done', 'failed', 'interrupted') ORDER BY id DESC LIMIT 1",
+            line["approval_id"],
+            line_id,
+        )
+        if release is not None:
+            return release
+    return await pool.fetchrow(f"{columns} WHERE id = $1", line_id)
+
+
+async def live_undo(row_id: int) -> Literal["checked", "done"] | None:
+    """The status of the checked or done un-file row that links to this row, if there is one."""
+    return await get_pool().fetchval(
+        "SELECT status FROM change_record WHERE undo_of = $1 AND status IN ('checked', 'done')"
+        " LIMIT 1",
+        row_id,
+    )
+
+
+async def undone_notes(paths: list[str]) -> dict[str, str]:
+    """Each asked inbox path to the version its newest done un-file put back."""
+    if not paths:
+        return {}
+    rows = await get_pool().fetch(
+        "SELECT DISTINCT ON (target) target, target_version FROM change_record"
+        " WHERE tool = $1 AND status = 'done' AND target = ANY($2::text[])"
+        " ORDER BY target, id DESC",
+        UNDO_TOOL,
+        paths,
+    )
+    return {row["target"]: row["target_version"] for row in rows}

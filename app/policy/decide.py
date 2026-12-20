@@ -37,7 +37,7 @@ class ToolCall:
 
     tool: str
     args_hash: str
-    actor: Literal["chat", "automation", "think"]
+    actor: Literal["chat", "automation", "think", "console"]
     interactive: bool
     cls: str | None
     outward: bool
