@@ -25,6 +25,7 @@ SOURCES = [
     "command",
     "session_events",
     "job_events",
+    "dispatch_steps",
     "automations",
     "held",
     "confirmations",
@@ -75,11 +76,11 @@ def job(job_id: str, title: str) -> dict:
     }
 
 
-def dispatch(running_ago: float = 30) -> dict:
+def dispatch(running_ago: float = 30, task: str = "t1") -> dict:
     return {
         "kind": "dispatch",
         "plan": "plan-x",
-        "task": "t1",
+        "task": task,
         "title": "Dispatch task",
         "line": "working",
         "steps": [],
@@ -197,6 +198,7 @@ class Stores:
             return []
 
         async def steps_since(starts):
+            check("dispatch_steps")
             self.step_calls.append(dict(starts))
             return {k: v for k, v in self.dispatch_steps.items() if k in starts}
 
@@ -268,7 +270,7 @@ class Stores:
         now = datetime.now(UTC)
         self.command = {
             "needs": [asking_card()],
-            "working": [job(JOB_A, "Job A")],
+            "working": [job(JOB_A, "Job A"), dispatch()],
             "sessions": [
                 session("live-1"),
                 session(
@@ -283,6 +285,7 @@ class Stores:
             {"session_id": "live-1", "ts": now.timestamp() - 3},
         ]
         self.job_events = {JOB_A: [{"at": now - timedelta(seconds=2)}] * 3}
+        self.dispatch_steps = {("plan-x", "t1"): [{"ts": now.timestamp() - 2}] * 4}
         self.runs = [{"id": "run-1", "name": "Nightly sync", "started_at": now}]
         self.held = [{"id": "h1", "title": "Push to main", "created_at": now}]
         self.confirmations = 2
@@ -408,7 +411,7 @@ async def test_a_job_with_no_event_rows_has_a_flat_pulse(stores):
     assert sum(by_id(payload["running"])[JOB_B]["pulse"]) == 0
 
 
-async def test_dispatch_steps_are_read_once_from_when_each_task_started(stores):
+async def test_dispatch_steps_are_read_once_from_when_each_task_started_inside_the_window(stores):
     task = dispatch(running_ago=240)
     stores.command["working"] = [task]
 
@@ -416,6 +419,21 @@ async def test_dispatch_steps_are_read_once_from_when_each_task_started(stores):
 
     [starts] = stores.step_calls
     assert starts == {("plan-x", "t1"): task["running_since"]}
+
+
+async def test_dispatch_steps_are_never_read_from_before_the_pulse_window(stores):
+    inside = dispatch(running_ago=100, task="t1")
+    before = dispatch(running_ago=7200, task="t2")
+    stores.command["working"] = [inside, before]
+
+    earliest = datetime.now(UTC).timestamp()
+    await live.summary()
+    latest = datetime.now(UTC).timestamp()
+
+    [starts] = stores.step_calls
+    assert starts[("plan-x", "t1")] == inside["running_since"]
+    assert earliest - 300 <= starts[("plan-x", "t2")] <= latest - 300
+    assert starts[("plan-x", "t2")] > before["running_since"]
 
 
 async def test_dispatch_steps_become_that_tasks_pulse(stores):
@@ -560,6 +578,7 @@ def lost_by(source: str, payload: dict) -> None:
     assert ("question" in kinds(payload)) is (source != "command")
     assert ("live-1" in units) is (source != "command")
     assert (JOB_A in units) is (source != "command")
+    assert ("plan-x:t1" in units) is (source != "command")
 
 
 @pytest.mark.parametrize("source", SOURCES)
@@ -609,6 +628,116 @@ async def test_failing_job_events_leave_the_job_with_a_flat_pulse(stores):
     assert units["live-1"]["pulse"][-1] == 2
 
 
+async def test_failing_dispatch_steps_leave_the_dispatch_unit_flat_and_the_panel_alone(stores):
+    stores.fill()
+    healthy = await live.summary()
+    stores.failing = {"dispatch_steps"}
+
+    payload = await live.summary()
+
+    assert healthy["degraded"] == []
+    assert by_id(healthy["running"])["plan-x:t1"]["pulse"][-1] == 4
+    assert payload["degraded"] == ["dispatch_steps"]
+    unit = by_id(payload["running"])["plan-x:t1"]
+    assert unit["pulse"] == [0] * 12
+    assert unit["has_activity_data"] is False
+    units = by_id(payload["running"])
+    assert units["live-1"]["pulse"][-1] == 2
+    assert units[JOB_A]["pulse"][-1] == 3
+    assert kinds(payload) == kinds(healthy)
+    assert payload["recent"] == healthy["recent"]
+    assert payload["projects"] == healthy["projects"]
+    assert payload["maps"] == healthy["maps"]
+
+
+async def test_a_healthy_read_leaves_every_unit_but_automations_with_activity_data(stores):
+    stores.fill()
+
+    payload = await live.summary()
+
+    flags = {u["kind"]: u["has_activity_data"] for u in payload["running"]}
+    assert flags == {"session": True, "job": True, "dispatch": True, "automation": False}
+
+
+@pytest.mark.parametrize(
+    ("source", "kind"),
+    [("session_events", "session"), ("job_events", "job"), ("dispatch_steps", "dispatch")],
+)
+async def test_a_failed_pulse_source_leaves_only_the_units_it_feeds_without_activity_data(
+    stores, source, kind
+):
+    stores.fill()
+    stores.failing = {source}
+
+    payload = await live.summary()
+
+    flags = {u["kind"]: u["has_activity_data"] for u in payload["running"]}
+    assert flags == {
+        "session": kind != "session",
+        "job": kind != "job",
+        "dispatch": kind != "dispatch",
+        "automation": False,
+    }
+
+
+@pytest.mark.parametrize("source", ["held", "plans", "projects", "automations", "recent_jobs"])
+async def test_a_failure_elsewhere_leaves_activity_data_alone(stores, source):
+    stores.fill()
+    stores.failing = {source}
+
+    payload = await live.summary()
+
+    flags = {u["kind"]: u["has_activity_data"] for u in payload["running"]}
+    assert flags["session"] and flags["job"] and flags["dispatch"]
+
+
+async def test_at_most_four_sources_are_read_at_once(stores, monkeypatch):
+    stores.fill()
+    gate = asyncio.Event()
+    reading = {"now": 0, "peak": 0, "started": 0}
+    held_open = [
+        (live.sessions, "events_since"),
+        (live.jobs, "event_times_since"),
+        (dispatch_store, "steps_since"),
+        (live.automations, "running_runs"),
+        (live.record, "pending_held"),
+        (live.record, "confirmations_pending"),
+        (live.projects, "list_projects"),
+        (live.plans, "list_plans"),
+        (board_store, "finished_since"),
+        (live.automations, "finished_runs"),
+        (live.sessions, "ended_since"),
+        (dispatch_store, "finished_since"),
+    ]
+
+    def waits_for_gate(read):
+        async def wrapper(*args, **kwargs):
+            reading["now"] += 1
+            reading["started"] += 1
+            reading["peak"] = max(reading["peak"], reading["now"])
+            try:
+                await gate.wait()
+            finally:
+                reading["now"] -= 1
+            return await read(*args, **kwargs)
+
+        return wrapper
+
+    for owner, name in held_open:
+        monkeypatch.setattr(owner, name, waits_for_gate(getattr(owner, name)))
+
+    task = asyncio.create_task(live.summary())
+    await asyncio.sleep(0.05)
+    blocked_at = reading["now"]
+    gate.set()
+    payload = await task
+
+    assert blocked_at == 4
+    assert reading["peak"] == 4
+    assert reading["started"] == len(held_open)
+    assert payload["degraded"] == []
+
+
 async def test_a_failed_confirmations_read_counts_as_none(stores):
     stores.fill()
     stores.failing = {"confirmations"}
@@ -637,7 +766,7 @@ async def test_every_source_failing_still_gives_an_empty_payload(stores):
 
     payload = await live.summary()
 
-    assert sorted(payload["degraded"]) == sorted(SOURCES)
+    assert sorted(payload["degraded"]) == sorted(s for s in SOURCES if s != "dispatch_steps")
     assert payload["needs_you"] == []
     assert payload["running"] == []
     assert payload["projects"] == []
@@ -680,12 +809,11 @@ async def test_every_recent_source_is_read_for_the_last_24_hours(stores):
 
 
 async def test_finished_jobs_become_recent_entries_with_their_outcome(stores):
-    ids = [str(uuid.uuid4()) for _ in range(4)]
+    ids = [str(uuid.uuid4()) for _ in range(3)]
     stores.finished_jobs = [
         finished_job(ids[0], "succeeded", 100, "Built it"),
         finished_job(ids[1], "failed", 200, "Broke it"),
         finished_job(ids[2], "timed_out", 300, "Ran long"),
-        finished_job(ids[3], "cancelled", 400, "Stopped it"),
     ]
 
     payload = await live.summary()
@@ -695,7 +823,6 @@ async def test_finished_jobs_become_recent_entries_with_their_outcome(stores):
         ids[0]: "done",
         ids[1]: "failed",
         ids[2]: "timed_out",
-        ids[3]: "cancelled",
     }
     built = entries[ids[0]]
     assert built["kind"] == "job"
@@ -760,7 +887,6 @@ async def test_finished_dispatch_tasks_become_recent_entries_named_like_the_runn
         finished_task("plan-a", "ok", "succeeded", 100, project="board"),
         finished_task("plan-a", "bad", "failed", 200),
         finished_task("plan-a", "slow", "timed_out", 300),
-        finished_task("plan-a", "stopped", "cancelled", 400),
     ]
 
     payload = await live.summary()
@@ -771,12 +897,29 @@ async def test_finished_dispatch_tasks_become_recent_entries_named_like_the_runn
         "plan-a:ok": "done",
         "plan-a:bad": "failed",
         "plan-a:slow": "timed_out",
-        "plan-a:stopped": "cancelled",
     }
     assert entries["plan-a:ok"]["kind"] == "dispatch"
     assert entries["plan-a:ok"]["title"] == "ok: do it"
     assert entries["plan-a:ok"]["project"] == "board"
     assert entries["plan-a:bad"]["project"] is None
+
+
+async def test_cancelled_jobs_and_dispatch_tasks_never_appear_in_recent(stores):
+    cancelled_job = str(uuid.uuid4())
+    ok_job = str(uuid.uuid4())
+    stores.finished_jobs = [
+        finished_job(cancelled_job, "cancelled", 100),
+        finished_job(ok_job, "succeeded", 200),
+    ]
+    stores.finished_dispatch = [
+        finished_task("plan-a", "stopped", "cancelled", 100),
+        finished_task("plan-a", "ok", "succeeded", 200),
+    ]
+
+    payload = await live.summary()
+
+    assert sorted(recent_by_id(payload)) == sorted([ok_job, "plan-a:ok"])
+    assert "cancelled" not in {e["outcome"] for e in payload["recent"]}
 
 
 async def test_dispatch_tasks_that_were_skipped_are_not_recent_outcomes(stores):

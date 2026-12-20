@@ -96,12 +96,14 @@ def _row(task, state, age_s, *, run_state=None, plan="ui-pass"):
     }
 
 
-async def _finished(monkeypatch, rows, hours=24, plans=(PLAN,)):
+async def _finished(monkeypatch, rows, hours=24, plans=(PLAN,), asked=None):
     async def plan_rows():
         return list(plans)
 
-    async def rows_for(plan=None):
-        return rows
+    async def rows_for(plan=None, since=None):
+        if asked is not None:
+            asked.append(since)
+        return [r for r in rows if since is None or r["ts"] >= since.timestamp()]
 
     monkeypatch.setattr(dispatch, "plan_rows", plan_rows)
     monkeypatch.setattr(dispatch, "rows_for", rows_for)
@@ -121,20 +123,26 @@ async def test_a_task_whose_latest_row_is_final_is_finished_with_its_run_state(m
     assert entry["finished_at"] == datetime.fromtimestamp(rows[-1]["ts"], UTC)
 
 
-async def test_failed_timed_out_and_cancelled_tasks_are_finished_too(monkeypatch):
+async def test_failed_and_timed_out_tasks_are_finished_too(monkeypatch):
     rows = [
         _row("api", "failed", 60),
         _row("ui", "failed", 120, run_state="timed_out"),
-        _row("docs", "cleaned", 180, run_state="cancelled"),
     ]
 
     entries = await _finished(monkeypatch, rows)
 
-    assert {e["task"]: e["state"] for e in entries} == {
-        "api": "failed",
-        "ui": "timed_out",
-        "docs": "cancelled",
-    }
+    assert {e["task"]: e["state"] for e in entries} == {"api": "failed", "ui": "timed_out"}
+
+
+async def test_a_cancelled_task_is_not_finished(monkeypatch):
+    rows = [
+        _row("docs", "cleaned", 180, run_state="cancelled"),
+        _row("api", "done", 60, run_state="succeeded"),
+    ]
+
+    entries = await _finished(monkeypatch, rows)
+
+    assert [e["task"] for e in entries] == ["api"]
 
 
 async def test_running_waiting_and_skipped_tasks_are_not_finished(monkeypatch):
@@ -182,3 +190,58 @@ async def test_a_task_of_an_unknown_plan_is_titled_by_its_task_id_with_no_projec
 
     assert entry["title"] == "lost"
     assert entry["project"] is None
+
+
+async def test_finished_since_asks_for_rows_from_the_start_of_the_window(monkeypatch):
+    asked: list[datetime | None] = []
+
+    before = datetime.now(UTC)
+    await _finished(monkeypatch, [], hours=24, asked=asked)
+    after = datetime.now(UTC)
+
+    [since] = asked
+    assert before - timedelta(hours=24) <= since <= after - timedelta(hours=24)
+
+
+async def test_rows_for_without_a_cutoff_still_returns_every_row_the_pool_gives(monkeypatch):
+    pool = _Pool([{"plan": "ui-pass", "task": t, "ts": 1.0, "meta": None} for t in ("a", "b")])
+    monkeypatch.setattr(dispatch, "get_pool", lambda: pool)
+
+    rows = await dispatch.rows_for()
+
+    assert [r["task"] for r in rows] == ["a", "b"]
+
+
+async def test_rows_for_with_a_cutoff_filters_rows_by_ts_at_that_moment(monkeypatch):
+    pool = _Pool()
+    monkeypatch.setattr(dispatch, "get_pool", lambda: pool)
+    cutoff = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+
+    await dispatch.rows_for(since=cutoff)
+
+    [(sql, args)] = pool.calls
+    assert "r.ts >=" in " ".join(sql.split())
+    assert cutoff.timestamp() in args
+
+
+async def test_rows_for_with_a_cutoff_still_filters_by_plan(monkeypatch):
+    pool = _Pool()
+    monkeypatch.setattr(dispatch, "get_pool", lambda: pool)
+    cutoff = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+
+    await dispatch.rows_for("ui-pass", since=cutoff)
+
+    [(_, args)] = pool.calls
+    assert "ui-pass" in args
+    assert cutoff.timestamp() in args
+
+
+async def test_rows_for_with_a_cutoff_keeps_the_row_shape(monkeypatch):
+    row = {"plan": "ui-pass", "task": "api", "ts": AT.timestamp(), "meta": "{}"}
+    pool = _Pool([row])
+    monkeypatch.setattr(dispatch, "get_pool", lambda: pool)
+
+    [shaped] = await dispatch.rows_for(since=AT - timedelta(hours=1))
+
+    assert shaped["task"] == "api"
+    assert shaped["meta"] == {}

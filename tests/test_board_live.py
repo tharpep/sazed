@@ -550,8 +550,20 @@ def test_card_entries_sort_oldest_first_after_the_blocking_needs():
     payload = assemble(
         command=command(
             needs=[
-                needs_card("Newer", asking=None, updated_ago=600, card_id="item:new"),
-                needs_card("Older", asking=None, updated_ago=7200, card_id="item:old"),
+                needs_card(
+                    "Newer",
+                    asking=None,
+                    updated_ago=600,
+                    next_text="Ready to merge",
+                    card_id="item:new",
+                ),
+                needs_card(
+                    "Older",
+                    asking=None,
+                    updated_ago=7200,
+                    next_text="Ready to merge",
+                    card_id="item:old",
+                ),
                 dispatch_need(updated_ago=3600),
             ]
         ),
@@ -1254,10 +1266,10 @@ def test_a_need_that_blocks_is_flagged_and_one_that_does_not_is_not():
         ("Approve the job", True),
         ("Ready to merge", False),
         ("CI still failing", False),
-        ("Answer its question", False),
+        ("Answer its question", True),
     ],
 )
-def test_a_card_need_blocks_only_when_it_waits_for_a_job_approval(next_text, blocks):
+def test_a_card_need_blocks_when_it_waits_for_a_job_approval_or_an_answer(next_text, blocks):
     card = needs_card("Ship the feed", asking=None, next_text=next_text, card_id="item:card-7")
 
     (entry,) = assemble(command=command(needs=[card]))["needs_you"]
@@ -1470,7 +1482,7 @@ def test_recent_keeps_a_null_project_null():
 
 
 @pytest.mark.parametrize("kind", ["job", "session", "dispatch", "automation"])
-@pytest.mark.parametrize("outcome", ["done", "failed", "timed_out", "cancelled"])
+@pytest.mark.parametrize("outcome", ["done", "failed", "timed_out"])
 def test_recent_passes_every_kind_and_outcome_through(kind, outcome):
     (entry,) = assemble(recent=[finished(kind, "u-1", outcome=outcome)])["recent"]
 
