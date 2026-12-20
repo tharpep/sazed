@@ -58,7 +58,7 @@ async def test_the_record_columns_exist_and_their_migration_applies_twice(pool, 
 async def test_the_undo_column_and_its_one_live_undo_index_exist_and_apply_twice(
     pool, database_dsn
 ):
-    """Migration 055 adds a nullable JSONB undo, and a row has at most one checked or done undo."""
+    """Migration 056 adds a nullable JSONB undo, and a row has at most one checked or done undo."""
     column = await pool.fetchrow(
         "SELECT data_type, is_nullable FROM information_schema.columns"
         " WHERE table_name = 'change_record' AND column_name = 'undo'"
@@ -81,9 +81,26 @@ async def test_the_undo_column_and_its_one_live_undo_index_exist_and_apply_twice
     with pytest.raises(asyncpg.UniqueViolationError):
         await pool.execute(insert, filed, "checked")
 
-    await pool.execute("DELETE FROM schema_migrations WHERE version = 55")
+    await pool.execute("DELETE FROM schema_migrations WHERE version = 56")
     try:
         await run_migrations(database_dsn)
     except asyncpg.PostgresError as exc:
-        raise AssertionError("migration 055 is not safe to run twice") from exc
-    assert 55 in {r[0] for r in await _recorded(pool)}
+        raise AssertionError("migration 056 is not safe to run twice") from exc
+    assert 56 in {r[0] for r in await _recorded(pool)}
+
+
+async def test_the_target_version_column_exists_and_survives_a_second_apply(pool, database_dsn):
+    """Migration 056 adds change_record.target_version as nullable text and can run twice."""
+    query = (
+        "SELECT data_type, is_nullable FROM information_schema.columns"
+        " WHERE table_name = 'change_record' AND column_name = 'target_version'"
+    )
+    column = await pool.fetchrow(query)
+    assert (column["data_type"], column["is_nullable"]) == ("text", "YES")
+
+    await pool.execute("DELETE FROM schema_migrations WHERE version = 56")
+    try:
+        await run_migrations(database_dsn)
+    except asyncpg.PostgresError as exc:
+        raise AssertionError("migration 056 is not safe to run twice") from exc
+    assert dict(await pool.fetchrow(query)) == dict(column)

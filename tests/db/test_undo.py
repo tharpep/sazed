@@ -487,3 +487,248 @@ async def test_the_sweep_files_a_note_under_the_name_of_a_filing_whose_undo_fail
     result = await service.sweep_once()
 
     assert [f["from"] for f in result["filed"]] == [SOURCE]
+
+
+LONG_SOURCE = "inbox/" + "n" * 150 + ".md"
+LONG_UNFILED = json.dumps(
+    {
+        "path": "inbox/" + "é" * 60 + ".md",
+        "from": "Homelab/" + "é" * 60 + ".md",
+        "version": "r1",
+    }
+)
+SEED_UNFILE = (
+    "INSERT INTO change_record (actor, interactive, tool, status, target, target_version)"
+    " VALUES ('console', true, $1, $2, $3, $4)"
+)
+
+
+async def _open_checked_unfile_row(pool) -> int:
+    return await pool.fetchval(
+        "INSERT INTO change_record (actor, interactive, tool, status, undo_of)"
+        " VALUES ('console', true, $1, 'checked', NULL) RETURNING id",
+        UNDO_TOOL,
+    )
+
+
+async def test_closing_a_done_unfile_row_sets_target_version_and_effect_from_the_full_result(pool):
+    row_id = await _open_checked_unfile_row(pool)
+    restored = json.loads(LONG_UNFILED)
+    assert len(LONG_UNFILED) > store.SUMMARY_CHARS
+
+    await store.close_row(row_id, "done", LONG_UNFILED)
+
+    row = await pool.fetchrow("SELECT * FROM change_record WHERE id = $1", row_id)
+    assert len(row["result_summary"]) == store.SUMMARY_CHARS
+    assert row["status"] == "done"
+    assert row["target"] == restored["path"]
+    assert row["target_version"] == "r1"
+    assert row["effect"] == f"unfiled note {restored['path']}"
+    assert row["undo"] is None
+
+
+async def test_closing_a_short_done_unfile_row_sets_the_same_columns(pool):
+    row_id = await _open_checked_unfile_row(pool)
+
+    await store.close_row(row_id, "done", json.dumps(RESTORED))
+
+    row = await pool.fetchrow("SELECT * FROM change_record WHERE id = $1", row_id)
+    assert (row["target"], row["target_version"]) == (SOURCE, version_of(ORIGINAL))
+    assert row["effect"] == f"unfiled note {SOURCE}"
+
+
+@pytest.mark.parametrize(
+    ("status", "content"),
+    [("failed", "Error 409: x changed since it was filed"), ("done", "not json at all")],
+    ids=["failed", "not-json"],
+)
+async def test_a_failed_or_unreadable_unfile_row_has_no_target_or_version(pool, status, content):
+    row_id = await _open_checked_unfile_row(pool)
+
+    await store.close_row(row_id, status, content)
+
+    row = await pool.fetchrow("SELECT * FROM change_record WHERE id = $1", row_id)
+    assert (row["status"], row["target"], row["target_version"]) == (status, None, None)
+
+
+async def test_a_done_filing_row_has_no_target_version(pool, vault):
+    row_id = await _filed(pool)
+
+    row = await pool.fetchrow(
+        "SELECT target, target_version FROM change_record WHERE id = $1", row_id
+    )
+
+    assert (row["target"], row["target_version"]) == (FILED_PATH, None)
+
+
+async def test_undone_notes_gives_the_newest_done_version_of_each_asked_path_and_nothing_else(pool):
+    for tool, status, target, version in [
+        (UNDO_TOOL, "done", "inbox/a.md", "v1"),
+        (UNDO_TOOL, "done", "inbox/a.md", "v2"),
+        (UNDO_TOOL, "failed", "inbox/a.md", "v3"),
+        (UNDO_TOOL, "done", "inbox/b.md", "vb"),
+        (UNDO_TOOL, "done", "inbox/c.md", "vc"),
+        (FILING_TOOL, "done", "inbox/d.md", "vd"),
+    ]:
+        await pool.execute(SEED_UNFILE, tool, status, target, version)
+
+    found = await store.undone_notes(["inbox/a.md", "inbox/c.md", "inbox/d.md", "inbox/e.md"])
+
+    assert found == {"inbox/a.md": "v2", "inbox/c.md": "vc"}
+    assert await store.undone_notes([]) == {}
+
+
+async def test_the_sweep_skips_an_undone_note_whose_unfile_result_was_cut_at_300_characters(
+    pool, api, monkeypatch
+):
+    vault = notes_vault.install(monkeypatch, notes_vault.StatefulVault({LONG_SOURCE: ORIGINAL}))
+    await service.file_note(LONG_SOURCE)
+    row_id = await pool.fetchval(
+        "SELECT id FROM change_record WHERE tool = $1 AND status = 'done'", FILING_TOOL
+    )
+    assert (await _undo(api, row_id)).status_code == 200
+    [undone] = await _unfile_rows(pool)
+    assert len(undone["result_summary"]) == store.SUMMARY_CHARS
+    assert (undone["target"], undone["status"]) == (LONG_SOURCE, "done")
+
+    quiet = await service.sweep_once()
+
+    assert quiet["filed"] == []
+    assert quiet["failed"] == 0
+    assert vault.notes == {LONG_SOURCE: ORIGINAL}
+    assert len(vault.posts()) == 1
+
+    vault.notes[LONG_SOURCE] = ORIGINAL + " and the router"
+    refiled = await service.sweep_once()
+
+    assert [f["from"] for f in refiled["filed"]] == [LONG_SOURCE]
+
+
+async def test_the_sweep_still_skips_an_undone_note_after_more_than_200_later_unfile_rows(
+    pool, api, vault
+):
+    row_id = await _filed(pool)
+    await _undo(api, row_id)
+    await pool.execute(
+        "INSERT INTO change_record (actor, interactive, tool, status, target, target_version)"
+        " SELECT 'console', true, $1::text, 'done', 'inbox/other-' || g || '.md', 'v' || g"
+        " FROM generate_series(1, 250) AS g",
+        UNDO_TOOL,
+    )
+
+    quiet = await service.sweep_once()
+
+    assert quiet["filed"] == []
+    assert vault.notes == {SOURCE: ORIGINAL}
+    assert len(vault.posts()) == 1
+
+
+async def test_approving_a_held_undo_after_a_direct_undo_settles_once_and_runs_nothing_twice(
+    pool, api, vault, monkeypatch
+):
+    row_id = await _filed(pool)
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
+    held = await _undo(api, row_id)
+    assert held.status_code == 202
+    approval_id = held.json()["approval_id"]
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    assert (await _undo(api, row_id)).status_code == 200
+
+    await api.post(f"/approvals/{approval_id}/approve")
+
+    status = await pool.fetchval("SELECT status FROM approvals WHERE id = $1::uuid", approval_id)
+    assert status == "approved"
+    assert (await api.post(f"/approvals/{approval_id}/approve")).status_code == 409
+    assert [
+        r["status"]
+        for r in await pool.fetch(
+            "SELECT status FROM change_record WHERE tool = $1 ORDER BY status", UNDO_TOOL
+        )
+    ] == ["done", "released"]
+    assert len(vault.unfile_posts()) == 1
+    assert vault.notes == {SOURCE: ORIGINAL}
+
+
+def _lose_the_precheck(monkeypatch, pool, winner_then_fails: bool = False) -> None:
+    """Hide the live un-file from the route until it runs the undo, so the tap reaches the index."""
+    real_live, real_execute = store.live_undo, record_router.execute_tool
+    started = []
+
+    async def execute_tool(*args, **kwargs):
+        started.append(True)
+        return await real_execute(*args, **kwargs)
+
+    async def live_undo(row_id):
+        if not started:
+            return None
+        if winner_then_fails:
+            await pool.execute(
+                "UPDATE change_record SET status = 'failed' WHERE undo_of = $1", row_id
+            )
+        return await real_live(row_id)
+
+    monkeypatch.setattr(record_router, "execute_tool", execute_tool)
+    monkeypatch.setattr(store, "live_undo", live_undo)
+
+
+@pytest.mark.parametrize(
+    ("winner", "fails", "detail"),
+    [
+        ("done", False, "already undone"),
+        ("checked", False, "an undo is still running"),
+        ("checked", True, "an undo is still running"),
+    ],
+    ids=["winner-done", "winner-running", "winner-failed"],
+)
+async def test_the_loser_of_the_index_race_is_a_409_and_sends_nothing(
+    pool, api, vault, monkeypatch, winner, fails, detail
+):
+    row_id = await _filed(pool)
+    await pool.fetchval(INSERT, row_id, winner)
+    _lose_the_precheck(monkeypatch, pool, fails)
+
+    resp = await _undo(api, row_id)
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == detail
+    assert vault.unfile_posts() == []
+    assert len(await _unfile_rows(pool)) == 1
+
+
+async def test_an_approved_filing_whose_release_row_is_still_checked_is_a_409(
+    pool, api, vault, monkeypatch
+):
+    monkeypatch.setattr(settings, "autonomy_line_strict", True)
+    with pytest.raises(service.FilingHeld) as held:
+        await service.file_note(SOURCE)
+    assert (await api.post(f"/approvals/{held.value.approval_id}/approve")).status_code == 200
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    held_row, release_row = await pool.fetch(
+        "SELECT * FROM change_record WHERE approval_id = $1 ORDER BY id", held.value.approval_id
+    )
+    await pool.execute(
+        "UPDATE change_record SET status = 'checked', finished_at = NULL WHERE id = $1",
+        release_row["id"],
+    )
+
+    resp = await _undo(api, held_row["id"])
+
+    assert resp.status_code == 409
+    assert "filing is still running" in resp.json()["detail"].lower()
+    assert vault.unfile_posts() == []
+
+
+async def test_a_note_filed_without_an_archive_copy_is_a_422_that_stays_in_the_digest(
+    pool, api, vault
+):
+    row_id = await _filed(pool)
+    reason = "Homelab/a.md was not filed with an archive copy"
+    vault.unfile_reply = httpx.Response(400, json={"detail": reason})
+
+    resp = await _undo(api, row_id)
+
+    assert resp.status_code == 422
+    assert reason in resp.json()["detail"]
+    [row] = await _unfile_rows(pool)
+    assert (row["status"], row["undo_of"]) == ("failed", row_id)
+    assert (await _digest_lines(api))["lines"][f"record:{row_id}"]["undoable"] is True
