@@ -139,7 +139,9 @@ def job(job_id="job-1", *, title="Review the PR", elapsed_s=90, status="running"
     }
 
 
-def dispatch_task(plan="plan-a", task="t1", *, title="Write the store", elapsed_s=40):
+def dispatch_task(
+    plan="plan-a", task="t1", *, title="Write the store", elapsed_s=40, running_s=None, beat_ago=20
+):
     return {
         "kind": "dispatch",
         "plan": plan,
@@ -148,23 +150,31 @@ def dispatch_task(plan="plan-a", task="t1", *, title="Write the store", elapsed_
         "model": "sonnet",
         "profile": None,
         "elapsed_s": elapsed_s,
+        "running_since": NOW_TS - (elapsed_s if running_s is None else running_s),
         "line": "running tests",
         "steps": ["Bash: pytest"],
         "tools": 3,
         "timeout_s": None,
         "actions": [],
-        "heartbeat_at": ago(20),
+        "heartbeat_at": ago(beat_ago) if beat_ago is not None else None,
     }
 
 
-def needs_card(title="Pick a merge strategy", *, asking="Merge or squash?", updated_ago=3600):
+def needs_card(
+    title="Pick a merge strategy",
+    *,
+    asking="Merge or squash?",
+    updated_ago=3600,
+    next_text="Answer its question",
+    card_id="item:9d6f0c52-0000-4000-8000-000000000001",
+):
     return {
-        "id": "item:9d6f0c52-0000-4000-8000-000000000001",
+        "id": card_id,
         "kind": "item",
         "source": "backlog",
         "title": title,
         "stage": "needs_me",
-        "next": "Answer its question",
+        "next": next_text,
         "updated_at": ago(updated_ago),
         "repo": "sazed",
         "job_id": "job-9",
@@ -224,6 +234,7 @@ def assemble(**over):
         "command": command(),
         "session_events": [],
         "job_events": {},
+        "dispatch_steps": {},
         "automation_runs": [],
         "held": [],
         "confirmations": 0,
@@ -279,11 +290,12 @@ def saved_plan(slug, saved_ago, *, state="active"):
     }
 
 
-def test_payload_has_exactly_the_four_sections_and_now():
+def test_payload_has_exactly_the_four_sections_now_and_degraded():
     payload = assemble()
 
-    assert set(payload) == {"now", "needs_you", "running", "projects", "maps"}
+    assert set(payload) == {"now", "needs_you", "running", "projects", "maps", "degraded"}
     assert iso(payload["now"]) == NOW
+    assert payload["degraded"] == []
     assert payload["needs_you"] == []
     assert payload["running"] == []
     assert payload["projects"] == []
@@ -418,10 +430,55 @@ def test_a_needs_me_card_with_a_job_asking_is_a_job_entry():
     assert iso(entry["since"]) == ago(3600)
 
 
-def test_a_needs_me_card_without_a_question_is_not_a_job_entry():
-    payload = assemble(command=command(needs=[needs_card(asking=None)]))
+@pytest.mark.parametrize(
+    "next_text", ["Approve the job", "Ready to merge", "CI still failing", "Answer its question"]
+)
+def test_a_needs_me_card_without_a_question_is_a_card_entry(next_text):
+    card = needs_card(
+        "Ship the feed", asking=None, updated_ago=900, next_text=next_text, card_id="item:card-7"
+    )
+    payload = assemble(command=command(needs=[card]))
 
-    assert payload["needs_you"] == []
+    (entry,) = payload["needs_you"]
+    assert entry["kind"] == "card"
+    assert entry["title"] == next_text
+    assert entry["source"] == "Ship the feed"
+    assert iso(entry["since"]) == ago(900)
+    assert entry["ref"] == {"card_id": "item:card-7"}
+
+
+def test_a_question_card_stays_a_job_entry_and_adds_no_card_entry():
+    asking = needs_card("Pick a merge strategy", asking="Merge?", card_id="item:card-1")
+    waiting = needs_card(
+        "Ship the feed", asking=None, next_text="Ready to merge", card_id="item:card-2"
+    )
+    payload = assemble(command=command(needs=[asking, waiting]))
+
+    assert sorted(e["kind"] for e in payload["needs_you"]) == ["card", "job"]
+    by_kind = {e["kind"]: e for e in payload["needs_you"]}
+    assert by_kind["job"]["ref"]["card_id"] == "item:card-1"
+    assert by_kind["card"]["ref"] == {"card_id": "item:card-2"}
+
+
+def test_card_entries_sort_oldest_first_with_the_other_needs():
+    payload = assemble(
+        command=command(
+            needs=[
+                needs_card("Newer", asking=None, updated_ago=600, card_id="item:new"),
+                needs_card("Older", asking=None, updated_ago=7200, card_id="item:old"),
+                dispatch_need(updated_ago=3600),
+            ]
+        ),
+        confirmations=1,
+    )
+
+    assert [e["kind"] for e in payload["needs_you"]] == [
+        "card",
+        "dispatch",
+        "card",
+        "confirmations",
+    ]
+    assert [e["source"] for e in payload["needs_you"][:3:2]] == ["Older", "Newer"]
 
 
 def test_a_dispatch_need_is_a_dispatch_entry():
@@ -722,6 +779,160 @@ def test_a_job_ranks_by_its_latest_event_among_sessions():
     assert [u["id"] for u in payload["running"]] == ["recent", "job-1", "stale"]
 
 
+def test_a_dispatch_pulse_counts_its_steps_by_the_id_the_unit_carries():
+    working = [dispatch_task("plan-a", "t1"), dispatch_task("plan-a", "t2")]
+    unit_ids = [u["id"] for u in assemble(command=command(working=working))["running"]]
+    first, second = unit_ids
+    steps = [
+        {"ts": NOW_TS - 5},
+        {"ts": NOW_TS - 8},
+        {"ts": NOW_TS - 290},
+    ]
+
+    payload = assemble(
+        command=command(working=working),
+        dispatch_steps={first: steps, second: [{"ts": NOW_TS - 160}]},
+    )
+
+    by_id = running_by_id(payload)
+    assert by_id[first]["pulse"] == live.pulse([NOW_TS - 5, NOW_TS - 8, NOW_TS - 290], NOW)
+    assert sum(by_id[first]["pulse"]) == 3
+    assert by_id[second]["pulse"] == live.pulse([NOW_TS - 160], NOW)
+
+
+def test_a_dispatch_pulse_accepts_datetime_step_times():
+    working = [dispatch_task()]
+    (unit_id,) = [u["id"] for u in assemble(command=command(working=working))["running"]]
+
+    payload = assemble(
+        command=command(working=working),
+        dispatch_steps={unit_id: [{"ts": ago(3)}, {"ts": NOW_TS - 4}]},
+    )
+
+    assert payload["running"][0]["pulse"][-1] == 2
+
+
+def test_a_dispatch_task_with_no_steps_has_a_flat_pulse():
+    payload = assemble(command=command(working=[dispatch_task()]), dispatch_steps={})
+
+    assert payload["running"][0]["pulse"] == [0] * 12
+
+
+def test_dispatch_steps_for_another_task_do_not_reach_this_one():
+    working = [dispatch_task("plan-a", "t1")]
+
+    payload = assemble(
+        command=command(working=working), dispatch_steps={"plan-z:other": [{"ts": NOW_TS - 5}]}
+    )
+
+    assert payload["running"][0]["pulse"] == [0] * 12
+
+
+def test_a_dispatch_task_was_last_active_at_its_newest_step():
+    working = [dispatch_task(beat_ago=200)]
+    (unit_id,) = [u["id"] for u in assemble(command=command(working=working))["running"]]
+
+    payload = assemble(
+        command=command(working=working),
+        dispatch_steps={unit_id: [{"ts": NOW_TS - 90}, {"ts": NOW_TS - 6}, {"ts": NOW_TS - 30}]},
+    )
+
+    assert payload["running"][0]["quiet_s"] == 6
+
+
+def test_a_dispatch_task_without_steps_was_last_active_at_its_heartbeat():
+    payload = assemble(command=command(working=[dispatch_task(beat_ago=20)]))
+
+    assert payload["running"][0]["quiet_s"] == 20
+
+
+def test_a_dispatch_task_with_fresh_steps_ranks_above_a_session_heard_longer_ago():
+    working = [dispatch_task()]
+    (unit_id,) = [u["id"] for u in assemble(command=command(working=working))["running"]]
+
+    payload = assemble(
+        command=command(working=working, sessions=[session("sess-1", heard_ago=10)]),
+        dispatch_steps={unit_id: [{"ts": NOW_TS - 2}]},
+    )
+
+    assert [u["kind"] for u in payload["running"]] == ["dispatch", "session"]
+
+
+def test_a_dispatch_unit_counts_its_elapsed_time_from_when_the_run_started():
+    task = dispatch_task(elapsed_s=15, running_s=600)
+
+    payload = assemble(command=command(working=[task]))
+
+    assert payload["running"][0]["elapsed_s"] == 600
+
+
+def test_a_dispatch_unit_elapsed_time_does_not_follow_its_newest_row():
+    young_row = dispatch_task("plan-a", "t1", elapsed_s=5, running_s=300)
+    old_row = dispatch_task("plan-a", "t2", elapsed_s=200, running_s=300)
+
+    payload = assemble(command=command(working=[young_row, old_row]))
+
+    assert [u["elapsed_s"] for u in payload["running"]] == [300, 300]
+
+
+def test_a_recent_session_ranks_above_an_automation_that_started_long_ago():
+    payload = assemble(
+        command=command(sessions=[session("sess-1", heard_ago=5)]),
+        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(600)}],
+    )
+
+    assert [u["id"] for u in payload["running"]] == ["sess-1", "run-1"]
+
+
+def test_an_automation_that_just_started_ranks_above_an_older_session():
+    payload = assemble(
+        command=command(sessions=[session("sess-1", heard_ago=60)]),
+        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(10)}],
+    )
+
+    assert [u["id"] for u in payload["running"]] == ["run-1", "sess-1"]
+
+
+def test_automation_runs_rank_newest_start_first():
+    payload = assemble(
+        automation_runs=[
+            {"id": "old", "name": "Old", "started_at": ago(900)},
+            {"id": "new", "name": "New", "started_at": ago(30)},
+            {"id": "mid", "name": "Mid", "started_at": ago(300)},
+        ]
+    )
+
+    assert [u["id"] for u in payload["running"]] == ["new", "mid", "old"]
+
+
+def test_an_automation_quiet_seconds_count_from_when_it_started_and_it_is_never_quiet():
+    payload = assemble(
+        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(7200)}]
+    )
+
+    (unit,) = payload["running"]
+    assert unit["quiet_s"] == 7200
+    assert unit["elapsed_s"] == 7200
+    assert unit["quiet"] is False
+
+
+def test_an_automation_run_whose_steps_carry_no_times_keeps_a_flat_pulse():
+    run = {
+        "id": "run-1",
+        "name": "Nightly sync",
+        "started_at": ago(120),
+        "steps": [
+            {"name": "fetch", "kind": "tool", "status": "ok", "duration_ms": 900},
+            {"name": "summarise", "kind": "llm", "status": "running"},
+        ],
+    }
+
+    (unit,) = assemble(automation_runs=[run])["running"]
+
+    assert unit["pulse"] == [0] * 12
+    assert unit["quiet_s"] == 120
+
+
 def test_only_active_tier_projects_appear():
     steps = [step(1, "Feed", "next", upcoming=2)]
     payload = assemble(
@@ -809,6 +1020,72 @@ def test_a_project_with_no_steps_is_quiet_with_no_step():
     assert entry["step"] is None
 
 
+def test_a_step_waiting_on_pryce_is_the_current_step_and_the_project_needs_you():
+    steps = [
+        step(1, "Schema", "done", done=4),
+        step(2, "Feed", "needs_me", done=1, needs_me=1, upcoming=1),
+        step(3, "Panel", "planned", upcoming=3),
+    ]
+    payload = assemble(projects=[project("board", "Board", steps)])
+
+    (entry,) = payload["projects"]
+    assert entry["state"] == "needs_you"
+    assert entry["step"] == {"position": 2, "title": "Feed", "done": 1, "total": 3}
+
+
+def test_a_needs_me_step_beats_an_earlier_next_step():
+    steps = [
+        step(1, "Early", "next", upcoming=2),
+        step(2, "Late", "needs_me", needs_me=1),
+    ]
+    payload = assemble(projects=[project("board", "Board", steps)])
+
+    (entry,) = payload["projects"]
+    assert entry["state"] == "needs_you"
+    assert entry["step"]["title"] == "Late"
+
+
+def test_the_first_needs_me_or_in_flight_step_by_position_is_current():
+    needs_first = [
+        step(1, "Ask", "needs_me", needs_me=1),
+        step(2, "Run", "in_flight", in_flight=1),
+    ]
+    running_first = [
+        step(1, "Run", "in_flight", in_flight=1),
+        step(2, "Ask", "needs_me", needs_me=1),
+    ]
+    payload = assemble(
+        projects=[
+            project("a", "A", needs_first),
+            project("b", "B", running_first),
+        ]
+    )
+
+    first, second = payload["projects"]
+    assert (first["state"], first["step"]["title"]) == ("needs_you", "Ask")
+    assert (second["state"], second["step"]["title"]) == ("running", "Run")
+
+
+def test_a_step_with_cards_in_flight_and_waiting_needs_you():
+    steps = [step(1, "Feed", "needs_me", in_flight=2, needs_me=1, upcoming=1)]
+    payload = assemble(projects=[project("board", "Board", steps)])
+
+    assert payload["projects"][0]["state"] == "needs_you"
+
+
+def test_a_blocked_or_planned_step_is_never_current():
+    steps = [
+        step(1, "Schema", "done", done=2),
+        step(2, "Waiting", "blocked", upcoming=2),
+        step(3, "Later", "planned", upcoming=2),
+    ]
+    payload = assemble(projects=[project("board", "Board", steps)])
+
+    (entry,) = payload["projects"]
+    assert entry["state"] == "quiet"
+    assert entry["step"] is None
+
+
 def test_maps_list_active_plans_newest_saved_first():
     payload = assemble(
         plans=[
@@ -865,6 +1142,7 @@ def test_get_board_live_returns_what_live_summary_returns(client, monkeypatch):
         "running": [],
         "projects": [],
         "maps": [],
+        "degraded": [],
     }
 
     async def fake_summary():
@@ -880,7 +1158,14 @@ def test_get_board_live_returns_what_live_summary_returns(client, monkeypatch):
 
 def test_get_board_live_is_not_read_as_a_card_id(client, monkeypatch):
     async def fake_summary():
-        return {"now": NOW.isoformat(), "needs_you": [], "running": [], "projects": [], "maps": []}
+        return {
+            "now": NOW.isoformat(),
+            "needs_you": [],
+            "running": [],
+            "projects": [],
+            "maps": [],
+            "degraded": [],
+        }
 
     async def card_lookup(card_id):
         raise AssertionError(f"/board/live was routed to the card lookup as {card_id!r}")

@@ -158,6 +158,21 @@ async def test_a_rerun_after_a_failed_row_drops_the_earlier_runs_beat(monkeypatc
     assert result["working"][0]["heartbeat_at"] is None
 
 
+async def test_a_running_dispatch_item_carries_when_its_run_started(monkeypatch):
+    rows = [_row("api", "running", 300), _row("api", "running", 200), _row("api", "running", 60)]
+    result = await _summary_with(monkeypatch, rows)
+    [running] = result["working"]
+    assert running["running_since"] == rows[0]["ts"]
+
+
+async def test_a_rerun_after_a_failed_row_starts_its_run_at_the_rerun(monkeypatch):
+    rows = [_row("api", "running", 600), _row("api", "failed", 400), _row("api", "running", 60)]
+    result = await _summary_with(monkeypatch, rows)
+    [running] = result["working"]
+    assert running["running_since"] == rows[2]["ts"]
+    assert 55 <= running["elapsed_s"] <= 100
+
+
 def test_a_heartbeat_from_before_this_run_started_is_not_this_runs():
     start = (NOW - timedelta(minutes=5)).timestamp()
     assert dispatch.this_run_beat(NOW - timedelta(minutes=9), start) is None
