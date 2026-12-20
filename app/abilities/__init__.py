@@ -17,6 +17,8 @@ class Classification:
     egress: bool
     taints: bool
     sensitive: bool = False
+    undo: str | None = None
+    drilled: bool = False
 
 
 class _UniqueKeyLoader(yaml.SafeLoader):
@@ -36,14 +38,21 @@ def _parse(path: Path) -> dict[str, Classification]:
     for name, entry in data["tools"].items():
         if not isinstance(name, str):
             raise ValueError(f"{path.name}: tool name {name!r} is not a string")
-        if not isinstance(entry, dict) or not set(entry) <= {"class", *_FLAGS}:
-            raise ValueError(f"{path.name}: {name} must be a mapping of class and flags only")
+        if not isinstance(entry, dict) or not set(entry) <= {"class", "undo", "drill", *_FLAGS}:
+            raise ValueError(
+                f"{path.name}: {name} must be a mapping of class, flags, undo and drill only"
+            )
         if entry.get("class") not in CLASSES:
             raise ValueError(f"{path.name}: {name} has class {entry.get('class')!r}")
         flags = {flag: entry.get(flag, False) for flag in _FLAGS}
         if not all(isinstance(value, bool) for value in flags.values()):
             raise ValueError(f"{path.name}: {name} has a flag that is not true or false")
-        parsed[name] = Classification(path.stem, entry["class"], **flags)
+        undo, drill = entry.get("undo"), entry.get("drill")
+        if not all(value is None or (isinstance(value, str) and value) for value in (undo, drill)):
+            raise ValueError(f"{path.name}: {name} has an undo or drill that is not a name")
+        parsed[name] = Classification(
+            path.stem, entry["class"], **flags, undo=undo, drilled=drill is not None
+        )
     return parsed
 
 
