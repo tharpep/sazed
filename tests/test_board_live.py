@@ -701,13 +701,13 @@ def test_a_session_silent_too_long_is_quiet():
     assert unit["status"] == "not_heard_from"
 
 
-def test_a_session_asking_pryce_is_not_quiet_however_long_it_has_waited():
+def test_a_running_session_asking_pryce_is_a_need_and_not_a_running_unit():
     asking = session("ask-1", state="running", heard_ago=2 * 3600, asking=question())
     payload = assemble(command=command(sessions=[asking]))
 
-    unit = running_by_id(payload)["ask-1"]
-    assert unit["quiet"] is False
-    assert unit["quiet_s"] == 2 * 3600
+    assert "ask-1" not in running_by_id(payload)
+    assert [n["kind"] for n in payload["needs_you"]] == ["question"]
+    assert payload["paused_sessions"] == 0
 
 
 def test_only_not_heard_from_makes_a_unit_quiet():
