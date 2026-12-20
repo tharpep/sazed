@@ -6,7 +6,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.board import actions, command, dispatch, plan_map, plans, projects, service
+from app.board import actions, command, dispatch, live, plan_map, plans, projects, service
 from app.dependencies import ShapeV2
 
 router = APIRouter()
@@ -69,6 +69,11 @@ async def get_board():
 
 
 # Registered before /{card_id}, which would otherwise take these paths.
+@router.get("/live")
+async def get_live():
+    return await live.summary()
+
+
 @router.get("/projects")
 async def list_projects(all: bool = Query(False, description="Include done and dropped")):
     return {"projects": await projects.list_projects(include_closed=all)}

@@ -6,6 +6,7 @@ from typing import Any
 
 from app.db import get_pool
 from app.pricing import estimate_cost_usd
+from app.record.store import PENDING_CONFIRMATIONS
 
 # Filter categories the console offers, as kind prefixes.
 CATEGORIES: dict[str, tuple[str, ...]] = {
@@ -200,7 +201,7 @@ async def summary() -> dict[str, Any]:
         "SELECT detail FROM activity_events WHERE kind = 'llm' AND at > NOW() - INTERVAL '24 hours'"
     )
     running = await pool.fetchrow(
-        """
+        f"""
         SELECT
           (SELECT count(*) FROM jobs WHERE status = 'running') AS jobs_running,
           (SELECT count(*) FROM jobs WHERE status = 'queued') AS jobs_queued,
@@ -210,7 +211,7 @@ async def summary() -> dict[str, Any]:
           -- A request older than 10 minutes has expired; its row only says so once that session
           -- gets another message.
           (SELECT count(*) FROM pending_actions
-           WHERE status = 'pending' AND created_at > NOW() - INTERVAL '10 minutes')
+           WHERE {PENDING_CONFIRMATIONS})
             AS confirmations_pending,
           (SELECT count(*) FROM approvals WHERE status = 'pending' AND expires_at > NOW())
             AS approvals_open,

@@ -1,6 +1,7 @@
 """dispatch_state and the run_rows view (migration 035) executed on Postgres."""
 
 import json
+from datetime import UTC, datetime
 from typing import get_args
 
 import pytest
@@ -104,3 +105,10 @@ async def test_rows_for_gives_each_row_its_own_run_state(pool):
         ("failed", "failed"),
         ("cleaned", "failed"),
     ]
+
+
+async def test_rows_for_with_a_cutoff_keeps_later_rows_and_their_earlier_run_state(pool):
+    for ts, state in [(1.0, "running"), (2.0, "failed"), (3.0, "cleaned")]:
+        await dispatch.insert_row(PLAN, TASK, ts, state, "", None, None, None, {})
+    rows = await dispatch.rows_for(PLAN, since=datetime.fromtimestamp(2.5, UTC))
+    assert [(r["state"], r["run_state"]) for r in rows] == [("cleaned", "failed")]

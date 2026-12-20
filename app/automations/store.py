@@ -42,6 +42,40 @@ async def list_automations() -> list[dict[str, Any]]:
     return [_row(r) for r in rows]
 
 
+async def running_runs() -> list[dict[str, Any]]:
+    """Each automation run still running: its id, the automation's name and when it started."""
+    rows = await get_pool().fetch(
+        """
+        SELECT r.id::text AS id, a.name, r.started_at
+        FROM automation_runs r JOIN automations a ON a.id = r.automation_id
+        WHERE r.status = 'running' ORDER BY r.started_at
+        """
+    )
+    return [dict(r) for r in rows]
+
+
+async def finished_runs(hours: int) -> list[dict[str, Any]]:
+    """Each automation run that finished in the last `hours`, newest first."""
+    rows = await get_pool().fetch(
+        """
+        SELECT r.id, a.name, r.status, r.finished_at
+        FROM automation_runs r JOIN automations a ON a.id = r.automation_id
+        WHERE r.finished_at > NOW() - make_interval(hours => $1)
+        ORDER BY r.finished_at DESC
+        """,
+        hours,
+    )
+    return [
+        {
+            "id": str(r["id"]),
+            "name": r["name"],
+            "status": r["status"],
+            "finished_at": r["finished_at"],
+        }
+        for r in rows
+    ]
+
+
 async def get_automation(automation_id: uuid.UUID) -> dict[str, Any] | None:
     rec = await get_pool().fetchrow("SELECT * FROM automations WHERE id = $1", automation_id)
     return _row(rec) if rec else None

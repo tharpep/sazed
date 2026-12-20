@@ -3,6 +3,7 @@
 import json
 import uuid
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 from app.config import settings
@@ -136,6 +137,16 @@ async def get_recent_events(job_id: uuid.UUID, limit: int = 200) -> list[dict[st
         limit,
     )
     return [_row(r) for r in reversed(rows)]
+
+
+async def event_times_since(job_ids: list[uuid.UUID], since: datetime) -> list[Any]:
+    """The `(job_id, at)` of every event of these jobs from `since` on, in one query."""
+    rows = await get_pool().fetch(
+        "SELECT job_id, at FROM job_events WHERE job_id = ANY($1) AND at >= $2",
+        job_ids,
+        since,
+    )
+    return list(rows)
 
 
 async def count_recent(agent: str) -> int:
