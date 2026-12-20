@@ -55,6 +55,7 @@ def replay(row: dict[str, Any], overrides: Overrides | None = None) -> Decision:
         None,
         interactive=row.get("interactive", row["actor"] == "chat"),
         tainted=row["tainted"],
+        undo_of=row.get("undo_of"),
     )
     classify = _classify(overrides) if overrides else abilities.classification
     return tools.check_call(row["tool"], row["args"], ctx, classify)

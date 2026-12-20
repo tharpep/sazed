@@ -17,7 +17,14 @@ import httpx
 
 from app import abilities
 from app.agent.client import CACHE_1H
-from app.agent.context import FILER_ONLY_TOOLS, FILING_TOOL, ToolContext, is_filer
+from app.agent.context import (
+    FILER_ONLY_TOOLS,
+    FILING_TOOL,
+    UNDO_ONLY_TOOLS,
+    UNDO_TOOL,
+    ToolContext,
+    is_filer,
+)
 from app.agent.memory import upsert_fact
 from app.automations import tools as automation_tools
 from app.automations.tools import AUTOMATION_TOOL_NAMES
@@ -3022,6 +3029,23 @@ TOOLS: list[ToolDef] = [
         method="POST",
         endpoint="/vault/file",
     ),
+    ToolDef(
+        name=UNDO_TOOL,
+        description=(
+            "Put a note the filer filed back in the inbox. Only an undo of a recorded filing "
+            "calls this; do not call it yourself."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "The filed note's path."},
+                "version": {"type": "string", "description": "The version the filing returned."},
+            },
+            "required": ["path", "version"],
+        },
+        method="POST",
+        endpoint="/vault/unfile",
+    ),
     # ── Board and plans (internal: app/board/tools.py), read-only ────────────
     ToolDef(
         name="board_command",
@@ -3198,7 +3222,7 @@ _tool_index: dict[str, ToolDef] = {t.name: t for t in TOOLS}
 CHAT_TOOLS: list[dict] = [
     {"name": t.name, "description": t.description, "input_schema": t.input_schema}
     for t in TOOLS
-    if t.name not in FILER_ONLY_TOOLS
+    if t.name not in FILER_ONLY_TOOLS | UNDO_ONLY_TOOLS
 ]
 CHAT_TOOLS[-1]["cache_control"] = CACHE_1H
 
@@ -3397,7 +3421,7 @@ async def _send_gateway_request(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-SENT_ONCE_TOOLS = frozenset({FILING_TOOL})
+SENT_ONCE_TOOLS = frozenset({FILING_TOOL, UNDO_TOOL})
 _DEFAULT_TOOL_TIMEOUT_SECONDS = 30.0
 _TOOL_TIMEOUT_OVERRIDES: dict[str, float] = {
     "aggregate_search": 90.0,  # fans out to HN/news/RSS concurrently
@@ -3468,6 +3492,8 @@ def check_call(
     in_actor_tools = None if actor_tools is None else name in actor_tools
     if name in FILER_ONLY_TOOLS and not is_filer(ctx):
         in_actor_tools = False
+    if name in UNDO_ONLY_TOOLS and ctx.undo_of is None:
+        in_actor_tools = False
     return decide(
         ToolCall(
             tool=name,
@@ -3520,8 +3546,13 @@ _push_tasks: set[asyncio.Task] = set()
 async def _push_held(name: str, ctx: ToolContext) -> None:
     """Tell the phone a call is held; the title names the tool and nothing else of the call."""
     try:
-        body = f"{ctx.actor} is waiting for your approval in the console."
-        await notify_simple("permission", f"Held: {name}", body)
+        title, who = (
+            ("Held: undo", "An undo")
+            if ctx.undo_of is not None
+            else (f"Held: {name}", ctx.actor)
+        )
+        body = f"{who} is waiting for your approval in the console."
+        await notify_simple("permission", title, body)
     except Exception:
         logger.warning("held-action push for %s failed", name, exc_info=True)
 
