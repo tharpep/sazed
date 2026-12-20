@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from app.board import service
@@ -11,6 +11,7 @@ from app.db import get_pool
 
 NEEDS_STATES = ("waiting", "failed", "conflict", "blocked", "timed_out")
 NEEDS_WINDOW_S = 24 * 3600
+FINISHED_STATES = ("succeeded", "failed", "timed_out", "cancelled")
 LAST_WORDS_S = 300
 LAST_WORDS = ("failed", "timed_out", "blocked")
 STEP_TEXT_MAX = 300
@@ -501,3 +502,27 @@ async def command_parts(now: datetime) -> tuple[list[dict], list[dict]]:
                 }
             )
     return working, needs
+
+
+async def finished_since(hours: int) -> list[dict[str, Any]]:
+    """Each task whose latest row is a final run state within the last `hours`, newest first."""
+    plans = {p["plan"]: p for p in await plan_rows()}
+    cutoff = datetime.now(UTC).timestamp() - hours * 3600
+    found = []
+    for (plan, task), row in _latest(await rows_for()).items():
+        if row["run_state"] not in FINISHED_STATES or row["ts"] < cutoff:
+            continue
+        meta = plans.get(plan, {})
+        defn = next((t for t in meta.get("tasks", []) if t["id"] == task), {"id": task})
+        found.append(
+            {
+                "plan": plan,
+                "task": task,
+                "title": _title(defn),
+                "state": row["run_state"],
+                "finished_at": datetime.fromtimestamp(row["ts"], UTC),
+                "project": meta.get("project"),
+            }
+        )
+    found.sort(key=lambda f: f["finished_at"], reverse=True)
+    return found

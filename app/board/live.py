@@ -6,11 +6,12 @@ import math
 import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
 from app.automations import store as automations
 from app.board import command, dispatch, plans, projects
+from app.board import store as board_store
 from app.jobs import store as jobs
 from app.record import store as record
 from app.sessions import store as sessions
@@ -28,11 +29,27 @@ SOURCES = (
     "confirmations",
     "projects",
     "plans",
+    "recent",
 )
 PULSE_BUCKETS = 12
 PULSE_WIDTH_S = 25
 MAPS_SHOWN = 6
 TITLE_CHARS = 200
+RECENT_HOURS = 24
+RECENT_SHOWN = 8
+BLOCKING_NEXT = "Approve the job"
+JOB_OUTCOMES = {
+    "succeeded": "done",
+    "failed": "failed",
+    "timed_out": "timed_out",
+    "cancelled": "cancelled",
+}
+RUN_OUTCOMES = {"success": "done", "error": "failed"}
+
+
+def pulse_boundary(now: datetime, width_s: float = PULSE_WIDTH_S) -> float:
+    """The next multiple of `width_s` in epoch seconds at or after `now`."""
+    return math.ceil(now.timestamp() / width_s) * width_s
 
 
 def pulse(
@@ -41,12 +58,14 @@ def pulse(
     buckets: int = PULSE_BUCKETS,
     width_s: float = PULSE_WIDTH_S,
 ) -> list[int]:
-    """Timestamps counted into `buckets` windows of `width_s` seconds ending at `now`."""
+    """Timestamps up to `now` counted into `buckets` windows ending at the next boundary."""
     counts = [0] * buckets
-    end = now.timestamp()
+    end = pulse_boundary(now, width_s)
+    cutoff = now.timestamp()
     for ts in timestamps:
-        age = end - (ts.timestamp() if isinstance(ts, datetime) else ts)
-        if 0 <= age < buckets * width_s:
+        at = ts.timestamp() if isinstance(ts, datetime) else ts
+        age = end - at
+        if at <= cutoff and 0 <= age < buckets * width_s:
             counts[buckets - 1 - math.floor(age / width_s)] += 1
     return counts
 
@@ -64,12 +83,18 @@ def _line(text: str | None, fallback: str) -> str:
 def _needs(
     cmd: dict[str, Any], held: list[dict[str, Any]], confirmations: int
 ) -> list[dict[str, Any]]:
-    found: list[tuple[datetime, dict[str, Any]]] = []
+    found: list[tuple[bool, datetime, dict[str, Any]]] = []
 
-    def add(kind, title, source, since, ref):
-        found.append(
-            (since, {"kind": kind, "title": title, "source": source, "since": None, "ref": ref})
-        )
+    def add(kind, title, source, since, ref, blocking=True):
+        entry = {
+            "kind": kind,
+            "title": title,
+            "source": source,
+            "since": None,
+            "ref": ref,
+            "blocking": blocking,
+        }
+        found.append((blocking, since, entry))
 
     for s in cmd["sessions"]:
         if s["question"] and s["state"] != "ended":
@@ -86,12 +111,13 @@ def _needs(
             ref = {"card_id": n["id"], "job_id": n["job_id"]}
             add("job", _line(n["question"], n["title"]), n["title"], n["updated_at"], ref)
         else:
-            add("card", n["next"], n["title"], n["updated_at"], {"card_id": n["id"]})
+            ref = {"card_id": n["id"]}
+            add("card", n["next"], n["title"], n["updated_at"], ref, n["next"] == BLOCKING_NEXT)
     for c in cmd["plans_to_approve"]:
         ref = {"card_id": c["id"], "plan_id": c["plan_id"]}
-        add("plan", c["title"], c["repo"] or "plan", c["updated_at"], ref)
-    found.sort(key=lambda pair: pair[0])
-    entries = [{**entry, "since": _iso(since)} for since, entry in found]
+        add("plan", c["title"], c["repo"] or "plan", c["updated_at"], ref, blocking=False)
+    found.sort(key=lambda item: (not item[0], item[1]))
+    entries = [{**entry, "since": _iso(since)} for _, since, entry in found]
     if confirmations > 0:
         entries.append(
             {
@@ -100,6 +126,7 @@ def _needs(
                 "source": "Chat",
                 "since": None,
                 "ref": {},
+                "blocking": False,
             }
         )
     return entries
@@ -120,6 +147,7 @@ def _unit(kind, unit_id, title, now, **fields) -> tuple[datetime, dict[str, Any]
         "quiet_s": max(0, int((now - last).total_seconds())),
         "status": fields.pop("status", "running"),
         "pulse": fields.pop("pulse", [0] * PULSE_BUCKETS),
+        "has_activity_data": fields.pop("has_activity_data", True),
     }
 
 
@@ -134,17 +162,22 @@ def _running(
     dispatch_steps: dict[str, list[dict[str, Any]]],
     automation_runs: list[dict[str, Any]],
     now: datetime,
-) -> list[dict[str, Any]]:
-    """The running units, latest activity first; a job's pulse comes in bursts as its worker posts
-    events in batches about every 20 s."""
+) -> tuple[list[dict[str, Any]], int, datetime | None]:
+    """The running units latest first, the paused-session count and the newest unit activity."""
     by_session: dict[str, list[float]] = defaultdict(list)
     for e in session_events:
         by_session[e["session_id"]].append(e["ts"])
     units = []
+    seen: list[datetime] = []
+    paused = 0
     for s in cmd["sessions"]:
-        if s["state"] == "ended":
+        if s["state"] == "ended" or s["question"]:
+            continue
+        if s["status"] == "idle":
+            paused += 1
             continue
         card = s["card"]
+        seen.append(max([s["last_heard_at"], *map(_moment, by_session[s["session_id"]])]))
         units.append(
             _unit(
                 "session",
@@ -177,6 +210,7 @@ def _running(
                     pulse=pulse(times, now),
                 )
             )
+            seen.append(units[-1][0])
         else:
             unit_id = f"{w['plan']}:{w['task']}"
             started = _moment(w["running_since"])
@@ -193,14 +227,22 @@ def _running(
                     pulse=pulse(times, now),
                 )
             )
+            seen.append(units[-1][0])
     for r in automation_runs:
         units.append(
             _unit(
-                "automation", r["id"], r["name"], now, started=r["started_at"], last=r["started_at"]
+                "automation",
+                r["id"],
+                r["name"],
+                now,
+                started=r["started_at"],
+                last=r["started_at"],
+                has_activity_data=False,
             )
         )
+        seen.append(r["started_at"])
     units.sort(key=lambda pair: (pair[1]["quiet"], -pair[0].timestamp()))
-    return [unit for _, unit in units]
+    return [unit for _, unit in units], paused, max(seen, default=None)
 
 
 def _project(row: dict[str, Any]) -> dict[str, Any]:
@@ -240,6 +282,69 @@ def _maps(plan_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def _recent(rows: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
+    cutoff = now - timedelta(hours=RECENT_HOURS)
+    fresh = sorted(
+        (r for r in rows if r["finished_at"] >= cutoff),
+        key=lambda r: r["finished_at"],
+        reverse=True,
+    )
+    return [{**r, "finished_at": _iso(r["finished_at"])} for r in fresh[:RECENT_SHOWN]]
+
+
+def _recent_rows(
+    job_rows: list[dict[str, Any]],
+    run_rows: list[dict[str, Any]],
+    session_rows: list[dict[str, Any]],
+    dispatch_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Each finished unit as a recent row, leaving out outcomes that are not a result."""
+
+    def row(kind, unit_id, title, outcome, finished_at, project=None):
+        return {
+            "kind": kind,
+            "id": unit_id,
+            "title": title,
+            "outcome": outcome,
+            "finished_at": finished_at,
+            "project": project,
+        }
+
+    rows = [
+        row("job", str(j["id"]), j["title"], JOB_OUTCOMES[j["status"]], j["finished_at"])
+        for j in job_rows
+        if j["status"] in JOB_OUTCOMES
+    ]
+    rows += [
+        row("automation", r["id"], r["name"], RUN_OUTCOMES[r["status"]], r["finished_at"])
+        for r in run_rows
+        if r["status"] in RUN_OUTCOMES
+    ]
+    rows += [
+        row(
+            "session",
+            e["session_id"],
+            f"{e['repo'] or 'session'} {e['branch'] or ''}".strip(),
+            "done",
+            e["ended_at"],
+        )
+        for e in session_rows
+    ]
+    rows += [
+        row(
+            "dispatch",
+            f"{d['plan']}:{d['task']}",
+            d["title"],
+            JOB_OUTCOMES[d["state"]],
+            d["finished_at"],
+            d["project"],
+        )
+        for d in dispatch_rows
+        if d["state"] in JOB_OUTCOMES
+    ]
+    return rows
+
+
 def assemble(
     *,
     command: dict[str, Any],
@@ -253,13 +358,19 @@ def assemble(
     plans: list[dict[str, Any]],
     now: datetime,
     degraded: list[str] | None = None,
+    recent: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    running, paused, last_event = _running(
+        command, session_events, job_events, dispatch_steps, automation_runs, now
+    )
     return {
         "now": now.isoformat(),
+        "pulse_end": datetime.fromtimestamp(pulse_boundary(now), UTC).isoformat(),
         "needs_you": _needs(command, held, confirmations),
-        "running": _running(
-            command, session_events, job_events, dispatch_steps, automation_runs, now
-        ),
+        "running": running,
+        "paused_sessions": paused,
+        "recent": _recent(recent or [], now),
+        "last_event_at": _iso(last_event),
         "projects": [_project(p) for p in projects if p["tier"] == "active"],
         "maps": _maps(plans),
         "degraded": degraded or [],
@@ -309,6 +420,10 @@ async def summary() -> dict[str, Any]:
         "confirmations": _read("confirmations", record.confirmations_pending(), 0, failed),
         "projects": _read("projects", projects.list_projects(), [], failed),
         "plans": _read("plans", plans.list_plans(state="active"), [], failed),
+        "recent_jobs": _read("recent", board_store.finished_since(RECENT_HOURS), [], failed),
+        "recent_runs": _read("recent", automations.finished_runs(RECENT_HOURS), [], failed),
+        "recent_sessions": _read("recent", sessions.ended_since(RECENT_HOURS), [], failed),
+        "recent_dispatch": _read("recent", dispatch.finished_since(RECENT_HOURS), [], failed),
     }
     if starts:
         reads["dispatch_steps"] = _read("dispatch_steps", dispatch.steps_since(starts), {}, failed)
@@ -317,6 +432,12 @@ async def summary() -> dict[str, Any]:
     for row in found["job_events"]:
         job_times[str(row["job_id"])].append({"at": row["at"]})
     return assemble(
+        recent=_recent_rows(
+            found["recent_jobs"],
+            found["recent_runs"],
+            found["recent_sessions"],
+            found["recent_dispatch"],
+        ),
         command=cmd,
         session_events=found["session_events"],
         job_events=dict(job_times),

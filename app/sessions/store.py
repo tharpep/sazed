@@ -177,6 +177,20 @@ async def events_since(session_ids: list[str], since: float) -> list[dict[str, A
     return [dict(r) for r in rows]
 
 
+async def ended_since(hours: int) -> list[dict[str, Any]]:
+    """Each session that ended in the last `hours`, newest first."""
+    rows = await get_pool().fetch(
+        """
+        SELECT session_id, repo, branch, ended_at
+        FROM agent_sessions
+        WHERE ended_at > NOW() - make_interval(hours => $1)
+        ORDER BY ended_at DESC
+        """,
+        hours,
+    )
+    return [dict(r) for r in rows]
+
+
 async def last_heard_at() -> datetime | None:
     return await get_pool().fetchval("SELECT MAX(last_heard_at) FROM agent_sessions")
 

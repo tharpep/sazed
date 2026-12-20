@@ -270,10 +270,11 @@ class Stores:
             "needs": [asking_card()],
             "working": [job(JOB_A, "Job A")],
             "sessions": [
+                session("live-1"),
                 session(
-                    "live-1",
+                    "ask-1",
                     question={"text": "Which branch?", "agent_id": None, "asked_at": now},
-                )
+                ),
             ],
             "plans_to_approve": [],
         }
