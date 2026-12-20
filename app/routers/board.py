@@ -1,12 +1,12 @@
 """The board (plans/13): every card in one read, plus the projects and workstreams above them."""
 
 import uuid
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.board import actions, command, dispatch, plans, projects, service
+from app.board import actions, command, dispatch, plan_map, plans, projects, service
 from app.dependencies import ShapeV2
 
 router = APIRouter()
@@ -136,6 +136,13 @@ class PlanSave(BaseModel):
     expected_version: int | None = Field(None, ge=1)
 
 
+class MapPatch(BaseModel):
+    ops: list[dict[str, Any]] = Field(..., max_length=100)
+    author: str = Author
+    reason: str = Field(..., min_length=3, max_length=300)
+    expected_version: int | None = Field(None, ge=1)
+
+
 class PlanUpdate(BaseModel):
     title: str | None = Field(None, min_length=2, max_length=160)
     state: PlanState | None = None
@@ -168,7 +175,7 @@ async def create_plan(body: PlanCreate):
 @router.get("/plans/{slug}")
 async def get_plan(slug: str, version: int | None = Query(None, ge=1)):
     try:
-        return await plans.get_plan(slug, version)
+        return await plans.read_plan(slug, version)
     except plans.PlanError as e:
         raise _plan_error(e) from e
 
@@ -179,6 +186,22 @@ async def save_plan(slug: str, body: PlanSave):
         return await plans.save(slug, **body.model_dump())
     except plans.PlanError as e:
         raise _plan_error(e) from e
+
+
+@router.post("/plans/{slug}/map", status_code=201)
+async def patch_plan_map(slug: str, body: MapPatch):
+    try:
+        return await plans.patch_map(slug, **body.model_dump())
+    except plan_map.MapError as e:
+        raise HTTPException(e.status, str(e)) from e
+
+
+@router.get("/plans/{slug}/map")
+async def get_plan_map(slug: str, version: int | None = Query(None, ge=1)):
+    try:
+        return await plans.get_map(slug, version)
+    except plan_map.MapError as e:
+        raise HTTPException(e.status, str(e)) from e
 
 
 @router.get("/plans/{slug}/versions")

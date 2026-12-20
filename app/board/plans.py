@@ -1,10 +1,12 @@
 """Plans on the board (migration 023): versions with an author and a reason, sections to cards."""
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.board import plan_text, service
+from app.board import plan_map, plan_text, service, store
+from app.board.plan_map import MapError
 from app.db import get_pool
 
 STATES = ("draft", "active", "done", "superseded")
@@ -20,7 +22,10 @@ _SELECT = """
            v.author AS last_author, v.reason AS last_reason, v.created_at AS last_saved_at
     FROM plans p
     LEFT JOIN projects pr ON pr.id = p.project_id
-    LEFT JOIN plan_versions v ON v.plan_id = p.id AND v.version = p.current_version
+    LEFT JOIN LATERAL (
+        SELECT author, reason, created_at FROM plan_versions
+        WHERE plan_id = p.id AND kind = 'body' ORDER BY version DESC LIMIT 1
+    ) v ON TRUE
 """
 
 
@@ -86,10 +91,13 @@ async def _body(plan_id: uuid.UUID, version: int) -> str:
 
 async def get_plan(slug: str, version: int | None = None) -> dict[str, Any]:
     """One plan at a version (default the latest): body, sections with their cards, summary."""
+    return await _plan(slug, version, await _cards())
+
+
+async def _plan(slug: str, version: int | None, cards: list[dict[str, Any]]) -> dict[str, Any]:
     row = await _row(slug)
     v = version or row["current_version"]
     body = await _body(row["id"], v)
-    cards = await _cards()
     out = _summary(row, cards) | {"shown_version": v, "body": body}
     mine = [c for c in cards if c.get("plan_id") == str(row["id"])]
     old_bodies: dict[int, str] = {}
@@ -127,8 +135,8 @@ async def get_plan(slug: str, version: int | None = None) -> dict[str, Any]:
 async def versions(slug: str) -> list[dict[str, Any]]:
     row = await _row(slug)
     rows = await get_pool().fetch(
-        "SELECT version, author, reason, created_at, length(body) AS chars FROM plan_versions "
-        "WHERE plan_id = $1 ORDER BY version DESC",
+        "SELECT version, kind, author, reason, created_at, length(body) AS chars "
+        "FROM plan_versions WHERE plan_id = $1 ORDER BY version DESC",
         row["id"],
     )
     return [dict(r) for r in rows]
@@ -211,14 +219,20 @@ async def save(
         )
         if new is None:
             raise PlanError("another save landed first; read it again")
+        carried = await conn.fetchval(
+            "SELECT map FROM plan_versions WHERE plan_id = $1 AND version = $2",
+            row["id"],
+            current,
+        )
         await conn.execute(
-            "INSERT INTO plan_versions (plan_id, version, body, author, reason) "
-            "VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO plan_versions (plan_id, version, body, author, reason, kind, map) "
+            "VALUES ($1, $2, $3, $4, $5, 'body', $6::jsonb)",
             row["id"],
             new,
             body,
             author,
             reason,
+            carried,
         )
     return await get_plan(slug)
 
@@ -248,3 +262,148 @@ async def update(slug: str, **fields: Any) -> dict[str, Any]:
 
 async def plan_id(slug: str) -> uuid.UUID:
     return (await _row(slug))["id"]
+
+
+async def read_plan(slug: str, version: int | None = None) -> dict[str, Any]:
+    """get_plan plus the plan's map resolved from the same one read of the cards."""
+    cards = await _cards()
+    out = await _plan(slug, version, cards)
+    stored = await get_pool().fetchval(
+        "SELECT map FROM plan_versions WHERE plan_id = $1 AND version = $2",
+        uuid.UUID(out["id"]),
+        out["shown_version"],
+    )
+    sections = [s["id"] for s in out["sections"]]
+    out["map"] = await _resolved(out["id"], stored, sections, cards)
+    return out
+
+
+async def _resolved(
+    plan: str, stored: str | None, sections: list[str], cards: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The stored map with each stop's status from the cards; items off the board cost one query."""
+    if stored is None:
+        return None
+    m = json.loads(stored)
+    seen = {c["id"] for c in cards}
+    links = [link for stop in m["stops"] for link in stop.get("links", [])]
+    missing = {
+        uuid.UUID(link.removeprefix("item:"))
+        for link in links
+        if link.startswith("item:") and link not in seen
+    }
+    linked = sorted(
+        {link.removeprefix("section:") for link in links if link.startswith("section:")}
+    )
+    if missing or linked:
+        rows = await get_pool().fetch(
+            "SELECT id, title, status, plan_id, plan_section FROM backlog_items "
+            "WHERE (id = ANY($1::uuid[]) "
+            "OR (plan_id = $2::uuid AND plan_section = ANY($3::text[]))) "
+            "AND status = ANY($4::text[])",
+            list(missing),
+            uuid.UUID(plan),
+            linked,
+            list(store.OFF_BOARD),
+        )
+        cards = cards + [
+            {
+                "id": f"item:{r['id']}",
+                "title": r["title"],
+                "stage": r["status"],
+                "plan_id": str(r["plan_id"]) if r["plan_id"] else None,
+                "plan_section": r["plan_section"],
+            }
+            for r in rows
+        ]
+    return plan_map.resolve(m, cards, sections, plan)
+
+
+async def _map_row(slug: str) -> dict[str, Any]:
+    try:
+        return await _row(slug)
+    except PlanError as e:
+        raise MapError(str(e), 404) from e
+
+
+async def get_map(slug: str, version: int | None = None) -> dict[str, Any]:
+    """A plan's map at a version (default the latest), resolved from the board."""
+    row = await _map_row(slug)
+    v = version or row["current_version"]
+    found = await get_pool().fetchrow(
+        "SELECT body, map FROM plan_versions WHERE plan_id = $1 AND version = $2", row["id"], v
+    )
+    if found is None:
+        raise MapError(f"no version {v}", 404)
+    sections = [s["id"] for s in plan_text.sections(found["body"])]
+    resolved = await _resolved(str(row["id"]), found["map"], sections, await _cards())
+    return {"slug": slug, "version": v, "map": resolved}
+
+
+def _links(m: dict[str, Any] | None) -> set[str]:
+    return {link for stop in m["stops"] for link in stop.get("links", [])} if m else set()
+
+
+async def _check_links(new: dict[str, Any], old: dict[str, Any] | None, body: str) -> None:
+    """Each link this patch adds names a card that exists or a section of the plan's body."""
+    added = _links(new) - _links(old)
+    sections = {s["id"] for s in plan_text.sections(body)}
+    for link in sorted(added):
+        if link.startswith("section:") and link.removeprefix("section:") not in sections:
+            raise MapError(f"no section {link.removeprefix('section:')!r} in this plan")
+    cards = [uuid.UUID(link.removeprefix("item:")) for link in added if link.startswith("item:")]
+    if not cards:
+        return
+    found = await get_pool().fetch("SELECT id FROM backlog_items WHERE id = ANY($1::uuid[])", cards)
+    gone = set(cards) - {r["id"] for r in found}
+    if gone:
+        raise MapError(f"no card item:{sorted(gone, key=str)[0]}")
+
+
+async def patch_map(
+    slug: str,
+    *,
+    ops: list[dict[str, Any]],
+    author: str,
+    reason: str,
+    expected_version: int | None = None,
+) -> dict[str, Any]:
+    """A new version of kind map: the body copied, the map changed by `ops`, same version check."""
+    row = await _map_row(slug)
+    current = row["current_version"]
+    if expected_version is not None and expected_version != current:
+        raise MapError(
+            f"the plan moved to v{current} since you read v{expected_version}; "
+            "read it again and reapply your change",
+            409,
+        )
+    found = await get_pool().fetchrow(
+        "SELECT body, map FROM plan_versions WHERE plan_id = $1 AND version = $2",
+        row["id"],
+        current,
+    )
+    if found is None:
+        raise MapError(f"no version {current}", 404)
+    old = json.loads(found["map"]) if found["map"] else None
+    new = plan_map.apply(old, ops, reason)
+    await _check_links(new, old, found["body"])
+    async with get_pool().acquire() as conn, conn.transaction():
+        version = await conn.fetchval(
+            "UPDATE plans SET current_version = current_version + 1, updated_at = NOW() "
+            "WHERE id = $1 AND current_version = $2 RETURNING current_version",
+            row["id"],
+            current,
+        )
+        if version is None:
+            raise MapError("another save landed first; read it again", 409)
+        await conn.execute(
+            "INSERT INTO plan_versions (plan_id, version, body, author, reason, kind, map) "
+            "VALUES ($1, $2, $3, $4, $5, 'map', $6::jsonb)",
+            row["id"],
+            version,
+            found["body"],
+            author,
+            reason,
+            json.dumps(new),
+        )
+    return await get_map(slug, version)

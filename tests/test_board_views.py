@@ -393,7 +393,7 @@ async def test_a_missing_plan_is_an_error(monkeypatch):
     async def get_plan(slug, version):
         raise board_tools.plans.PlanError(f"no plan {slug!r}")
 
-    monkeypatch.setattr(board_tools.plans, "get_plan", get_plan)
+    monkeypatch.setattr(board_tools.plans, "read_plan", get_plan)
     assert await board_tools.handle("plan_read", {"slug": "gone"}) == "Error: no plan 'gone'"
 
 
@@ -526,7 +526,7 @@ def huge(monkeypatch):
     monkeypatch.setattr(board_tools.projects, "board", board)
     monkeypatch.setattr(board_tools.service, "card", one_card)
     monkeypatch.setattr(board_tools.plans, "list_plans", list_plans)
-    monkeypatch.setattr(board_tools.plans, "get_plan", get_plan)
+    monkeypatch.setattr(board_tools.plans, "read_plan", get_plan)
     monkeypatch.setattr(notes_tools.client, "topics", note_topics)
     monkeypatch.setattr(notes_tools.client, "list_notes", list_notes)
     monkeypatch.setattr(notes_tools.client, "read_note", read_note)

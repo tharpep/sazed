@@ -4,7 +4,7 @@ Every function here takes the JSON form of a REST answer (`jsonable`).
 """
 
 import json
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from fastapi.encoders import jsonable_encoder
@@ -45,6 +45,28 @@ _ROW_TEXT = 300
 _PLAN_CARD_FIELDS = ("id", "title", "stage")
 _PLAN_CARD_TEXT = 150
 _PLAN_BODY_MIN = 10_000
+_MAP_PROBLEMS = 20
+
+
+class _MapCut(NamedTuple):
+    cards: int
+    note: int
+    sub: int
+    title: int
+    extras: bool
+    labels: bool
+    edges: bool
+
+
+_MAP_CUTS = (
+    _MapCut(5, 300, 80, 150, True, True, True),
+    _MapCut(3, 150, 80, 100, True, True, True),
+    _MapCut(2, 80, 80, 60, False, True, True),
+    _MapCut(1, 0, 40, 40, False, False, True),
+    _MapCut(1, 0, 0, 30, False, False, False),
+    _MapCut(0, 0, 0, 20, False, False, False),
+)
+_MAP_PARTS = ("lanes", "stops", "edges", "problems")
 
 
 def jsonable(value: Any) -> Any:
@@ -373,6 +395,65 @@ def _plan_cards(cards: Any, rows: int) -> dict[str, Any]:
     return {"cards": kept, "cards_omitted": len(cards) - len(kept)}
 
 
+def _extras(item: dict[str, Any], named: tuple[str, ...]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if k not in named}
+
+
+def _plan_map(m: Any, cut: _MapCut) -> Any:
+    """A resolved map with every stop kept, its id, lane and status whole. Each pass cuts text and
+    cards, then drops extra fields, edge labels and edges, with counts of what went."""
+    if not isinstance(m, dict):
+        return m
+    lanes = []
+    for lane in m.get("lanes") or []:
+        slim = {"id": lane.get("id"), "name": _cut(lane.get("name"), max(cut.title, 20))}
+        if cut.sub and lane.get("sub"):
+            slim["sub"] = _cut(lane["sub"], cut.sub)
+        lanes.append({**slim, **(_extras(lane, ("id", "name", "sub")) if cut.extras else {})})
+    stops = []
+    for stop in m.get("stops") or []:
+        r = stop.get("resolved") or {}
+        kept = [
+            {"id": c.get("id"), "title": _cut(c.get("title"), cut.title), "stage": c.get("stage")}
+            for c in (r.get("cards") or [])[: cut.cards]
+        ]
+        slim = {k: stop[k] for k in ("id", "lane", "status") if k in stop}
+        slim["title"] = _cut(stop.get("title"), cut.title)
+        for key, limit in (("sub", cut.sub), ("note", cut.note)):
+            if limit and stop.get(key):
+                slim[key] = _cut(stop[key], limit)
+        slim["resolved"] = {
+            **{k: r[k] for k in ("status", "progress", "by_hand") if k in r},
+            "cards": kept,
+            "cards_omitted": len(r.get("cards") or []) - len(kept),
+        }
+        if cut.extras:
+            slim.update(
+                _extras(stop, ("id", "lane", "title", "sub", "note", "links", "status", "resolved"))
+            )
+        stops.append(slim)
+    edges = m.get("edges") or []
+    shown = (
+        [
+            {k: e[k] for k in ("from", "to", "label") if k in e and (cut.labels or k != "label")}
+            | (_extras(e, ("from", "to", "label")) if cut.extras else {})
+            for e in edges
+        ]
+        if cut.edges
+        else []
+    )
+    problems = m.get("problems") or []
+    out: dict[str, Any] = {
+        "lanes": lanes,
+        "stops": stops,
+        "edges": shown,
+        "edges_omitted": len(edges) - len(shown),
+        "problems": problems[:_MAP_PROBLEMS],
+        "problems_omitted": max(len(problems) - _MAP_PROBLEMS, 0),
+    }
+    return {**(_extras(m, _MAP_PARTS) if cut.extras else {}), **out}
+
+
 def plan_view(data: dict[str, Any]) -> dict[str, Any]:
     """One plan whole when it fits. Otherwise sections lose their text (the body holds it) and
     their cards shrink to id, title and stage, fewer each pass; then the body and preamble are
@@ -380,7 +461,7 @@ def plan_view(data: dict[str, Any]) -> dict[str, Any]:
     if result_chars(data) <= RESULT_CHARS:
         return data
     sections = [s for s in data.get("sections") or [] if isinstance(s, dict)]
-    for rows in (20, 10, 5, 3, 1, 0):
+    for rows, cut in zip((20, 10, 5, 3, 1, 0), _MAP_CUTS, strict=True):
         unlinked = _plan_cards(data.get("unlinked_cards"), rows)
         out = {
             **data,
@@ -394,6 +475,7 @@ def plan_view(data: dict[str, Any]) -> dict[str, Any]:
             ],
             "unlinked_cards": unlinked["cards"],
             "unlinked_cards_omitted": unlinked["cards_omitted"],
+            "map": _plan_map(data.get("map"), cut),
         }
         if result_chars(out) - len(out.get("body") or "") < RESULT_CHARS - _PLAN_BODY_MIN:
             break
@@ -403,10 +485,14 @@ def plan_view(data: dict[str, Any]) -> dict[str, Any]:
     total = len(out["sections"])
     while result_chars(out) > RESULT_CHARS and out["sections"]:
         out["sections"].pop()
+    for key in ("preamble", "body"):
+        if result_chars(out) > RESULT_CHARS and isinstance(out.get(key), str):
+            out[key] = _cut(out[key], 200)
     if len(out["sections"]) < total:
         out["sections_omitted"] = total - len(out["sections"])
     out["truncated"] = (
         "This plan is too big to send whole: sections carry no text, their cards are cut to id, "
-        "title and stage with a count of the rest, and the body may end with …"
+        "title and stage with a count of the rest, map stops keep their status with fewer notes "
+        "and cards and may lose extra fields, edge labels and edges, and the body may end with …"
     )
     return out

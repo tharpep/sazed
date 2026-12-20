@@ -47,7 +47,7 @@ async def _plan_saves(project_ids: list[uuid.UUID]) -> dict[uuid.UUID, datetime]
         """
         SELECT p.project_id, MAX(v.created_at) AS saved_at
         FROM plans p JOIN plan_versions v ON v.plan_id = p.id
-        WHERE p.project_id = ANY($1::uuid[])
+        WHERE p.project_id = ANY($1::uuid[]) AND v.kind = 'body'
         GROUP BY p.project_id
         """,
         project_ids,
