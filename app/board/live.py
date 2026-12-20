@@ -37,13 +37,9 @@ MAPS_SHOWN = 6
 TITLE_CHARS = 200
 RECENT_HOURS = 24
 RECENT_SHOWN = 8
-BLOCKING_NEXT = "Approve the job"
-JOB_OUTCOMES = {
-    "succeeded": "done",
-    "failed": "failed",
-    "timed_out": "timed_out",
-    "cancelled": "cancelled",
-}
+BLOCKING_NEXT = ("Approve the job", "Answer its question")
+READS_AT_ONCE = 4
+JOB_OUTCOMES = {"succeeded": "done", "failed": "failed", "timed_out": "timed_out"}
 RUN_OUTCOMES = {"success": "done", "error": "failed"}
 
 
@@ -112,7 +108,7 @@ def _needs(
             add("job", _line(n["question"], n["title"]), n["title"], n["updated_at"], ref)
         else:
             ref = {"card_id": n["id"]}
-            add("card", n["next"], n["title"], n["updated_at"], ref, n["next"] == BLOCKING_NEXT)
+            add("card", n["next"], n["title"], n["updated_at"], ref, n["next"] in BLOCKING_NEXT)
     for c in cmd["plans_to_approve"]:
         ref = {"card_id": c["id"], "plan_id": c["plan_id"]}
         add("plan", c["title"], c["repo"] or "plan", c["updated_at"], ref, blocking=False)
@@ -162,6 +158,7 @@ def _running(
     dispatch_steps: dict[str, list[dict[str, Any]]],
     automation_runs: list[dict[str, Any]],
     now: datetime,
+    failed: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], int, datetime | None]:
     """The running units latest first, the paused-session count and the newest unit activity."""
     by_session: dict[str, list[float]] = defaultdict(list)
@@ -191,6 +188,7 @@ def _running(
                 quiet=s["status"] == "not_heard_from",
                 status=s["status"],
                 pulse=pulse(by_session[s["session_id"]], now),
+                has_activity_data="session_events" not in failed,
             )
         )
     for w in cmd["working"]:
@@ -208,6 +206,7 @@ def _running(
                     last=max(times, default=started),
                     status=w["status"],
                     pulse=pulse(times, now),
+                    has_activity_data="job_events" not in failed,
                 )
             )
             seen.append(units[-1][0])
@@ -225,6 +224,7 @@ def _running(
                     started=started,
                     last=max(map(_moment, times), default=w["heartbeat_at"] or started),
                     pulse=pulse(times, now),
+                    has_activity_data="dispatch_steps" not in failed,
                 )
             )
             seen.append(units[-1][0])
@@ -361,7 +361,13 @@ def assemble(
     recent: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     running, paused, last_event = _running(
-        command, session_events, job_events, dispatch_steps, automation_runs, now
+        command,
+        session_events,
+        job_events,
+        dispatch_steps,
+        automation_runs,
+        now,
+        frozenset(degraded or []),
     )
     return {
         "now": now.isoformat(),
@@ -377,10 +383,14 @@ def assemble(
     }
 
 
-async def _read(source: str, read: Awaitable[T], empty: T, failed: set[str]) -> T:
-    """What `read` returns, or `empty` once it fails, with the failure logged and recorded."""
+async def _read(
+    source: str, read: Awaitable[T], empty: T, failed: set[str], gate: asyncio.Semaphore
+) -> T:
+    """What `read` returns, or `empty` once it fails, with the failure logged and recorded. At most
+    the gate's width of reads run at once."""
     try:
-        return await read
+        async with gate:
+            return await read
     except Exception:
         logger.warning(
             "live board source %s failed; its part of the panel is empty", source, exc_info=True
@@ -391,11 +401,13 @@ async def _read(source: str, read: Awaitable[T], empty: T, failed: set[str]) -> 
 
 async def summary() -> dict[str, Any]:
     failed: set[str] = set()
+    gate = asyncio.Semaphore(READS_AT_ONCE)
     cmd = await _read(
         "command",
         command.summary(),
         {"needs": [], "working": [], "sessions": [], "plans_to_approve": []},
         failed,
+        gate,
     )
     live_sessions = [s["session_id"] for s in cmd["sessions"] if s["state"] != "ended"]
     job_ids = [uuid.UUID(w["job_id"]) for w in cmd["working"] if w["kind"] == "job"]
@@ -405,28 +417,32 @@ async def summary() -> dict[str, Any]:
         if w["kind"] == "dispatch"
     }
     since = datetime.now(UTC).timestamp() - PULSE_BUCKETS * PULSE_WIDTH_S
+    starts = {key: max(start, since) for key, start in starts.items()}
     reads: dict[str, Awaitable[Any]] = {
         "session_events": _read(
-            "session_events", sessions.events_since(live_sessions, since), [], failed
+            "session_events", sessions.events_since(live_sessions, since), [], failed, gate
         ),
         "job_events": _read(
             "job_events",
             jobs.event_times_since(job_ids, datetime.fromtimestamp(since, UTC)),
             [],
             failed,
+            gate,
         ),
-        "automations": _read("automations", automations.running_runs(), [], failed),
-        "held": _read("held", record.pending_held(), [], failed),
-        "confirmations": _read("confirmations", record.confirmations_pending(), 0, failed),
-        "projects": _read("projects", projects.list_projects(), [], failed),
-        "plans": _read("plans", plans.list_plans(state="active"), [], failed),
-        "recent_jobs": _read("recent", board_store.finished_since(RECENT_HOURS), [], failed),
-        "recent_runs": _read("recent", automations.finished_runs(RECENT_HOURS), [], failed),
-        "recent_sessions": _read("recent", sessions.ended_since(RECENT_HOURS), [], failed),
-        "recent_dispatch": _read("recent", dispatch.finished_since(RECENT_HOURS), [], failed),
+        "automations": _read("automations", automations.running_runs(), [], failed, gate),
+        "held": _read("held", record.pending_held(), [], failed, gate),
+        "confirmations": _read("confirmations", record.confirmations_pending(), 0, failed, gate),
+        "projects": _read("projects", projects.list_projects(), [], failed, gate),
+        "plans": _read("plans", plans.list_plans(state="active"), [], failed, gate),
+        "recent_jobs": _read("recent", board_store.finished_since(RECENT_HOURS), [], failed, gate),
+        "recent_runs": _read("recent", automations.finished_runs(RECENT_HOURS), [], failed, gate),
+        "recent_sessions": _read("recent", sessions.ended_since(RECENT_HOURS), [], failed, gate),
+        "recent_dispatch": _read("recent", dispatch.finished_since(RECENT_HOURS), [], failed, gate),
     }
     if starts:
-        reads["dispatch_steps"] = _read("dispatch_steps", dispatch.steps_since(starts), {}, failed)
+        reads["dispatch_steps"] = _read(
+            "dispatch_steps", dispatch.steps_since(starts), {}, failed, gate
+        )
     found = dict(zip(reads, await asyncio.gather(*reads.values()), strict=True))
     job_times: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in found["job_events"]:

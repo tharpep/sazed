@@ -2,7 +2,7 @@
 
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.board import service
@@ -11,7 +11,7 @@ from app.db import get_pool
 
 NEEDS_STATES = ("waiting", "failed", "conflict", "blocked", "timed_out")
 NEEDS_WINDOW_S = 24 * 3600
-FINISHED_STATES = ("succeeded", "failed", "timed_out", "cancelled")
+FINISHED_STATES = ("succeeded", "failed", "timed_out")
 LAST_WORDS_S = 300
 LAST_WORDS = ("failed", "timed_out", "blocked")
 STEP_TEXT_MAX = 300
@@ -323,9 +323,10 @@ async def record_export(plan: str, pr_url: str, pr_number: int, head_sha: str | 
     )
 
 
-async def rows_for(plan: str | None = None) -> list[dict[str, Any]]:
+async def rows_for(plan: str | None = None, since: datetime | None = None) -> list[dict[str, Any]]:
     """Rows in order, each with its raw word as state and dispatch_state's word (migration 035)
-    as run_state. A cleaned row is mapped with the latest row before it that is not cleaned."""
+    as run_state. A cleaned row is mapped with the latest row before it that is not cleaned. With
+    `since`, only rows at or after it are returned."""
     rows = await get_pool().fetch(
         """
         SELECT r.plan, r.task, r.ts, r.state,
@@ -340,10 +341,11 @@ async def rows_for(plan: str | None = None) -> list[dict[str, Any]]:
             ORDER BY p.ts DESC, p.id DESC
             LIMIT 1
         ) b ON TRUE
-        WHERE $1::text IS NULL OR r.plan = $1
+        WHERE ($1::text IS NULL OR r.plan = $1) AND ($2::float8 IS NULL OR r.ts >= $2)
         ORDER BY r.ts, r.id
         """,
         plan,
+        since.timestamp() if since else None,
     )
     return [{**dict(r), "meta": _json(r["meta"])} for r in rows]
 
@@ -507,10 +509,10 @@ async def command_parts(now: datetime) -> tuple[list[dict], list[dict]]:
 async def finished_since(hours: int) -> list[dict[str, Any]]:
     """Each task whose latest row is a final run state within the last `hours`, newest first."""
     plans = {p["plan"]: p for p in await plan_rows()}
-    cutoff = datetime.now(UTC).timestamp() - hours * 3600
+    cutoff = datetime.now(UTC) - timedelta(hours=hours)
     found = []
-    for (plan, task), row in _latest(await rows_for()).items():
-        if row["run_state"] not in FINISHED_STATES or row["ts"] < cutoff:
+    for (plan, task), row in _latest(await rows_for(since=cutoff)).items():
+        if row["run_state"] not in FINISHED_STATES:
             continue
         meta = plans.get(plan, {})
         defn = next((t for t in meta.get("tasks", []) if t["id"] == task), {"id": task})
