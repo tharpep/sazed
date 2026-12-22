@@ -107,6 +107,7 @@ async def test_kb_summary_prompt_carries_the_rule(monkeypatch):
 READ_TOOLS = [
     *tools.TOOL_CATEGORIES["notes"],
     *tools.TOOL_CATEGORIES["board"],
+    *tools.TOOL_CATEGORIES["atlas"],
     *sorted(DEVICE_TOOL_NAMES),
 ]
 
