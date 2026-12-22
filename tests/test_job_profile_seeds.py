@@ -2,6 +2,7 @@
 created after the switch runs exactly as one created before it."""
 
 import re
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -164,6 +165,7 @@ async def _created_research(monkeypatch, depth):
     monkeypatch.setattr(service.settings, "worker_key", "test-key")
     monkeypatch.setattr(service.store, "create_job", create_job)
     monkeypatch.setattr(service, "_check_cap", no_cap)
+    monkeypatch.setattr(service, "_atlas_index", AsyncMock(return_value=""))
     await service.create_research("Best NVMe?", depth, requested_by="console")
     return created[0]
 
