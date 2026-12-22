@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-PRICES_AS_OF = "2026-11-06"
+PRICES_AS_OF = "2026-12-21"
 
 
 @dataclass(frozen=True)
@@ -13,11 +13,14 @@ class Rate:
 
 
 MODEL_PRICING: dict[str, Rate] = {
+    "claude-fable-5-2": Rate(8.00, 40.00, 0.025),
     "claude-fable-5-1": Rate(10.00, 50.00, 0.025),
     "claude-fable-5": Rate(10.00, 50.00),
+    "claude-opus-5-6": Rate(4.00, 20.00, 0.05),
     "claude-opus-5-5": Rate(4.00, 20.00, 0.05),
     "claude-opus-5": Rate(5.00, 25.00),
     "claude-opus-4-8": Rate(5.00, 25.00),
+    "claude-sonnet-5-6": Rate(2.00, 10.00, 0.05),
     "claude-sonnet-5-5": Rate(2.00, 10.00, 0.05),
     "claude-sonnet-5": Rate(2.00, 10.00),
     "claude-sonnet-4-6": Rate(3.00, 15.00),
