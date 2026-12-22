@@ -8,7 +8,7 @@ import re
 import socket
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 from urllib.parse import quote, urlparse
 
@@ -248,7 +248,7 @@ CATEGORY_REACH: dict[str, str] = {
     "backlog": "the backlog of ideas, bugs and planned work",
     "notes": "Pryce's notes, by topic (for example \"Thor Pro\"), read-only",
     "board": "the project board: what waits on Pryce, projects, cards and plans, read-only",
-    "atlas": "Atlas: Pryce's own tools, starters, UI kit, vetted references and learnings",
+    "atlas": "Atlas: Pryce's own tools, project starters, UI kit and saved references, read-only",
     "devices": (
         "Pryce's devices: whether each is on, active, idle or locked, and sending one a link, "
         "text or notification"
@@ -3151,16 +3151,17 @@ TOOLS: list[ToolDef] = [
         name="atlas_search",
         description=(
             "Search Atlas, Pryce's map of what he can start from: his own tools, project starters "
-            "and UI kit, sources he has vetted, and what he has learned. Call it when he asks "
-            "what he already has, or before suggesting a tool, library, template or reference for "
-            "something he wants to build. Every query word must appear in an entry's id, title, "
-            "summary or tags, so use one or two plain words and retry with a broader one when "
-            "nothing matches. total counts every match. Read-only."
+            "and UI kit, and sources he has saved. Call it when he asks what he already has, or "
+            "before suggesting a tool, library, template or reference for something he wants to "
+            "build. An entry is a whole tool or source, and every query word must appear in its "
+            "id, title, summary or tags. Use one or two plain words, and when nothing matches try "
+            "a broader one: for a single UI component, 'react'. total counts every match. "
+            "Read-only."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "One or two words, e.g. 'toast'."},
+                "query": {"type": "string", "description": "One or two words, e.g. 'starter'."},
                 "tag": {"type": "string", "description": "One whole tag, e.g. 'react'."},
                 "kind": {
                     "type": "string",
@@ -3475,6 +3476,7 @@ def _tool_timeout(name: str) -> float:
 _PAST_CHAT = re.compile(r"session-(\d{4}-\d{2}-\d{2})-\d{6}(?:\.md)?")
 
 # pinned by test_note_and_board_reads_stay_wrapped_when_the_setting_is_replaced
+# and test_it_reads_the_gateway_route_and_wraps_the_result
 _ALWAYS_UNTRUSTED: frozenset[str] = (
     BOARD_TOOL_NAMES | NOTES_TOOL_NAMES | DEVICE_TOOL_NAMES | {"atlas_search"}
 )
@@ -3791,7 +3793,10 @@ async def _dispatch(name: str, args: dict[str, Any], actor: str) -> ToolResult:
         return _err(f"Request error: {e}")
 
     if not resp.is_success:
-        return _err(_format_gateway_error(resp.status_code, resp.text))
+        failed = _err(_format_gateway_error(resp.status_code, resp.text))
+        if name in _ALWAYS_UNTRUSTED:
+            failed = replace(failed, content=wrap_untrusted(name, failed.content))
+        return failed
 
     try:
         body = resp.json()

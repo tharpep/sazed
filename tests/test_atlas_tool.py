@@ -43,7 +43,8 @@ async def test_an_unreachable_atlas_is_an_error_the_model_can_report(gateway):
     gateway(httpx.Response(502, json={"detail": "Atlas index unreachable: no route"}))
     result = await tools.execute_tool("atlas_search", {"query": "toast"}, CHAT_CTX)
     assert result.status == "error"
-    assert "unreachable" in (result.error or result.content)
+    assert result.content.startswith('<untrusted_data source="atlas_search">\n')
+    assert "Atlas index unreachable" in result.content
 
 
 def test_it_is_a_plain_read_that_does_not_taint_or_send_data_out():
