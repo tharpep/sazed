@@ -44,9 +44,9 @@ def model_params(model: str, effort: str = "medium") -> dict[str, Any]:
     The 5.6 models and Haiku 5.5 think by default. Haiku runs with it off, matching Haiku 4.5's
     behaviour, so short utility calls (max_tokens=5 etc.) and `content[0].text` reads keep
     working. Sonnet (front door) and Opus (escalation, think loop) keep adaptive thinking at
-    medium effort unless the caller passes a lower `effort` (voice turns); Opus 5.6 can't turn
-    thinking off at all. Callers must size max_tokens for
-    thinking and pass thinking blocks back within a request.
+    medium effort unless the caller passes a lower `effort` (voice turns); neither 5.6 model can
+    turn thinking off. Callers must size max_tokens for thinking and pass thinking blocks back
+    within a request.
     """
     if model == settings.haiku_model:
         return {"thinking": {"type": "disabled"}}
