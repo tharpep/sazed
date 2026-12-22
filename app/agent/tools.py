@@ -222,6 +222,7 @@ TOOL_CATEGORIES: dict[str, list[str]] = {
     "notes":    ["notes_topics", "notes_list", "notes_search", "notes_read"],
     "board":    ["board_command", "board_projects", "board_list", "board_card", "plan_list",
                  "plan_read"],
+    "atlas":    ["atlas_search"],
     "devices":  ["devices", "send_to_device"],
 }
 
@@ -247,6 +248,7 @@ CATEGORY_REACH: dict[str, str] = {
     "backlog": "the backlog of ideas, bugs and planned work",
     "notes": "Pryce's notes, by topic (for example \"Thor Pro\"), read-only",
     "board": "the project board: what waits on Pryce, projects, cards and plans, read-only",
+    "atlas": "Atlas: Pryce's own tools, starters, UI kit, vetted references and learnings",
     "devices": (
         "Pryce's devices: whether each is on, active, idle or locked, and sending one a link, "
         "text or notification"
@@ -3146,6 +3148,33 @@ TOOLS: list[ToolDef] = [
         endpoint="",
     ),
     ToolDef(
+        name="atlas_search",
+        description=(
+            "Search Atlas, Pryce's map of what he can start from: his own tools, project starters "
+            "and UI kit, sources he has vetted, and what he has learned. Call it when he asks "
+            "what he already has, or before suggesting a tool, library, template or reference for "
+            "something he wants to build. Every query word must appear in an entry's id, title, "
+            "summary or tags, so use one or two plain words and retry with a broader one when "
+            "nothing matches. total counts every match. Read-only."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "One or two words, e.g. 'toast'."},
+                "tag": {"type": "string", "description": "One whole tag, e.g. 'react'."},
+                "kind": {
+                    "type": "string",
+                    "enum": ["catalog", "reference", "learning"],
+                    "description": "catalog is his own tools, starters and kit.",
+                },
+                "limit": {"type": "integer", "description": "1 to 50, default 20."},
+                "offset": {"type": "integer", "description": "Matches to skip, for paging."},
+            },
+        },
+        method="GET",
+        endpoint="/atlas/search",
+    ),
+    ToolDef(
         name="devices",
         description=(
             "Pryce's devices (desktop, laptop, phone, display, console) and whether each is on "
@@ -3446,7 +3475,9 @@ def _tool_timeout(name: str) -> float:
 _PAST_CHAT = re.compile(r"session-(\d{4}-\d{2}-\d{2})-\d{6}(?:\.md)?")
 
 # pinned by test_note_and_board_reads_stay_wrapped_when_the_setting_is_replaced
-_ALWAYS_UNTRUSTED: frozenset[str] = BOARD_TOOL_NAMES | NOTES_TOOL_NAMES | DEVICE_TOOL_NAMES
+_ALWAYS_UNTRUSTED: frozenset[str] = (
+    BOARD_TOOL_NAMES | NOTES_TOOL_NAMES | DEVICE_TOOL_NAMES | {"atlas_search"}
+)
 _WRAPPER_TAG = re.compile(r"<(/?untrusted_data)", re.I)
 
 
