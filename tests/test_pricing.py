@@ -17,6 +17,9 @@ def test_unpriced_model_returns_none():
         ("claude-sonnet-5-5", 2.00, 10.00),
         ("claude-opus-5-5", 4.00, 20.00),
         ("claude-fable-5-1", 10.00, 50.00),
+        ("claude-sonnet-5-6", 2.00, 10.00),
+        ("claude-opus-5-6", 4.00, 20.00),
+        ("claude-fable-5-2", 8.00, 40.00),
     ],
 )
 def test_input_and_output_rates(model, input_rate, output_rate):
@@ -30,6 +33,9 @@ def test_input_and_output_rates(model, input_rate, output_rate):
         ("claude-opus-5-5", 0.20),
         ("claude-sonnet-5-5", 0.10),
         ("claude-fable-5-1", 0.25),
+        ("claude-opus-5-6", 0.20),
+        ("claude-sonnet-5-6", 0.10),
+        ("claude-fable-5-2", 0.20),
         ("claude-opus-4-8", 0.50),
     ],
 )
@@ -54,6 +60,7 @@ def test_haiku_prompts_over_100k_use_the_long_prompt_rate():
 def test_fast_mode_uses_premium_rates_only_where_offered():
     assert estimate_cost_usd("claude-opus-5-5", 0, MTOK, fast=True) == pytest.approx(40.00)
     assert estimate_cost_usd("claude-sonnet-5-5", 0, MTOK, fast=True) == pytest.approx(10.00)
+    assert estimate_cost_usd("claude-opus-5-6", 0, MTOK, fast=True) == pytest.approx(20.00)
 
 
 def test_us_only_inference_and_web_searches_add_on():
