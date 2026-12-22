@@ -66,7 +66,13 @@ class Settings(BaseSettings):
         "gemini-4-hydrogen-medium",
         "gemini-4-hydrogen-low",
     ]
-    claude_models: list[str] = ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"]
+    claude_models: list[str] = [
+        "claude-sonnet-5-6",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5",
+        "claude-opus-5-6",
+        "claude-opus-5-5",
+    ]
     # Jobs per agent per rolling 24h; protects the subscriptions for Pryce's own use (Claude Pro).
     jobs_daily_cap_agy: int = 20
     jobs_daily_cap_claude: int = 5

@@ -117,6 +117,8 @@ def test_rule_4_comes_after_rules_1_to_3(actor):
 
 def test_model_allowlist_per_agent():
     assert decide(StartJob("claude", "console", model="claude-sonnet-5-5")).verdict == "allow"
+    assert decide(StartJob("claude", "console", model="claude-sonnet-5-6")).verdict == "allow"
+    assert decide(StartJob("claude", "console", model="claude-opus-5-6")).verdict == "allow"
     blocked = decide(StartJob("claude", "console", model="claude-fable-5-1"))
     assert blocked.verdict == "block"
     assert blocked.reason.startswith("model 'claude-fable-5-1' is not allowed for claude.")

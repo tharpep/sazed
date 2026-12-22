@@ -60,6 +60,7 @@ def test_haiku_prompts_over_100k_use_the_long_prompt_rate():
 def test_fast_mode_uses_premium_rates_only_where_offered():
     assert estimate_cost_usd("claude-opus-5-5", 0, MTOK, fast=True) == pytest.approx(40.00)
     assert estimate_cost_usd("claude-sonnet-5-5", 0, MTOK, fast=True) == pytest.approx(10.00)
+    assert estimate_cost_usd("claude-opus-5-6", 0, MTOK, fast=True) == pytest.approx(20.00)
 
 
 def test_us_only_inference_and_web_searches_add_on():
