@@ -305,7 +305,7 @@ async def _build_system_prompt(
 def _content_to_dicts(content: list) -> list[dict[str, Any]]:
     """Convert SDK content blocks to plain dicts for the messages array.
 
-    Thinking blocks (Sonnet and Opus 5.5) are kept verbatim, signature included: they must be
+    Thinking blocks (Sonnet and Opus 5.6) are kept verbatim, signature included: they must be
     passed back unchanged on the next turn of the same tool loop.
     """
     result = []

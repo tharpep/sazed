@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     review_agent_by_source: dict[str, str] = {"webhook": "agy"}
     default_model_by_engine: dict[str, str] = {
         "agy": "gemini-4-hydrogen-high",
-        "claude": "claude-sonnet-5-5",
+        "claude": "claude-sonnet-5-6",
     }
     enable_pr_auto_reviews: bool = False
     # Repos Sazed never runs code tasks on (dormant; the gateway's bot refuses them too).
@@ -140,8 +140,8 @@ class Settings(BaseSettings):
     # Routing (plans/11 phase 1): Sonnet is the front door for every chat turn, Opus takes a
     # turn over on request_escalation and runs the think loop, Haiku does background calls.
     haiku_model: str = "claude-haiku-5-5"
-    sonnet_model: str = "claude-sonnet-5-5"
-    opus_model: str = "claude-opus-5-5"
+    sonnet_model: str = "claude-sonnet-5-6"
+    opus_model: str = "claude-opus-5-6"
 
     # Postgres (Cloud SQL or local)
     database_url: str = ""
