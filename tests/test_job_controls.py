@@ -3,6 +3,7 @@ redirect. Cases follow the backlog item's done-when, not the implementation."""
 
 import json
 import uuid
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -83,6 +84,7 @@ async def test_job_prompts_tell_the_worker_how_to_ask(monkeypatch):
     monkeypatch.setattr(service.settings, "worker_key", "test-key")
     monkeypatch.setattr(service.store, "create_job", fake_create_job)
     monkeypatch.setattr(service, "_check_cap", no_cap)
+    monkeypatch.setattr(service, "_atlas_index", AsyncMock(return_value=""))
     fake_registry(monkeypatch)
 
     await service.create_research("Best NVMe?", "quick", requested_by="console")
