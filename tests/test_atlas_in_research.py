@@ -1,5 +1,6 @@
 """Research jobs carry the Atlas index in their prompt, and start without it when unreachable."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import httpx
@@ -70,6 +71,18 @@ async def test_a_job_starts_without_the_index_when_it_cannot_be_had(gateway, rep
     job = await service.create_research("Best NVMe?", "quick", "console")
     assert "Question: Best NVMe?" in job["prompt"]
     assert "atlas" not in job["prompt"].lower()
+    assert job["params"]["atlas"] is False
+
+
+async def test_a_gateway_that_hangs_holds_a_job_only_for_the_wait_limit(gateway, monkeypatch):
+    async def hang(*args, **kwargs):
+        await asyncio.sleep(30)
+
+    gateway(httpx.Response(200, text=INDEX))
+    assert service.ATLAS_WAIT_SECONDS == 5
+    monkeypatch.setattr(service, "ATLAS_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(service.get_client(), "get", hang)
+    job = await asyncio.wait_for(service.create_research("Best NVMe?", "quick", "console"), 5)
     assert job["params"]["atlas"] is False
 
 
