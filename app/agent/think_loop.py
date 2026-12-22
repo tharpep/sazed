@@ -158,7 +158,7 @@ async def _save_message(pool, session_id: uuid.UUID, role: str, content: Any) ->
 
 
 def _content_to_dicts(content: list) -> list[dict[str, Any]]:
-    """Thinking blocks (Opus 5.5 thinks on every call) are kept verbatim, signature included:
+    """Thinking blocks (Opus 5.6 thinks on every call) are kept verbatim, signature included:
     they must be passed back unchanged on the next turn of the same tool loop."""
     result = []
     for block in content:

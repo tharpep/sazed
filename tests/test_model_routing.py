@@ -21,7 +21,6 @@ def test_sonnet_and_opus_share_thinking_params():
     for model in (settings.sonnet_model, settings.opus_model):
         params = model_params(model)
         body = params["extra_body"]
-        # Opus 5.5 rejects disabled thinking at every effort level, so it must be adaptive.
         assert body["thinking"]["type"] == "adaptive"
         assert body["thinking"]["block_binding"] == {"prefix_mismatch_behavior": "drop_block"}
         assert body["output_config"] == {"effort": "medium"}

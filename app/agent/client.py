@@ -35,20 +35,16 @@ def get_client() -> anthropic.AsyncAnthropic:
     return _client
 
 
-# Sonnet and Opus 5.5: thinking blocks dropped (not 400'd) when earlier history or the tool
-# list changed since they were produced (the loop expands tools mid-request), plus server-side
-# refusal fallback. Sent as raw headers/body, which the SDK forwards unchanged (checked on
-# anthropic 1.17); moving them to the SDK's typed beta parameters is a separate change.
 _THINKING_MODEL_BETAS = "thinking-binding-controls-2026-08-01,server-side-fallback-2026-07-01"
 
 
 def model_params(model: str, effort: str = "medium") -> dict[str, Any]:
     """Per-model kwargs for messages.create / messages.stream.
 
-    All three 5.5 models think by default. Haiku runs with thinking off, matching Haiku 4.5's
+    The 5.6 models and Haiku 5.5 think by default. Haiku runs with it off, matching Haiku 4.5's
     behaviour, so short utility calls (max_tokens=5 etc.) and `content[0].text` reads keep
     working. Sonnet (front door) and Opus (escalation, think loop) keep adaptive thinking at
-    medium effort unless the caller passes a lower `effort` (voice turns); Opus 5.5 can't turn
+    medium effort unless the caller passes a lower `effort` (voice turns); Opus 5.6 can't turn
     thinking off at all. Callers must size max_tokens for
     thinking and pass thinking blocks back within a request.
     """

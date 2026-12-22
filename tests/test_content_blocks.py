@@ -27,7 +27,6 @@ def test_chat_loop_keeps_thinking_blocks():
 
 
 def test_think_loop_keeps_thinking_blocks():
-    # Opus 5.5 always thinks; dropping the block would break its tool loop.
     dicts = think_loop._content_to_dicts(_response_blocks())
     assert [d["type"] for d in dicts] == ["thinking", "text", "tool_use"]
     assert dicts[0]["signature"] == "sig-1"

@@ -2676,7 +2676,7 @@ TOOLS: list[ToolDef] = [
                 "model": {
                     "type": "string",
                     "description": "Optional: 'claude-opus-5-6' or 'claude-haiku-5-5', only when "
-                    "Pryce asks (default Sonnet 5.5).",
+                    "Pryce asks (default Sonnet 5.6).",
                 },
             },
             "required": ["repo", "instruction"],
