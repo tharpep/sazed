@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Sazed** is the personal AI agent: it runs an agent loop (LLM + tool calls), talks to the api-gateway for calendar, tasks, email, storage, notifications, knowledge-base, web search, GitHub, and Google Sheets, and keeps structured memory and conversation sessions. Part of a larger personal AI ecosystem — see `api-gateway` and `knowledge-base` repos.
 
-**Stack:** FastAPI (Python 3.11+), Anthropic SDK (tool_use + streaming), asyncpg for session/memory, Poetry. A push to `main` deploys it to the homelab (`.github/workflows/deploy-homelab.yml`).
+**Stack:** FastAPI (Python 3.11+), Anthropic SDK (tool_use + streaming), asyncpg for session/memory, Poetry. A push to `main` deploys it to the homelab (`.github/workflows/deploy-homelab.yml`). `deploy.yml` is the old Cloud Run deploy and is switched off on GitHub.
 
 ## Commands
 
@@ -14,7 +14,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 poetry install
 poetry run uvicorn app.main:app --reload   # dev server
 ruff check app/
-ruff format app/
+ruff format <new files>                    # existing files are not formatted; leave them
 poetry run pytest -q                       # tests (also run in CI on every PR)
 ```
 
@@ -24,11 +24,11 @@ Tests live in `tests/` (pytest, pytest-asyncio in auto mode). No DB or network: 
 
 ## Architecture
 
-**Entry point:** `app/main.py` — FastAPI app with lifespan (DB pool init/close), CORS, API key auth when `API_KEY` is set. `/health` is public. The worker routes, `POST /claude-usage/batch` and the device socket check their own keys. Every other route requires `X-API-Key` when `API_KEY` is set.
+**Entry point:** `app/main.py` — FastAPI app with lifespan (DB pool init/close), CORS, API key auth when `API_KEY` is set. `/health` and FastAPI's docs pages are public. The worker routes, the usage ingest routes (`POST /claude-usage/batch`, `/activity` and `/otlp/v1/logs`) and the device socket check their own keys. Every other router requires `X-API-Key` when `API_KEY` is set.
 
 **Configuration:** `app/config.py` — pydantic-settings from `.env`. Key vars: `GATEWAY_URL`, `GATEWAY_API_KEY`, `ANTHROPIC_API_KEY`, `DATABASE_URL`, `haiku_model`, `sonnet_model`, `opus_model`, `session_summarization`, `session_kb_ingest_enabled`, `session_window_size`, `stretch_quiet_hours`.
 
-**Flow:** `POST /chat` → agent loop in `app/agent/loop.py`: load memory and session history, apply context window compression if needed, call LLM (Sonnet, or Opus after `request_escalation`), on `tool_use` execute tools via `app/agent/tools.py` (gateway calls, or in-process for INTERNAL tools), repeat up to `agent_max_turns` (20) turns, then return final response and persist messages. Streaming via `GET /chat/stream` (SSE). Session processing in `app/agent/session.py` runs fact extraction, summarization, and optional KB ingestion after a conversation.
+**Flow:** `POST /chat` → agent loop in `app/agent/loop.py`: load memory and session history, apply context window compression if needed, call LLM (Sonnet, or Opus after `request_escalation`), on `tool_use` execute tools via `app/agent/tools.py` (gateway calls, or in-process for INTERNAL tools), repeat up to `agent_max_turns` (20) turns, then return final response and persist messages. Streaming via `POST /chat/stream` (SSE). Session processing in `app/agent/session.py` runs fact extraction, summarization, and optional KB ingestion after a conversation.
 
 **Tools (`app/agent/tools.py`):** Registry of tool definitions (name, description, input_schema, method, endpoint). All gateway-backed tools use a single base URL and API key. INTERNAL tools (memory, jobs, backlog, automations, session search, notes, board) run in-process through `_execute_internal`. Executor builds URL from `settings.gateway_url + endpoint`, sends request with `X-API-Key`, returns response body or error string. SSRF guard blocks private/loopback IPs on URL arguments.
 
@@ -106,7 +106,7 @@ Tests live in `tests/` (pytest, pytest-asyncio in auto mode). No DB or network: 
   - Job steps (job_events) are announced live only.
 - **Traces** group events into flows: `session:`, `run:`, `job:`, `item:`. `service._linked` joins related traces (run ↔ its prompt session, backlog item ↔ its job).
 - **Live:** `live.py` holds one LISTEN connection on `activity` / `activity_step` and fans out to SSE subscribers. `GET /activity/stream?after_id=` catches up after a reconnect.
-- **Gateway events:** `gateway_feed.py` polls the gateway's in-memory `/activity/events` every 10 s, stored as `gw.*` (Pushovers, outages, disk, deploys, MCP calls). It resumes from the last `(boot, seq)` stored and prunes rows older than 30 days hourly.
+- **Gateway events:** `gateway_feed.py` polls the gateway's in-memory `/activity/events` every 10 s, stored as `gw.*` (Pushovers, outages, disk, deploys, MCP calls). It resumes from the last `(boot, seq)` stored and prunes rows older than 30 days hourly. Off when `WORKER_KEY` is empty.
 - **REST:** `/activity` (feed, `categories`, `errors`, `before_id`), `/activity/summary`, `/activity/events/{id}`, `/activity/flow?trace=`.
 - **Weekly map check** (`map_report.py`, agent action `{"type": "agent", "name": "map"}`, automation "Weekly map check", Sunday 18:30 ET, migration 007 `map_snapshots`):
   - It snapshots the gateway's `/homelab/map` and counts each line's events for the week with the same signals the console uses.
@@ -141,7 +141,7 @@ Tests live in `tests/` (pytest, pytest-asyncio in auto mode). No DB or network: 
 
 **Notes filer (`app/notes/`, `routers/notes.py`):** the filer decides a topic, a kind and a reason for one note with one Haiku call (purpose `note_file`), whose answer shape is enforced with `output_config.format` (`filer.ANSWER_FORMAT`). A typed `#tag` wins and skips the model, so that filing has no usage. The board's active projects (`projects.py`, titles without a parenthetical) are offered as topics the filer may start; a project that already has a topic is left out. `POST /notes/filer/try` is a dry run: it takes `text`, the existing `topics` with their counts and optional `projects` (the board's when absent), and it never reads or writes a note. An unreadable model answer is a 502, and so is a failed model call. `POST /notes/file` files one inbox note through the gateway's `/vault/file`. `POST /notes/sweep` files what waits in the inbox. The background sweep (`sweep.py`) stays off until `NOTES_SWEEP_SECONDS` is set. While the model is down (a connection error, a 429 or a 5xx), a typed `#tag` still files and the rest wait; any other model error fails that note alone. Image lines (`![](/attachments/...)`) leave the note's text, and the first 4 images are fetched through the gateway's `/vault/attachment` and sent in the same Haiku call. The answer adds `image_text`: the text in the images plus a line on what each shows, at most 2,000 characters, which `/vault/file` stores in the note. If any image cannot be fetched, the note is filed on its text alone with no image text; an image over 3.7 MB is skipped. A cut-off or unreadable answer with images is retried once with more room. If the model refuses the images (any 4xx but 429) or the retry fails too, the note is filed on its text alone. `service._images_unread` remembers that note, in process and keyed by path and note version, so later sweeps never send its images again: an image-only note waits with no model call, and a note whose text call also failed gets one more text-only try. Editing the note (a new version) or a restart clears the record. A note with neither text nor a readable image is not filed (`NothingToFile`, a 400 from `/notes/file`) and the sweep counts it as waiting. A typed `#tag` still skips the model, so a tagged note's images are not read.
 
-**Routers:** `health.py` (GET /health), `chat.py` (POST /chat, GET /chat/stream), `conversations.py` (GET /conversations — accepts `?type=` filter, defaults to `chat`, pass `all` for every type; GET /conversations/current, POST /conversations/fresh, GET /conversations/{id}, POST /conversations/{id}/process, POST /conversations/archive), `memory.py` (GET /memory, PUT /memory, DELETE /memory/{id}), `kb.py` (GET /kb/stats, /kb/sources, /kb/files, POST /kb/search, DELETE /kb/files/{id}, DELETE /kb), `journal.py` (`/journal/*` proxy to api-gateway + `POST /journal/sync-kb` which ingests a period's markdown export into the KB via `/kb/ingest/text`), `tools.py` (GET /tools).
+**Routers:** `health.py` (GET /health), `chat.py` (POST /chat, POST /chat/stream), `conversations.py` (GET /conversations — accepts `?type=` filter, defaults to `chat`, pass `all` for every type; GET /conversations/current, POST /conversations/fresh, GET /conversations/{id}, POST /conversations/{id}/process, POST /conversations/archive), `memory.py` (GET /memory, PUT /memory, DELETE /memory/{id}), `kb.py` (GET /kb/stats, /kb/sources, /kb/files, POST /kb/search, DELETE /kb/files/{id}, DELETE /kb), `journal.py` (`/journal/*` proxy to api-gateway + `POST /journal/sync-kb` which ingests a period's markdown export into the KB via `/kb/ingest/text`), `tools.py` (GET /tools).
 
 **Database:** `app/db.py` — asyncpg pool for sessions and agent_memory. Sessions store `context_summary` and `summarized_through` for context window management, and `session_type` (`chat` default; `think`, `automation`, `claude` for other callers) for listing/archival/process_session gating. Migration 048 adds `conversation` (`main` on a stretch of the main conversation, else null), `closed_at`, `closed_by` (`gap` or `fresh`) and `last_user_at`. Migration 049 adds `carry` (the block a new main stretch carries over), `stretch_summary` and `summarized_count` to sessions, and `kind` to messages (`note` on a job note, else null).
 
@@ -193,13 +193,18 @@ Atlas (`https://github.com/tharpep/atlas`) holds the shared version of parts thi
   and bring over what is better in it, line by line and not as a whole file.
 - Lifespan: keep every background loop it starts. Without them automations, the CI watcher, the
   reaper and the live feeds stop while `/health` still answers 200, so the deploy does not roll back.
-- Database: keep the `schema_migrations` table and its lock key. The lock stops two startups from
-  applying the same migration.
+- API key: keep `dependencies=[Depends(verify_api_key)]` on each mount in `app/main.py`. The starter
+  puts it on the router instead, so a mount copied from there is public here.
+- Database: keep the `schema_migrations` table and its lock key. A new table name runs every
+  migration again on the live database, and the lock stops two startups from applying the same one.
 - Settings: keep `GATEWAY_URL` and `GATEWAY_API_KEY`, which the starter calls `UPSTREAM_URL` and
   `UPSTREAM_API_KEY`.
-- CORS: keep `expose_headers`. The console reads the speech engine from it.
-- CI and deploy: keep the runner and unit names, and lint on changed lines only, with no format
-  check.
+- CORS: keep the `allowed_origins` default and `expose_headers`. The console reads the speech engine
+  from the second.
+- CI: keep the serious-error lint over the whole repo, the full lint on changed lines only, no format
+  check, and the Postgres service with `TEST_DATABASE_URL`. Without that variable the database tests
+  skip and CI still passes.
+- Deploy: keep the runner and unit names.
 - Before changing a model call, read Atlas's `learnings/empty-model-reply-is-a-failure.md`. If code
   will parse the reply, also read `learnings/enforced-schema-beats-asking-for-json.md`.
 - When a fix here would help every service, open a second PR that makes it in the starter.

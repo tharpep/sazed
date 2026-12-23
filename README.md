@@ -71,7 +71,7 @@ POST /chat/stream   — SSE stream, tokens arrive in real time
     ▼
 Agent loop (loop.py)
     ├── Loads memory → injects into system prompt
-    ├── Loads session history (with context window compression at 15+ msgs)
+    ├── Loads session history (older messages compressed past 30)
     ├── LLM call — Sonnet, or Opus after request_escalation
     │     stop_reason: tool_use → execute tools → loop back (max 20 turns)
     │     stop_reason: end_turn → return response
@@ -98,10 +98,10 @@ app/
 │   └── session.py       # Message persistence, context compression, post-session processing
 └── routers/
     ├── health.py        # GET /health
-    ├── chat.py          # POST /chat, GET /chat/stream
+    ├── chat.py          # POST /chat, POST /chat/stream
     ├── conversations.py # GET /conversations, GET /conversations/{id}
     ├── memory.py        # GET /memory, PUT /memory, DELETE /memory/{id}
-    ├── kb.py            # KB proxy (search, sync, sources, files, stats)
+    ├── kb.py            # KB proxy (search, sources, files, stats)
     └── tools.py         # GET /tools
 
 chat.py                  # Local CLI for testing
@@ -134,5 +134,5 @@ All tools call the api-gateway. One base URL, one API key. Full registry with sc
 poetry install                              # install dependencies
 poetry run uvicorn app.main:app --reload    # dev server
 ruff check app/                             # lint
-ruff format app/                            # format
+ruff format <new files>                     # format new files only
 ```

@@ -12,7 +12,6 @@ class Settings(BaseSettings):
     # App
     debug: bool = False
     allowed_origins: list[str] = ["https://sazed-frontend.vercel.app", "http://localhost:3000", "http://localhost:3001"]
-    # API key (optional): if set, required on all routes except /health
     api_key: str = ""
 
     # Upstream gateway — single URL, single key for all integrations
