@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Sazed** is the personal AI agent: it runs an agent loop (LLM + tool calls), talks to the api-gateway for calendar, tasks, email, storage, notifications, knowledge-base, web search, GitHub, and Google Sheets, and keeps structured memory and conversation sessions. Part of a larger personal AI ecosystem — see `api-gateway` and `knowledge-base` repos.
 
-**Stack:** FastAPI (Python 3.11+), Anthropic SDK (tool_use + streaming), asyncpg for session/memory, Poetry. Deployed via Docker to GCP Cloud Run on every push to main (`.github/workflows/deploy.yml`).
+**Stack:** FastAPI (Python 3.11+), Anthropic SDK (tool_use + streaming), asyncpg for session/memory, Poetry. A push to `main` deploys it to the homelab (`.github/workflows/deploy-homelab.yml`).
 
 ## Commands
 
@@ -24,7 +24,7 @@ Tests live in `tests/` (pytest, pytest-asyncio in auto mode). No DB or network: 
 
 ## Architecture
 
-**Entry point:** `app/main.py` — FastAPI app with lifespan (DB pool init/close), CORS, API key auth when `API_KEY` is set. Health and tools are public; all other routes require `X-API-Key` when `API_KEY` is set.
+**Entry point:** `app/main.py` — FastAPI app with lifespan (DB pool init/close), CORS, API key auth when `API_KEY` is set. `/health` is public. The worker routes, `POST /claude-usage/batch` and the device socket check their own keys. Every other route requires `X-API-Key` when `API_KEY` is set.
 
 **Configuration:** `app/config.py` — pydantic-settings from `.env`. Key vars: `GATEWAY_URL`, `GATEWAY_API_KEY`, `ANTHROPIC_API_KEY`, `DATABASE_URL`, `haiku_model`, `sonnet_model`, `opus_model`, `session_summarization`, `session_kb_ingest_enabled`, `session_window_size`, `stretch_quiet_hours`.
 
@@ -131,7 +131,7 @@ Tests live in `tests/` (pytest, pytest-asyncio in auto mode). No DB or network: 
 - PR auto-link (`app/board/autolink.py`, pure; I/O in `intake/service._auto_link`): before the merge close, a `pull_request` event (`opened`, `reopened`, `edited`, `ready_for_review`, `synchronize`, or a merged `closed`) links the PR to its card with no model. Its sender and `author` must both be `person` or `own_bot`, and its `head_repo` must be the PR's repo; a fork or a missing field links nothing. The first rule that finds a card decides: `Card:` lines in the body (`item:<uuid>`, a bare uuid or an 8-hex short id, at most 10), then an 8-hex id starting the branch's last segment, then the card's `session_branch` equal to the head branch (repo-scoped, never `main`/`master`). Only open cards with no PR link; a closed card left on the PR does not block another. The link sets `pr_repo`, `pr_number` and an empty `session_branch` under `WHERE pr_number IS NULL`, and writes a `card_events` row `pr_linked` by `sazed:github`. Two or more candidates link nothing and write one `pr_link_ambiguous` row per card and PR. It never sets `started_at`, creates a job or notifies. The outcome is appended to the trigger's reason. `POST /backlog` returns `suggested_branch` (`feature/<first 8 of id>-<slug>`, the slug up to three words, so branch-gate accepts it). Contract: My-AI `plans/sazed-plugin-2026-11-21/auto-link-contract.md`.
 - Every event lands in `intake_triggers` with its decision and reason, ignored ones included (`GET /events/triggers`). `intake_threads` remembers the job or card a thread started.
 
-**Worker jobs (`app/jobs/`, migration 004, plans/07):** `jobs` + `job_events` tables. `service.py` holds the rules: research prompts and depths (Gemini 4 Hydrogen via agy, High for quick, XHigh for deep and for second opinions; the effort is part of the model id, so no `--effort`), model allowlists (`AGY_MODELS`, `CLAUDE_MODELS`, no Fable), daily caps per agent (`JOBS_DAILY_CAP_AGY` 20, `JOBS_DAILY_CAP_CLAUDE` 5), Pushover on finish. A failed or timed-out job sends a `run_failed` Pushover to whoever started it, except automation runs (they alert on their own), bake-off arms, and a chat that was still waiting on the call (`session:` without `notify`; its tool result already carries the failure, so it gets no push and no note). A failure within 900 s (`service.FAILURE_WINDOW_S`) of the last failure push that went out is only logged. The worker uses `routers/worker.py`: `POST /worker/claim` (204 when idle), `/worker/jobs/{id}/events` (heartbeat + cancel signal), and `/worker/jobs/{id}/finish`, authenticated by `X-Worker-Key` = `WORKER_KEY` (empty = 503, as on GCP). The stuck-run reaper (`jobs/reaper.py`, started in the lifespan wherever `DATABASE_URL` is set) runs every `REAPER_INTERVAL_S` (60): `store.expire_stale(silent_only=True)` times out jobs silent for `JOB_HEARTBEAT_GRACE_S` (120) (only `/worker/claim` also expires jobs past their timeout), after holding for one grace at start-up and after a failed pass, and `dispatch.reap_silent` writes a `failed` row ("no heartbeat since ...", meta `stop_reason: no_heartbeat`) for a running dispatch task with no row or `POST /dispatch/heartbeat` for `DISPATCH_HEARTBEAT_GRACE_S` (150, migration 034). Both statements are safe to run from several processes at once. Each pass then runs `sessions/quiet.alert_once`: a Claude Code session whose linked card is in doing, last seen mid-turn (running, no open question) and silent over `SESSION_QUIET_ALERT_S` (7200), sends one `run_failed` Pushover per silence, unless another session on the same card was heard more recently; it reads the board only when some session could alert. The memory of which silences alerted is in-process, and a failure there changes nothing else in the pass. The console uses `routers/jobs.py`: `GET /jobs`, `GET /jobs/{id}` (with events), `POST /jobs/research`, `POST /jobs/{id}/cancel`.
+**Worker jobs (`app/jobs/`, migration 004, plans/07):** `jobs` + `job_events` tables. `service.py` holds the rules: research prompts and depths (Gemini 4 Hydrogen via agy, High for quick, XHigh for deep and for second opinions; the effort is part of the model id, so no `--effort`), model allowlists (`AGY_MODELS`, `CLAUDE_MODELS`, no Fable), daily caps per agent (`JOBS_DAILY_CAP_AGY` 20, `JOBS_DAILY_CAP_CLAUDE` 5), Pushover on finish. A failed or timed-out job sends a `run_failed` Pushover to whoever started it, except automation runs (they alert on their own), bake-off arms, and a chat that was still waiting on the call (`session:` without `notify`; its tool result already carries the failure, so it gets no push and no note). A failure within 900 s (`service.FAILURE_WINDOW_S`) of the last failure push that went out is only logged. The worker uses `routers/worker.py`: `POST /worker/claim` (204 when idle), `/worker/jobs/{id}/events` (heartbeat + cancel signal), and `/worker/jobs/{id}/finish`, authenticated by `X-Worker-Key` = `WORKER_KEY` (empty = 503). The stuck-run reaper (`jobs/reaper.py`, started in the lifespan wherever `DATABASE_URL` is set) runs every `REAPER_INTERVAL_S` (60): `store.expire_stale(silent_only=True)` times out jobs silent for `JOB_HEARTBEAT_GRACE_S` (120) (only `/worker/claim` also expires jobs past their timeout), after holding for one grace at start-up and after a failed pass, and `dispatch.reap_silent` writes a `failed` row ("no heartbeat since ...", meta `stop_reason: no_heartbeat`) for a running dispatch task with no row or `POST /dispatch/heartbeat` for `DISPATCH_HEARTBEAT_GRACE_S` (150, migration 034). Both statements are safe to run from several processes at once. Each pass then runs `sessions/quiet.alert_once`: a Claude Code session whose linked card is in doing, last seen mid-turn (running, no open question) and silent over `SESSION_QUIET_ALERT_S` (7200), sends one `run_failed` Pushover per silence, unless another session on the same card was heard more recently; it reads the board only when some session could alert. The memory of which silences alerted is in-process, and a failure there changes nothing else in the pass. The console uses `routers/jobs.py`: `GET /jobs`, `GET /jobs/{id}` (with events), `POST /jobs/research`, `POST /jobs/{id}/cancel`.
 
 **Bake-offs (`routers/bakeoffs.py`, migration 019, My-AI plans/14):** `POST /bakeoffs` runs one change task on 2-3 Claude models. Each arm is a change job with `requested_by` `bakeoff:<id>`, `variant` `bakeoff:<id>:<arm>` and `params.result_only`: the finish handler stores its files in `job_changes` instead of opening a PR. Arms claim last (`PRIORITY_BACKGROUND`) and count toward `JOBS_DAILY_CAP_BAKEOFF` (12), all arms or none. `GET /bakeoffs/{id}` compares the arms from `run_rows`; `POST /bakeoffs/{id}/promote` opens one PR from the chosen arm. One Pushover fires when the last arm settles.
 
@@ -182,6 +182,29 @@ app/
   devices/             — Device presence and commands: service.py (tokens, online, frame rules, timers, sends), store.py (SQL), live.py (the device_command listener), tools.py (chat's `devices` and `send_to_device` tools)
 chat.py                — CLI for testing (calls local /chat)
 ```
+
+## What Atlas already settled
+
+Atlas (`https://github.com/tharpep/atlas`) holds the shared version of parts this service also has.
+
+- The service starter, `starters/service/template/` in the Atlas repo, has the lifespan, settings,
+  the asyncpg pool, the migration runner, the API-key check, the pooled HTTP client, health, CI and
+  the deploy, as `.jinja` templates. Before changing one of those here, read the starter's version
+  and bring over what is better in it, line by line and not as a whole file.
+- Lifespan: keep every background loop it starts. Without them automations, the CI watcher, the
+  reaper and the live feeds stop while `/health` still answers 200, so the deploy does not roll back.
+- Database: keep the `schema_migrations` table and its lock key. The lock stops two startups from
+  applying the same migration.
+- Settings: keep `GATEWAY_URL` and `GATEWAY_API_KEY`, which the starter calls `UPSTREAM_URL` and
+  `UPSTREAM_API_KEY`.
+- CORS: keep `expose_headers`. The console reads the speech engine from it.
+- CI and deploy: keep the runner and unit names, and lint on changed lines only, with no format
+  check.
+- Before changing a model call, read Atlas's `learnings/empty-model-reply-is-a-failure.md`. If code
+  will parse the reply, also read `learnings/enforced-schema-beats-asking-for-json.md`.
+- When a fix here would help every service, open a second PR that makes it in the starter.
+- This repo is older than the starter and has no `.copier-answers.yml`, so `copier update` does not
+  work here.
 
 ## Key Conventions
 

@@ -10,7 +10,7 @@ Part of a personal AI ecosystem:
 |------|------|
 | **sazed** *(this repo)* | Agent loop, tools, memory, sessions |
 | [api-gateway](https://github.com/tharpep/api-gateway) | Unified proxy for Google APIs, AI providers, and services |
-| [knowledge-base](https://github.com/tharpep/knowledge-base) | RAG service — Drive ingestion, pgvector, hybrid retrieval |
+| [knowledge-base](https://github.com/tharpep/knowledge-base) | RAG service — uploads, text and URLs, pgvector, hybrid retrieval |
 | [sazed-frontend](https://github.com/tharpep/sazed-frontend) | React + Tauri desktop/web chat UI |
 | [sazed-mcp](https://github.com/tharpep/sazed-mcp) | MCP bridge — exposes Sazed as a tool in Claude Desktop |
 | [automations](https://github.com/tharpep/automations) | Scheduled/triggered scripts that call the gateway |
@@ -20,10 +20,10 @@ Part of a personal AI ecosystem:
 ## Stack
 
 - **FastAPI** (Python 3.11+) — REST API
-- **Anthropic SDK** — agent loop with tool_use (Haiku turns 0–2, Sonnet from turn 3)
-- **asyncpg** — Postgres session/memory storage (GCP Cloud SQL)
+- **Anthropic SDK** — agent loop with tool_use (Sonnet, or Opus once Sonnet escalates)
+- **asyncpg** — Postgres session/memory storage
 - **Poetry** — dependency management
-- **Docker** → GCP Cloud Run
+- **Deploy** — a push to `main` runs `.github/workflows/deploy-homelab.yml` on the homelab
 
 ---
 
@@ -38,7 +38,7 @@ cp .env.example .env
 **.env required values:**
 
 ```
-GATEWAY_URL=https://your-gateway.run.app   # no trailing slash
+GATEWAY_URL=http://localhost:8001   # no trailing slash
 GATEWAY_API_KEY=your-gateway-api-key
 ANTHROPIC_API_KEY=sk-ant-...
 DATABASE_URL=postgresql+asyncpg://...
@@ -72,8 +72,8 @@ POST /chat/stream   — SSE stream, tokens arrive in real time
 Agent loop (loop.py)
     ├── Loads memory → injects into system prompt
     ├── Loads session history (with context window compression at 15+ msgs)
-    ├── LLM call — Haiku (turns 0–2), Sonnet (turn 3+)
-    │     stop_reason: tool_use → execute tools → loop back (max 5 turns)
+    ├── LLM call — Sonnet, or Opus after request_escalation
+    │     stop_reason: tool_use → execute tools → loop back (max 20 turns)
     │     stop_reason: end_turn → return response
     └── Saves messages; runs post-session fact extraction + summarization
 

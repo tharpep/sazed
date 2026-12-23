@@ -55,8 +55,6 @@ class Settings(BaseSettings):
     # its outputs (app/automations/runner.py:_alert).
     automation_alerts: bool = True
 
-    # Worker jobs (plans/07, app/jobs/). The sazed-worker container authenticates with
-    # X-Worker-Key; empty disables the worker API (as on GCP).
     worker_key: str = ""
     claude_usage_key: str = ""
     # Models the worker may run, per agent (allowlist: anything else is refused, no Fable).
@@ -143,7 +141,6 @@ class Settings(BaseSettings):
     sonnet_model: str = "claude-sonnet-5-6"
     opus_model: str = "claude-opus-5-6"
 
-    # Postgres (Cloud SQL or local)
     database_url: str = ""
 
     # KB ingestion
