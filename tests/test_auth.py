@@ -52,6 +52,12 @@ def test_a_bearer_token_is_accepted(client, keyed, value):
     assert client.get("/guarded", headers={"Authorization": value}).status_code == 200
 
 
+@pytest.mark.parametrize(("x_api_key", "bearer"), [(KEY, "wrong"), ("", KEY)])
+def test_the_bearer_token_counts_only_without_an_x_api_key(client, keyed, x_api_key, bearer):
+    headers = {"X-API-Key": x_api_key, "Authorization": f"Bearer {bearer}"}
+    assert client.get("/guarded", headers=headers).status_code == 200
+
+
 def test_a_missing_key_is_401(client, keyed):
     resp = client.get("/guarded")
     assert resp.status_code == 401
@@ -67,8 +73,9 @@ def test_a_missing_key_is_401(client, keyed):
         {"X-API-Key": KEY.upper()},
         {"Authorization": "Bearer wrong"},
         {"Authorization": "Bearer"},
-        {"Authorization": f"Basic {KEY}"},
+        {"Authorization": f"Digest {KEY}"},
         {"Authorization": KEY},
+        {"X-API-Key": "wrong", "Authorization": f"Bearer {KEY}"},
     ],
     ids=str,
 )
@@ -79,6 +86,13 @@ def test_a_wrong_key_is_401(client, keyed, headers):
 def test_a_non_ascii_key_is_401_not_a_crash(client, keyed):
     headers = {"X-API-Key": "caf\u00e9".encode("latin-1")}
     assert client.get("/guarded", headers=headers).status_code == 401
+
+
+@pytest.mark.parametrize(("sent", "status"), [("caf\u00e9", 200), ("caf", 401)])
+def test_a_non_ascii_key_setting_is_matched_exactly(client, monkeypatch, sent, status):
+    monkeypatch.setattr(settings, "api_key", "caf\u00e9")
+    headers = {"X-API-Key": sent.encode("latin-1")}
+    assert client.get("/guarded", headers=headers).status_code == status
 
 
 def test_an_empty_api_key_setting_turns_auth_off(client, monkeypatch, digest_calls):
