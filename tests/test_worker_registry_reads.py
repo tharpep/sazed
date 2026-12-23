@@ -95,6 +95,11 @@ def test_the_console_key_and_no_key_are_refused(api, rows, path, headers):
     assert api.get(f"/worker{path}", headers=headers).status_code == 401
 
 
+def test_a_non_ascii_worker_key_is_401_not_a_crash(api, rows):
+    headers = {"X-Worker-Key": "caf\u00e9".encode("latin-1")}
+    assert api.get("/worker/agents/profiles", headers=headers).status_code == 401
+
+
 @pytest.mark.parametrize("path", PATHS)
 def test_an_unset_worker_key_answers_503(api, rows, monkeypatch, path):
     monkeypatch.setattr(settings, "worker_key", "")
