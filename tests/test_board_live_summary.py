@@ -563,7 +563,7 @@ async def test_now_is_taken_once_after_every_read_has_finished(stores):
 
 async def test_one_now_dates_the_payload_and_the_unit_ages(stores):
     stores.command["sessions"] = [session("live-1")]
-    stores.slow_confirmations_s = 0.15
+    stores.slow_confirmations_s = 5
 
     payload = await live.summary()
 
