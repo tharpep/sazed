@@ -6,7 +6,6 @@ and pin what it asks each one for, what reaches the payload and what happens whe
 
 import asyncio
 import logging
-import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -33,7 +32,24 @@ SOURCES = [
     "plans",
     "recent",
 ]
+MID_BUCKET = datetime(2026, 12, 23, 12, 0, 10, tzinfo=UTC)
 RECENT_SOURCES = ["recent_jobs", "recent_runs", "recent_sessions", "recent_dispatch"]
+
+
+class Clock:
+    """The one clock the fakes and `live.summary()` read. It moves only through `advance`."""
+
+    def __init__(self) -> None:
+        self.at = MID_BUCKET
+
+    def now(self) -> datetime:
+        return self.at
+
+    def advance(self, seconds: float) -> None:
+        self.at += timedelta(seconds=seconds)
+
+
+clock = Clock()
 
 
 class Row(tuple):
@@ -49,7 +65,7 @@ class Row(tuple):
 
 
 def session(session_id: str, state: str = "running", question: dict | None = None) -> dict:
-    now = datetime.now(UTC)
+    now = clock.now()
     return {
         "session_id": session_id,
         "state": state,
@@ -86,7 +102,7 @@ def dispatch(running_ago: float = 30, task: str = "t1") -> dict:
         "steps": [],
         "heartbeat_at": None,
         "elapsed_s": 5,
-        "running_since": time.time() - running_ago,
+        "running_since": clock.now().timestamp() - running_ago,
     }
 
 
@@ -97,7 +113,7 @@ def asking_card() -> dict:
         "title": "Pick a strategy",
         "stage": "needs_me",
         "next": "Answer its question",
-        "updated_at": datetime.now(UTC) - timedelta(minutes=30),
+        "updated_at": clock.now() - timedelta(minutes=30),
         "repo": "sazed",
         "job_id": JOB_B,
         "question": "Merge or squash?",
@@ -110,7 +126,7 @@ def finished_job(job_id: str, status: str, ago_s: float, title: str = "A finishe
         "status": status,
         "title": title,
         "repo": "sazed",
-        "finished_at": datetime.now(UTC) - timedelta(seconds=ago_s),
+        "finished_at": clock.now() - timedelta(seconds=ago_s),
     }
 
 
@@ -119,7 +135,7 @@ def finished_run(run_id: str, name: str, status: str, ago_s: float) -> dict:
         "id": run_id,
         "name": name,
         "status": status,
-        "finished_at": datetime.now(UTC) - timedelta(seconds=ago_s),
+        "finished_at": clock.now() - timedelta(seconds=ago_s),
     }
 
 
@@ -128,7 +144,7 @@ def ended_session(session_id: str, ago_s: float) -> dict:
         "session_id": session_id,
         "repo": "sazed",
         "branch": "feature/live",
-        "ended_at": datetime.now(UTC) - timedelta(seconds=ago_s),
+        "ended_at": clock.now() - timedelta(seconds=ago_s),
     }
 
 
@@ -138,7 +154,7 @@ def finished_task(plan: str, task: str, state: str, ago_s: float, project: str |
         "task": task,
         "title": f"{task}: do it",
         "state": state,
-        "finished_at": datetime.now(UTC) - timedelta(seconds=ago_s),
+        "finished_at": clock.now() - timedelta(seconds=ago_s),
         "project": project,
     }
 
@@ -213,8 +229,9 @@ class Stores:
         async def confirmations_pending():
             check("confirmations")
             if self.slow_confirmations_s:
-                await asyncio.sleep(self.slow_confirmations_s)
-                self.reads_finished_at = time.time()
+                await asyncio.sleep(0)
+                clock.advance(self.slow_confirmations_s)
+                self.reads_finished_at = clock.now().timestamp()
             return self.confirmations
 
         async def list_projects():
@@ -250,6 +267,8 @@ class Stores:
             self.recent_hours["dispatch"] = hours
             return self.finished_dispatch
 
+        monkeypatch.setattr(clock, "at", MID_BUCKET)
+        monkeypatch.setattr(live, "_now", clock.now)
         monkeypatch.setattr(live.command, "summary", command_summary)
         monkeypatch.setattr(board_store, "finished_since", finished_since)
         monkeypatch.setattr(live.automations, "finished_runs", finished_runs)
@@ -267,7 +286,7 @@ class Stores:
 
     def fill(self) -> None:
         """One of everything, so each source adds something a failure would take away."""
-        now = datetime.now(UTC)
+        now = clock.now()
         self.command = {
             "needs": [asking_card()],
             "working": [job(JOB_A, "Job A"), dispatch()],
@@ -333,9 +352,9 @@ async def test_session_events_are_read_for_live_sessions_only(stores):
 async def test_session_events_are_read_from_five_minutes_before_now(stores):
     stores.command["sessions"] = [session("live-1")]
 
-    before = datetime.now(UTC).timestamp()
+    before = clock.now().timestamp()
     payload = await live.summary()
-    after = datetime.now(UTC).timestamp()
+    after = clock.now().timestamp()
 
     [(_, since)] = stores.events_since_calls
     assert before - 300 <= since <= after - 300
@@ -345,8 +364,8 @@ async def test_session_events_are_read_from_five_minutes_before_now(stores):
 async def test_session_events_become_that_sessions_pulse(stores):
     stores.command["sessions"] = [session("live-1"), session("quiet-1")]
     stores.session_events = [
-        {"session_id": "live-1", "ts": datetime.now(UTC).timestamp() - 2},
-        {"session_id": "live-1", "ts": datetime.now(UTC).timestamp() - 3},
+        {"session_id": "live-1", "ts": clock.now().timestamp() - 2},
+        {"session_id": "live-1", "ts": clock.now().timestamp() - 3},
     ]
 
     payload = await live.summary()
@@ -389,7 +408,7 @@ async def test_job_events_are_not_read_one_job_at_a_time(stores):
 
 async def test_job_event_times_are_keyed_by_job_id(stores):
     stores.command["working"] = [job(JOB_A, "Job A"), job(JOB_B, "Job B")]
-    recent = datetime.now(UTC) - timedelta(seconds=2)
+    recent = clock.now() - timedelta(seconds=2)
     stores.job_events = {
         JOB_A: [{"at": recent}, {"at": recent}],
         JOB_B: [{"at": recent}] * 3,
@@ -404,7 +423,7 @@ async def test_job_event_times_are_keyed_by_job_id(stores):
 
 async def test_a_job_with_no_event_rows_has_a_flat_pulse(stores):
     stores.command["working"] = [job(JOB_A, "Job A"), job(JOB_B, "Job B")]
-    stores.job_events = {JOB_A: [{"at": datetime.now(UTC) - timedelta(seconds=2)}]}
+    stores.job_events = {JOB_A: [{"at": clock.now() - timedelta(seconds=2)}]}
 
     payload = await live.summary()
 
@@ -426,9 +445,9 @@ async def test_dispatch_steps_are_never_read_from_before_the_pulse_window(stores
     before = dispatch(running_ago=7200, task="t2")
     stores.command["working"] = [inside, before]
 
-    earliest = datetime.now(UTC).timestamp()
+    earliest = clock.now().timestamp()
     await live.summary()
-    latest = datetime.now(UTC).timestamp()
+    latest = clock.now().timestamp()
 
     [starts] = stores.step_calls
     assert starts[("plan-x", "t1")] == inside["running_since"]
@@ -437,7 +456,7 @@ async def test_dispatch_steps_are_never_read_from_before_the_pulse_window(stores
 
 
 async def test_dispatch_steps_become_that_tasks_pulse(stores):
-    now = datetime.now(UTC).timestamp()
+    now = clock.now().timestamp()
     stores.command["working"] = [dispatch()]
     stores.dispatch_steps = {
         ("plan-x", "t1"): [{"ts": now - 2}, {"ts": now - 3}, {"ts": now - 100}],
@@ -461,7 +480,7 @@ async def test_no_dispatch_tasks_reads_no_dispatch_steps(stores):
 
 
 async def test_held_actions_confirmations_and_runs_reach_the_payload(stores):
-    now = datetime.now(UTC)
+    now = clock.now()
     stores.held = [{"id": "h1", "title": "Push to main", "created_at": now}]
     stores.confirmations = 2
     stores.runs = [{"id": "run-1", "name": "Nightly sync", "started_at": now}]
@@ -1028,7 +1047,7 @@ async def test_pulse_end_is_a_25_second_boundary_just_after_now(stores):
 
 
 async def test_last_event_at_is_the_newest_event_the_pulses_read(stores):
-    now = datetime.now(UTC)
+    now = clock.now()
     stores.command["sessions"] = [session("live-1")]
     stores.command["sessions"][0]["last_heard_at"] = now - timedelta(seconds=300)
     stores.session_events = [{"session_id": "live-1", "ts": now.timestamp() - 12}]

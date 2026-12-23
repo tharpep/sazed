@@ -43,6 +43,10 @@ JOB_OUTCOMES = {"succeeded": "done", "failed": "failed", "timed_out": "timed_out
 RUN_OUTCOMES = {"success": "done", "error": "failed"}
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
 def pulse_boundary(now: datetime, width_s: float = PULSE_WIDTH_S) -> float:
     """The next multiple of `width_s` in epoch seconds at or after `now`."""
     return math.ceil(now.timestamp() / width_s) * width_s
@@ -416,7 +420,7 @@ async def summary() -> dict[str, Any]:
         for w in cmd["working"]
         if w["kind"] == "dispatch"
     }
-    since = datetime.now(UTC).timestamp() - PULSE_BUCKETS * PULSE_WIDTH_S
+    since = _now().timestamp() - PULSE_BUCKETS * PULSE_WIDTH_S
     starts = {key: max(start, since) for key, start in starts.items()}
     reads: dict[str, Awaitable[Any]] = {
         "session_events": _read(
@@ -465,6 +469,6 @@ async def summary() -> dict[str, Any]:
         confirmations=found["confirmations"],
         projects=found["projects"],
         plans=found["plans"],
-        now=datetime.now(UTC),
+        now=_now(),
         degraded=[name for name in SOURCES if name in failed],
     )
