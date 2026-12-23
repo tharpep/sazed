@@ -136,7 +136,6 @@ app.add_middleware(
     expose_headers=[audio.ENGINE_HEADER],
 )
 
-# Health is public; all other routes require API key when API_KEY is set
 app.include_router(health.router)
 app.include_router(
     audio.router, prefix="/audio", tags=["audio"], dependencies=[Depends(verify_api_key)]

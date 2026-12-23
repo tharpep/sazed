@@ -28,14 +28,6 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 _FILENAME_RE = re.compile(r"^(\d{3})_([\w_]+)\.sql$")
 
-# Arbitrary fixed key for a session-level advisory lock scoped to migrations —
-# serializes concurrent run_migrations() calls (e.g. two deploys landing close
-# together, or Cloud Run starting multiple instances at once) so a later
-# instance waits for an earlier one to finish instead of racing it. Without
-# this, two instances could both see the same migration as "pending" and one's
-# INSERT INTO schema_migrations would hit a duplicate-key error mid-transaction
-# and crash startup for no real reason — the schema change itself is idempotent,
-# only the bookkeeping row is not.
 _MIGRATION_LOCK_KEY = 472819335
 
 

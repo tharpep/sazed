@@ -9,7 +9,7 @@ read Actions):
   MAX_FIX_ATTEMPTS per PR (fix-ups count against the daily cap); after that, notify and stop.
 - no runs after NO_CI_AFTER: the repo has no CI; stop watching.
 Each tick also refreshes the snapshot of every PR a board card points at (board.prs).
-Runs only where the worker is configured (WORKER_KEY set), so not on GCP.
+Runs only where the worker is configured (WORKER_KEY set).
 """
 
 import asyncio

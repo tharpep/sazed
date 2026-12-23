@@ -99,7 +99,6 @@ async def _loop() -> None:
 
 async def start() -> None:
     global _task
-    # Homelab only (where the worker runs), like the CI watcher; GCP has no gateway events.
     if not settings.worker_key or not settings.database_url:
         return
     try:

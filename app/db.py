@@ -23,10 +23,6 @@ async def init_pool() -> None:
     # asyncpg expects postgresql://, not postgresql+asyncpg://
     dsn = settings.database_url.replace("postgresql+asyncpg://", "postgresql://")
 
-    # Run before the pool exists (see app/migrations/__init__.py) — failures
-    # crash startup so Cloud Run keeps the previous revision live instead of
-    # running half-applied schema, same philosophy api-gateway's migrations
-    # already use.
     await run_migrations(dsn)
 
     logger.info("Connecting to PostgreSQL...")
