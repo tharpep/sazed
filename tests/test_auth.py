@@ -3,7 +3,7 @@
 import hmac
 
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 from app.config import settings
@@ -88,11 +88,18 @@ def test_a_non_ascii_key_is_401_not_a_crash(client, keyed):
     assert client.get("/guarded", headers=headers).status_code == 401
 
 
-@pytest.mark.parametrize(("sent", "status"), [("caf\u00e9", 200), ("caf", 401)])
-def test_a_non_ascii_key_setting_is_matched_exactly(client, monkeypatch, sent, status):
+def request_with_raw_key(raw: bytes) -> Request:
+    """A request as uvicorn builds it: TestClient re-encodes header bytes as UTF-8."""
+    return Request({"type": "http", "headers": [(b"x-api-key", raw)]})
+
+
+def test_a_non_ascii_key_setting_is_matched_exactly(monkeypatch):
     monkeypatch.setattr(settings, "api_key", "caf\u00e9")
-    headers = {"X-API-Key": sent.encode("latin-1")}
-    assert client.get("/guarded", headers=headers).status_code == status
+    verify_api_key(request_with_raw_key(b"caf\xe9"))
+    for wrong in (b"caf", b"caf\xe8", "caf\u00e9".encode()):
+        with pytest.raises(HTTPException) as refused:
+            verify_api_key(request_with_raw_key(wrong))
+        assert refused.value.status_code == 401
 
 
 def test_an_empty_api_key_setting_turns_auth_off(client, monkeypatch, digest_calls):
