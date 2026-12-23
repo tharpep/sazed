@@ -24,7 +24,7 @@ Tests live in `tests/` (pytest, pytest-asyncio in auto mode). No DB or network: 
 
 ## Architecture
 
-**Entry point:** `app/main.py` — FastAPI app with lifespan (DB pool init/close), CORS, API key auth when `API_KEY` is set. `/health` and FastAPI's docs pages are public. The worker routes, the usage ingest routes (`POST /claude-usage/batch`, `/activity` and `/otlp/v1/logs`) and the device socket check their own keys. Every other router requires `X-API-Key` when `API_KEY` is set.
+**Entry point:** `app/main.py` — FastAPI app with lifespan (DB pool init/close), CORS, API key auth when `API_KEY` is set. `/health` and FastAPI's docs pages are public. The worker routes, the usage ingest routes (`POST /claude-usage/batch`, `/claude-usage/activity` and `/claude-usage/otlp/v1/logs`) and the device socket check their own keys. Every other router requires `X-API-Key` when `API_KEY` is set.
 
 **Configuration:** `app/config.py` — pydantic-settings from `.env`. Key vars: `GATEWAY_URL`, `GATEWAY_API_KEY`, `ANTHROPIC_API_KEY`, `DATABASE_URL`, `haiku_model`, `sonnet_model`, `opus_model`, `session_summarization`, `session_kb_ingest_enabled`, `session_window_size`, `stretch_quiet_hours`.
 
@@ -193,8 +193,8 @@ Atlas (`https://github.com/tharpep/atlas`) holds the shared version of parts thi
   and bring over what is better in it, line by line and not as a whole file.
 - Lifespan: keep every background loop it starts. Without them automations, the CI watcher, the
   reaper and the live feeds stop while `/health` still answers 200, so the deploy does not roll back.
-- API key: keep `dependencies=[Depends(verify_api_key)]` on each mount in `app/main.py`. The starter
-  puts it on the router instead, so a mount copied from there is public here.
+- API key: keep `dependencies=[Depends(verify_api_key)]` on every mount in `app/main.py` that has it.
+  The starter puts it on the router instead, so a mount copied from there is public here.
 - Database: keep the `schema_migrations` table and its lock key. A new table name runs every
   migration again on the live database, and the lock stops two startups from applying the same one.
 - Settings: keep `GATEWAY_URL` and `GATEWAY_API_KEY`, which the starter calls `UPSTREAM_URL` and
