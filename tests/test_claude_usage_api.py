@@ -92,6 +92,11 @@ def test_wrong_or_missing_key_is_401(client):
     assert _post(client).status_code == 401
 
 
+def test_a_non_ascii_key_is_401_not_a_crash(client):
+    headers = {"X-Claude-Usage-Key": "caf\u00e9".encode("latin-1")}
+    assert _post(client, headers=headers).status_code == 401
+
+
 def test_api_key_alone_does_not_pass_ingest(client):
     assert _post(client, headers={"X-API-Key": API_KEY}).status_code == 401
     assert _post(client, headers={"Authorization": f"Bearer {API_KEY}"}).status_code == 401

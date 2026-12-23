@@ -31,7 +31,7 @@ def verify_worker_key(request: Request) -> None:
     if not settings.worker_key:
         raise HTTPException(503, "Worker API disabled (WORKER_KEY not set)")
     key = request.headers.get("X-Worker-Key") or ""
-    if not hmac.compare_digest(key, settings.worker_key):
+    if not hmac.compare_digest(key.encode(), settings.worker_key.encode()):
         raise HTTPException(401, "Invalid or missing worker key")
 
 
