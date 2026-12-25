@@ -199,8 +199,8 @@ Atlas (`https://github.com/tharpep/atlas`) holds the shared version of parts thi
   migration again on the live database, and the lock stops two startups from applying the same one.
 - Settings: keep `GATEWAY_URL` and `GATEWAY_API_KEY`, which the starter calls `UPSTREAM_URL` and
   `UPSTREAM_API_KEY`.
-- CORS: keep the `allowed_origins` default and `expose_headers`. The console reads the speech engine
-  from the second.
+- CORS: keep `allowed_origins` to local dev servers, never a public site. Keep `expose_headers`; the
+  console reads the speech engine from it.
 - CI: keep the serious-error lint over the whole repo, the full lint on changed lines only, no format
   check, and the Postgres service with `TEST_DATABASE_URL`. Without that variable the database tests
   skip and CI still passes.
