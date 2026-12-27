@@ -314,7 +314,8 @@ def test_a_subagent_question_clears_on_that_subagent_next_event():
         [_ev(0, "question", text="Allow Edit?", agent_id="a1"), _ev(1, agent_id="a1")]
     )
     assert sessions.reduce(asked_in_batch)[0]["cleared_seq"] == 1
-    stored = {SID: {"question_agent": "a1", "question_ts": 1.0, "question_seq": 0}}
+    asked = {"question_agent": "a1", "question_ts": 1.0, "question_seq": 0}
+    stored = {SID: _worked(1.0, 1.0) | asked}
     later, _ = sessions.parse_batch([_ev(2, agent_id="a2"), _ev(3, agent_id="a1")])
     [row] = sessions.reduce(later, stored)
     assert row["cleared_seq"] == 3
@@ -334,7 +335,7 @@ async def test_sessions_are_locked_and_upserted_in_one_fixed_order(db, monkeypat
     monkeypatch.setattr(db, "executemany", record)
     await sessions.ingest([_ev(0, session_id="zeta"), _ev(1, session_id="alpha")])
     assert seen == ["alpha", "zeta"]
-    assert "ORDER BY session_id" in store._OPEN_QUESTIONS
+    assert "ORDER BY session_id" in store._STORED
 
 
 async def test_ingest_reads_the_stored_asker_before_it_builds_the_row(db):
@@ -342,6 +343,76 @@ async def test_ingest_reads_the_stored_asker_before_it_builds_the_row(db):
     await sessions.ingest([_ev(1, agent_id="a1")])
     row = dict(zip(store._SESSION_COLUMNS, db.sessions[SID], strict=True))
     assert row["cleared_seq"] == 1
+
+
+# When the current stretch of work began
+
+
+def _since(*events, stored=None):
+    parsed, rejected = sessions.parse_batch(list(events))
+    assert not rejected
+    [row] = sessions.reduce(parsed, {SID: stored} if stored else None)
+    return row["working_since"].timestamp() if row["working_since"] else None
+
+
+def _worked(until, since):
+    return {
+        "question_agent": None,
+        "question_ts": None,
+        "question_seq": None,
+        "state_ts": until,
+        "state_seq": 0,
+        "working_since": since and datetime.fromtimestamp(since, UTC),
+    }
+
+
+def test_a_stretch_of_work_starts_with_the_first_event():
+    assert _since(_ev(0, "start", ts=5000.0), _ev(1, "prompt", ts=5060.0)) == 5000.0
+
+
+@pytest.mark.parametrize(("gap", "since"), [(900, 5000.0), (901, 6901.0)])
+def test_a_stretch_ends_after_fifteen_minutes_without_work(gap, since):
+    assert _since(_ev(0, "prompt", ts=6000.0 + gap), stored=_worked(6000.0, 5000.0)) == since
+
+
+def test_a_gap_inside_one_batch_starts_a_new_stretch():
+    batch = [_ev(2, ts=9000.0), _ev(0, ts=5000.0), _ev(1, "stop", ts=5010.0), _ev(3, ts=9010.0)]
+    assert _since(*batch) == 9000.0
+
+
+def test_reopening_a_session_does_not_join_the_prompt_that_comes_hours_later():
+    reopened = _worked(50_000.0, 50_000.0)
+    assert _since(_ev(1, "prompt", ts=60_000.0), stored=reopened) == 60_000.0
+
+
+def test_a_late_batch_leaves_the_stretch_alone():
+    assert _since(_ev(0, ts=1000.0), stored=_worked(6000.0, 5000.0)) == 5000.0
+
+
+def test_a_subagent_stop_alone_neither_starts_nor_ends_a_stretch():
+    stop = _ev(0, "agent_stop", agent_id="a1", ts=9000.0)
+    assert _since(stop, stored=_worked(6000.0, 5000.0)) == 5000.0
+    assert _since(stop) is None
+
+
+def test_a_session_from_before_the_column_starts_counting_at_its_next_event():
+    assert _since(_ev(0, ts=6010.0), stored=_worked(6000.0, None)) == 6010.0
+
+
+async def test_ingest_carries_the_stretch_from_one_batch_to_the_next(db):
+    await sessions.ingest([_ev(0, "prompt", ts=5000.0)])
+    await sessions.ingest([_ev(1, ts=5600.0)])
+    await sessions.ingest([_ev(2, ts=6200.0)])
+    row = dict(zip(store._SESSION_COLUMNS, db.sessions[SID], strict=True))
+    assert row["working_since"].timestamp() == 5000.0
+
+
+def test_a_view_without_a_stretch_falls_back_to_when_the_session_started():
+    now = datetime.now(UTC)
+    began = now - timedelta(minutes=3)
+    old, new = _session(), _session(working_since=began)
+    assert sessions.view(old, NONE, {}, {}, now)["working_since"] == old["started_at"]
+    assert sessions.view(new, NONE, {}, {}, now)["working_since"] == began
 
 
 # N3: the session's state

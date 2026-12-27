@@ -77,6 +77,7 @@ def session(session_id: str, state: str = "running", question: dict | None = Non
         "doing": None,
         "question": question,
         "started_at": now - timedelta(seconds=90),
+        "working_since": now - timedelta(seconds=90),
         "last_heard_at": now,
     }
 
@@ -139,11 +140,19 @@ def finished_run(run_id: str, name: str, status: str, ago_s: float) -> dict:
     }
 
 
-def ended_session(session_id: str, ago_s: float) -> dict:
+def ended_session(
+    session_id: str,
+    ago_s: float,
+    *,
+    repo: str | None = "sazed",
+    branch: str | None = "feature/live",
+    card_title: str | None = None,
+) -> dict:
     return {
         "session_id": session_id,
-        "repo": "sazed",
-        "branch": "feature/live",
+        "repo": repo,
+        "branch": branch,
+        "card_title": card_title,
         "ended_at": clock.now() - timedelta(seconds=ago_s),
     }
 
@@ -890,6 +899,18 @@ async def test_sessions_that_ended_become_done_recent_entries(stores):
     assert "feature/live" in entry["title"]
     assert entry["finished_at"] == stores.ended_sessions[0]["ended_at"].isoformat()
     assert entry["project"] is None
+
+
+async def test_an_ended_session_is_named_by_its_card_and_left_out_with_no_name(stores):
+    stores.ended_sessions = [
+        ended_session("carded", 100, repo=None, branch=None, card_title="Live board feed"),
+        ended_session("nameless", 90, repo=None, branch=None),
+        ended_session("repo-only", 80, branch=None),
+    ]
+
+    titles = {i: r["title"] for i, r in recent_by_id(await live.summary()).items()}
+
+    assert titles == {"carded": "Live board feed", "repo-only": "sazed"}
 
 
 async def test_ended_sessions_do_not_enter_running_or_the_pulse_reads(stores):
