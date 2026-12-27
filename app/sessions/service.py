@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError, model_validator
 
+from app.board.autolink import UNMATCHED_BRANCHES
 from app.config import settings
 from app.sessions import store
 
@@ -39,10 +40,6 @@ def _state(event: "EventIn") -> str | None:
     if event.kind in _MAIN_IDLE and not event.agent_id:
         return "idle"
     return None
-
-
-# Every session on a default branch would match a card that wrongly names it.
-_UNMATCHED_BRANCHES = {"main", "master"}
 
 
 # 2100-01-01. Bounds ts so a millisecond value is rejected alone instead of overflowing datetime.
@@ -158,13 +155,16 @@ def _asker(
 
 def _working_since(changes: list[EventIn], stored: dict[str, Any] | None) -> datetime | None:
     """When the current stretch of work began: the first event after more than
-    SESSION_RUNNING_SILENT_S without one."""
+    SESSION_RUNNING_SILENT_S without one. A late event from just before it moves it back."""
+    gap = settings.session_running_silent_s
     since = stored.get("working_since") if stored else None
     at = (stored["state_ts"], stored["state_seq"]) if stored else (0.0, 0)
-    for e in sorted(changes, key=lambda e: (e.ts, e.seq)):
-        if (e.ts, e.seq) <= at:
-            continue
-        if since is None or e.ts - at[0] > settings.session_running_silent_s:
+    ordered = sorted(changes, key=lambda e: (e.ts, e.seq))
+    for e in reversed([e for e in ordered if (e.ts, e.seq) <= at]):
+        if since and 0 < since.timestamp() - e.ts <= gap:
+            since = datetime.fromtimestamp(e.ts, UTC)
+    for e in [e for e in ordered if (e.ts, e.seq) > at]:
+        if since is None or e.ts - at[0] > gap:
             since = datetime.fromtimestamp(e.ts, UTC)
         at = (e.ts, e.seq)
     return since
@@ -309,7 +309,7 @@ def link(session: dict[str, Any], candidates: list[dict[str, Any]]) -> dict[str,
             return {"status": "card_id", "card_id": card_id, "candidates": []}
         return {"status": "unknown_card", "card_id": None, "candidates": [card_id]}
     branch = session["branch"]
-    if not branch or branch in _UNMATCHED_BRANCHES:
+    if not branch or branch in UNMATCHED_BRANCHES:
         return {"status": "none", "card_id": None, "candidates": []}
     matches = [c["id"] for c in candidates if c["branch"] == branch and not c["done"]]
     if len(matches) == 1:

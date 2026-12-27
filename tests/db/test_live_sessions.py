@@ -10,6 +10,7 @@ from app.sessions import service, store
 NOW = datetime.now(UTC)
 
 _CLEAR = (
+    "DELETE FROM card_events",
     "DELETE FROM agent_session_events",
     "DELETE FROM agent_sessions",
     "DELETE FROM backlog_items",
@@ -72,6 +73,17 @@ async def test_an_ended_session_takes_the_title_of_the_only_card_on_its_branch(d
     bare = await _ended(db)
 
     assert await _titles() == {one: "Alone on its branch", two: None, main: None, bare: None}
+
+
+async def test_the_open_card_names_a_branch_it_shares_with_a_closed_one(db):
+    await _card(db, "Shipped first", branch="feature/x", status="done")
+    await _card(db, "Still open", branch="feature/x")
+    await _card(db, "Closed once", branch="feature/y", status="done")
+    await _card(db, "Closed twice", branch="feature/y", status="dismissed")
+    shared = await _ended(db, branch="feature/x")
+    closed = await _ended(db, branch="feature/y")
+
+    assert await _titles() == {shared: "Still open", closed: None}
 
 
 async def test_a_session_that_ended_before_the_window_is_left_out(db):

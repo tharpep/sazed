@@ -183,7 +183,7 @@ async def events_since(session_ids: list[str], since: float) -> list[dict[str, A
 
 async def ended_since(hours: int) -> list[dict[str, Any]]:
     """Each session that ended in the last `hours`, newest first, with the title of its card: the
-    one it names, else the only card on its branch, open or closed."""
+    one it names, else the only open card on its branch, else the only card there."""
     rows = await get_pool().fetch(
         """
         SELECT a.session_id, a.repo, a.branch, a.ended_at,
@@ -191,9 +191,13 @@ async def ended_since(hours: int) -> list[dict[str, Any]]:
         FROM agent_sessions a
         LEFT JOIN backlog_items named ON named.id = a.card_id
         LEFT JOIN LATERAL (
-            SELECT MIN(b.title) AS title FROM backlog_items b
+            SELECT CASE WHEN COUNT(*) FILTER (WHERE b.open) = 1
+                        THEN MIN(b.title) FILTER (WHERE b.open)
+                        WHEN COUNT(*) = 1 THEN MIN(b.title) END AS title
+            FROM (SELECT title, session_branch,
+                         status NOT IN ('done', 'dismissed', 'stale', 'parked') AS open
+                  FROM backlog_items) b
             WHERE a.card_id IS NULL AND b.session_branch = a.branch AND a.branch <> ALL($2::text[])
-            HAVING COUNT(*) = 1
         ) matched ON TRUE
         WHERE a.ended_at > NOW() - make_interval(hours => $1)
         ORDER BY a.ended_at DESC
