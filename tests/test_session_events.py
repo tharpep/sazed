@@ -391,7 +391,7 @@ def test_a_late_batch_leaves_the_stretch_alone():
 
 def test_a_late_event_from_just_before_the_stretch_moves_its_start_back():
     stored = _worked(6000.0, 5060.0)
-    assert _since(_ev(0, ts=5000.0), _ev(1, ts=4200.0), stored=stored) == 4200.0
+    assert _since(_ev(0, ts=5000.0), _ev(1, ts=4150.0), stored=stored) == 4150.0
     assert _since(_ev(0, ts=5500.0), stored=stored) == 5060.0
 
 
