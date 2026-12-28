@@ -2,8 +2,8 @@
 
 Every CHECK_SECONDS this sums the calendar month's llm_calls (month in
 settings.spend_alert_timezone), prices them with estimate_cost_usd, and sends one Pushover per
-threshold step per month through the gateway. spend_alerts remembers what was sent, so a check
-never repeats within the month and a new month starts clean. Worker jobs aren't per-token and
+threshold step per month through the gateway. spend_alerts remembers what was sent, so only a
+failed push repeats within the month and a new month starts clean. Worker jobs aren't per-token and
 aren't in llm_calls, so they're out of scope.
 Runs only where the worker is configured (WORKER_KEY set), like idle-session processing.
 """

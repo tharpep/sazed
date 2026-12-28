@@ -110,6 +110,7 @@ async def test_failed_push_is_sent_again_on_the_next_check(env, monkeypatch):
     pool.rows = [_row("claude-sonnet-5-5", "chat", MTOK)]
     pool.gateway_down = True
     assert await spend_alert.check_spend(NOW) is False
+    assert pool.sent == set()
     pool.gateway_down = False
     messages.clear()
     assert await spend_alert.check_spend(NOW) is True
