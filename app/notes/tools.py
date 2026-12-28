@@ -116,8 +116,10 @@ async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("query is required")
         counts, _ = await client.topics()
         body = await client.list_notes(query=query, limit=_limit(args.get("limit"), 20))
+        closest = {"closest_only": "No note has every word; these have the most of them."}
         return {
             "query": query,
+            **(closest if body.get("close") else {}),
             "topics": [
                 {"name": _cut(t, _TOPIC_CHARS), "count": counts[t]}
                 for t in matching_topics(query, counts)[:_SEARCH_TOPICS_MAX]
