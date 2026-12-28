@@ -13,6 +13,8 @@ TZ = ZoneInfo("America/New_York")
 
 
 class _FakePool:
+    gateway_down = False
+
     def __init__(self, rows):
         self.rows = rows
         self.sent: set[tuple[str, int]] = set()
@@ -25,6 +27,9 @@ class _FakePool:
             return None
         self.sent.add((month, pct))
         return {"pct": pct}
+
+    async def execute(self, query, month, pct):
+        self.sent.discard((month, pct))
 
 
 def _row(model, purpose, out_tokens):
@@ -39,8 +44,9 @@ def env(monkeypatch):
     pool = _FakePool([])
     messages = []
 
-    async def fake_notify(kind, title, body, refs=None):
+    async def fake_notify(kind, title, body, refs=None, *, retry=False):
         messages.append((title, body, kind))
+        return not pool.gateway_down
 
     monkeypatch.setattr(spend_alert, "get_pool", lambda: pool)
     monkeypatch.setattr(spend_alert, "notify_simple", fake_notify)
@@ -96,6 +102,20 @@ async def test_alert_sent_once_per_month(env):
     assert "$20.00" in title
     assert "projected" in body and "think $10.00" in body and "claude-opus-5-5 $10.00" in body
     assert kind == "spend_warning"
+
+
+async def test_failed_push_is_sent_again_on_the_next_check(env, monkeypatch):
+    pool, messages = env
+    monkeypatch.setattr(settings, "spend_alert_steps_pct", [75, 100])
+    pool.rows = [_row("claude-sonnet-5-5", "chat", MTOK)]
+    pool.gateway_down = True
+    assert await spend_alert.check_spend(NOW) is False
+    assert pool.sent == set()
+    pool.gateway_down = False
+    messages.clear()
+    assert await spend_alert.check_spend(NOW) is True
+    assert await spend_alert.check_spend(NOW) is False
+    assert len(messages) == 1 and "100%" in messages[0][0]
 
 
 async def test_new_month_alerts_again(env):

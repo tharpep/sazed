@@ -2,8 +2,8 @@
 
 Every CHECK_SECONDS this sums the calendar month's llm_calls (month in
 settings.spend_alert_timezone), prices them with estimate_cost_usd, and sends one Pushover per
-threshold step per month through the gateway. spend_alerts remembers what was sent, so a check
-never repeats within the month and a new month starts clean. Worker jobs aren't per-token and
+threshold step per month through the gateway. spend_alerts remembers what was sent, so only a
+failed push repeats within the month and a new month starts clean. Worker jobs aren't per-token and
 aren't in llm_calls, so they're out of scope.
 Runs only where the worker is configured (WORKER_KEY set), like idle-session processing.
 """
@@ -152,6 +152,14 @@ async def _claim(month: str, pcts: list[int], total: float) -> list[int]:
     return claimed
 
 
+async def _release(month: str, pcts: list[int]) -> None:
+    """Give claimed steps back after a failed push, so a later check sends them again."""
+    for pct in pcts:
+        await get_pool().execute(
+            "DELETE FROM spend_alerts WHERE month = $1 AND pct = $2", month, pct
+        )
+
+
 async def check_spend(now: datetime | None = None) -> bool:
     """One check. Returns True if an alert was sent."""
     limit = monthly_limit()
@@ -170,7 +178,10 @@ async def check_spend(now: datetime | None = None) -> bool:
     if not claimed:
         return False
     title, body = format_alert(spend, limit, max(claimed), now, start, end)
-    await notify_simple("spend_warning", title, body)
+    if not await notify_simple("spend_warning", title, body, retry=True):
+        await _release(month, claimed)
+        logger.warning("Spend alert for %s did not send; next check retries", month)
+        return False
     logger.info("Spend alert sent: %s", title)
     return True
 
@@ -204,9 +215,7 @@ async def announce_stop(now: datetime | None = None) -> None:
             retry=True,
         )
         if not sent:
-            await get_pool().execute(
-                "DELETE FROM spend_alerts WHERE month = $1 AND pct = $2", month, STOP_CLAIM_PCT
-            )
+            await _release(month, [STOP_CLAIM_PCT])
             logger.warning("Spend stop announcement for %s did not send; next skip retries", month)
             return
         logger.info("Spend stop announced for %s", month)

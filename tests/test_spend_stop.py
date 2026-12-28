@@ -43,17 +43,10 @@ class RecordingPool(_FakePool):
         return self.rows
 
 
-class _StopPool(_FakePool):
-    gateway_down = False
-
-    async def execute(self, query, month, pct):
-        self.sent.discard((month, pct))
-
-
 @pytest.fixture
 def stop(monkeypatch):
     """A stop limit of $10, a spend pool, and the pushes it sends."""
-    pool = _StopPool([])
+    pool = _FakePool([])
     messages: list[tuple[str, str, str]] = []
 
     async def fake_notify(kind, title, body, refs=None, *, retry=False):
