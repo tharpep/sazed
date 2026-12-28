@@ -1,9 +1,10 @@
-"""SQL for Claude Code sessions and their steps (migration 039; `role` from 041)."""
+"""SQL for Claude Code sessions and their steps (migrations 039, 041 and 057)."""
 
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from app.board.autolink import UNMATCHED_BRANCHES
 from app.db import get_pool
 
 STEPS_PER_AGENT = 80
@@ -17,6 +18,7 @@ _SESSION_COLUMNS = (
     "card_id",
     "role",
     "started_at",
+    "working_since",
     "meta_ts",
     "meta_seq",
     "state",
@@ -66,6 +68,7 @@ _UPSERT = f"""
         {", ".join(_META_SET)},
         {", ".join(_take(("meta_ts", "meta_seq"), "meta"))},
         started_at = LEAST(s.started_at, EXCLUDED.started_at),
+        working_since = COALESCE(EXCLUDED.working_since, s.working_since),
         last_heard_at = NOW(),
         {", ".join(_take(("state", "ended_at", "state_ts", "state_seq"), "state"))},
         {", ".join(_take(("doing", "doing_source", "doing_ts", "doing_seq"), "doing"))},
@@ -73,8 +76,9 @@ _UPSERT = f"""
         {", ".join(_take(("cleared_ts", "cleared_seq"), "cleared"))}
 """
 
-_OPEN_QUESTIONS = """
-    SELECT session_id, question_agent, question_ts, question_seq FROM agent_sessions
+_STORED = """
+    SELECT session_id, question_agent, question_ts, question_seq, state_ts, state_seq, working_since
+    FROM agent_sessions
     WHERE session_id = ANY($1::text[])
     ORDER BY session_id
     FOR UPDATE
@@ -116,11 +120,11 @@ async def ingest(
     events: list[dict[str, Any]],
 ) -> int:
     """Lock each session's row, build its upsert from the stored open question (which agent may
-    clear it), insert the new events and prune every agent they touched. Returns how many events
-    were new."""
+    clear it) and stretch of work, insert the new events and prune every agent they touched.
+    Returns how many events were new."""
     async with get_pool().acquire() as conn, conn.transaction():
         ids = sorted({e["session_id"] for e in events})
-        stored = {r["session_id"]: dict(r) for r in await conn.fetch(_OPEN_QUESTIONS, ids)}
+        stored = {r["session_id"]: dict(r) for r in await conn.fetch(_STORED, ids)}
         # Lock and insert rows in one fixed order, so two batches over the same new sessions in
         # opposite orders cannot deadlock.
         sessions = sorted(build(stored), key=lambda s: s["session_id"])
@@ -178,15 +182,28 @@ async def events_since(session_ids: list[str], since: float) -> list[dict[str, A
 
 
 async def ended_since(hours: int) -> list[dict[str, Any]]:
-    """Each session that ended in the last `hours`, newest first."""
+    """Each session that ended in the last `hours`, newest first, with the title of its card: the
+    one it names, else the only open card on its branch, else the only card there."""
     rows = await get_pool().fetch(
         """
-        SELECT session_id, repo, branch, ended_at
-        FROM agent_sessions
-        WHERE ended_at > NOW() - make_interval(hours => $1)
-        ORDER BY ended_at DESC
+        SELECT a.session_id, a.repo, a.branch, a.ended_at,
+               COALESCE(named.title, matched.title) AS card_title
+        FROM agent_sessions a
+        LEFT JOIN backlog_items named ON named.id = a.card_id
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN COUNT(*) FILTER (WHERE b.open) = 1
+                        THEN MIN(b.title) FILTER (WHERE b.open)
+                        WHEN COUNT(*) = 1 THEN MIN(b.title) END AS title
+            FROM (SELECT title, session_branch,
+                         status NOT IN ('done', 'dismissed', 'stale', 'parked') AS open
+                  FROM backlog_items) b
+            WHERE a.card_id IS NULL AND b.session_branch = a.branch AND a.branch <> ALL($2::text[])
+        ) matched ON TRUE
+        WHERE a.ended_at > NOW() - make_interval(hours => $1)
+        ORDER BY a.ended_at DESC
         """,
         hours,
+        sorted(UNMATCHED_BRANCHES),
     )
     return [dict(r) for r in rows]
 

@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError, model_validator
 
+from app.board.autolink import UNMATCHED_BRANCHES
 from app.config import settings
 from app.sessions import store
 
@@ -39,10 +40,6 @@ def _state(event: "EventIn") -> str | None:
     if event.kind in _MAIN_IDLE and not event.agent_id:
         return "idle"
     return None
-
-
-# Every session on a default branch would match a card that wrongly names it.
-_UNMATCHED_BRANCHES = {"main", "master"}
 
 
 # 2100-01-01. Bounds ts so a millisecond value is rejected alone instead of overflowing datetime.
@@ -156,20 +153,38 @@ def _asker(
     return max(known, default=None)
 
 
+def _working_since(changes: list[EventIn], stored: dict[str, Any] | None) -> datetime | None:
+    """When the current stretch of work began: the first event after more than
+    SESSION_RUNNING_SILENT_S without one. A late event from just before it moves it back."""
+    gap = settings.session_running_silent_s
+    since = stored.get("working_since") if stored else None
+    at = (stored["state_ts"], stored["state_seq"]) if stored else (0.0, 0)
+    ordered = sorted(changes, key=lambda e: (e.ts, e.seq))
+    for e in reversed([e for e in ordered if (e.ts, e.seq) <= at]):
+        if since and 0 < since.timestamp() - e.ts <= gap:
+            since = datetime.fromtimestamp(e.ts, UTC)
+    for e in [e for e in ordered if (e.ts, e.seq) > at]:
+        if since is None or e.ts - at[0] > gap:
+            since = datetime.fromtimestamp(e.ts, UTC)
+        at = (e.ts, e.seq)
+    return since
+
+
 def reduce(
     events: list[EventIn], stored: dict[str, dict[str, Any]] | None = None
 ) -> list[dict[str, Any]]:
     """One session row per session in the batch, holding the batch's newest value of each
     newest-wins column with the (ts, seq) that set it; the upsert keeps whichever is newer.
     `stored` holds each session's stored question, so a clear from the agent that asked it
-    counts even when the question came in an earlier batch."""
+    counts even when the question came in an earlier batch, and its stored stretch of work."""
     by_session: dict[str, list[EventIn]] = {}
     for e in events:
         by_session.setdefault(e.session_id, []).append(e)
     rows = []
     for session_id, batch in by_session.items():
         last = _latest(batch)
-        changing = _latest([e for e in batch if _state(e)])
+        changes = [e for e in batch if _state(e)]
+        changing = _latest(changes)
         doing = _latest([e for e in batch if e.kind == "doing"])
         question = _latest([e for e in batch if e.kind == "question"])
         asker = _asker(question, (stored or {}).get(session_id))
@@ -190,6 +205,7 @@ def reduce(
                 "card_id": uuid.UUID(c) if (c := _last(batch, "card_id")) else None,
                 "role": _last(batch, "role"),
                 "started_at": datetime.fromtimestamp(min(e.ts for e in batch), UTC),
+                "working_since": _working_since(changes, (stored or {}).get(session_id)),
                 "meta_ts": last.ts,
                 "meta_seq": last.seq,
                 "state": state,
@@ -235,7 +251,7 @@ async def ingest(raw: list[Any]) -> dict[str, Any]:
     valid, rejected = parse_batch(raw)
     if not valid:
         return {"accepted": 0, "stored": 0, "rejected": rejected}
-    stored = await store.ingest(lambda questions: reduce(valid, questions), event_rows(valid))
+    stored = await store.ingest(lambda rows: reduce(valid, rows), event_rows(valid))
     return {"accepted": len(valid), "stored": stored, "rejected": rejected}
 
 
@@ -293,7 +309,7 @@ def link(session: dict[str, Any], candidates: list[dict[str, Any]]) -> dict[str,
             return {"status": "card_id", "card_id": card_id, "candidates": []}
         return {"status": "unknown_card", "card_id": None, "candidates": [card_id]}
     branch = session["branch"]
-    if not branch or branch in _UNMATCHED_BRANCHES:
+    if not branch or branch in UNMATCHED_BRANCHES:
         return {"status": "none", "card_id": None, "candidates": []}
     matches = [c["id"] for c in candidates if c["branch"] == branch and not c["done"]]
     if len(matches) == 1:
@@ -352,6 +368,7 @@ def view(
         "repo": session["repo"],
         "branch": session["branch"],
         "started_at": session["started_at"],
+        "working_since": session.get("working_since") or session["started_at"],
         "last_heard_at": session["last_heard_at"],
         "ended_at": session["ended_at"],
         "state": session["state"],

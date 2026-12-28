@@ -158,6 +158,7 @@ def session(
     status=None,
     heard_ago=10,
     started_ago=600,
+    working_ago=None,
     repo="sazed",
     branch="feature/live",
     card=None,
@@ -173,6 +174,7 @@ def session(
         "repo": repo,
         "branch": branch,
         "started_at": ago(started_ago),
+        "working_since": ago(started_ago if working_ago is None else working_ago),
         "last_heard_at": ago(heard_ago),
         "ended_at": ago(5) if state == "ended" else None,
         "state": state,
@@ -685,6 +687,28 @@ def test_a_session_is_titled_by_its_linked_card():
     payload = assemble(command=command(sessions=[session(card=card)]))
 
     assert payload["running"][0]["title"] == "Live board feed"
+
+
+def test_a_session_counts_from_when_it_began_working_and_not_from_its_first_start():
+    weeks_old = session(started_ago=23 * 86_400, working_ago=1200)
+    payload = assemble(command=command(sessions=[weeks_old]))
+
+    assert payload["running"][0]["elapsed_s"] == 1200
+
+
+def test_a_session_whose_card_closed_is_titled_by_repo_and_branch_and_keeps_its_project():
+    card = {"id": "item:x", "title": "Shipped already", "stage": "done", "next": "Done"}
+    working = session(card=card, project={"slug": "board", "title": "The board"})
+    payload = assemble(command=command(sessions=[working]))
+
+    assert payload["running"][0]["title"] == "sazed feature/live"
+    assert payload["running"][0]["project"] == "board"
+
+
+def test_a_running_session_with_no_name_still_shows():
+    payload = assemble(command=command(sessions=[session(repo=None, branch=None)]))
+
+    assert payload["running"][0]["title"] == "session"
 
 
 def test_a_session_without_a_card_is_titled_by_repo_and_branch():

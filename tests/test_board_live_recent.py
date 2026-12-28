@@ -59,20 +59,23 @@ async def test_finished_runs_rows_carry_a_text_id_the_name_the_status_and_the_fi
 
 
 async def test_ended_since_reads_sessions_that_ended_in_the_window(monkeypatch):
-    pool = _Pool(
-        [{"session_id": "sess-1", "repo": "sazed", "branch": "feature/live", "ended_at": AT}]
-    )
+    row = {
+        "session_id": "sess-1",
+        "repo": "sazed",
+        "branch": "feature/live",
+        "ended_at": AT,
+        "card_title": "Live board feed",
+    }
+    pool = _Pool([row])
     monkeypatch.setattr(sessions, "get_pool", lambda: pool)
 
     rows = await sessions.ended_since(24)
 
     [(sql, args)] = pool.calls
-    assert args == (24,)
+    assert args == (24, ["main", "master"])
     assert "FROM agent_sessions" in sql
     assert "ended_at" in sql
-    assert rows == [
-        {"session_id": "sess-1", "repo": "sazed", "branch": "feature/live", "ended_at": AT}
-    ]
+    assert rows == [row]
 
 
 PLAN = {

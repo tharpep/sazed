@@ -132,6 +132,10 @@ def _needs(
     return entries
 
 
+def _session_name(repo: str | None, branch: str | None) -> str:
+    return f"{repo or ''} {branch or ''}".strip()
+
+
 def _unit(kind, unit_id, title, now, **fields) -> tuple[datetime, dict[str, Any]]:
     """A running unit and the moment it was last active, which orders the list."""
     last = fields.pop("last")
@@ -177,17 +181,18 @@ def _running(
         if s["status"] == "idle":
             paused += 1
             continue
-        card = s["card"]
+        card = s["card"] if s["card"] and s["card"]["stage"] != "done" else None
+        name = card["title"] if card else _session_name(s["repo"], s["branch"])
         seen.append(max([s["last_heard_at"], *map(_moment, by_session[s["session_id"]])]))
         units.append(
             _unit(
                 "session",
                 s["session_id"],
-                card["title"] if card else f"{s['repo'] or 'session'} {s['branch'] or ''}".strip(),
+                name or "session",
                 now,
                 project=(s["project"] or {}).get("slug"),
                 doing=s["doing"],
-                started=s["started_at"],
+                started=s["working_since"],
                 last=s["last_heard_at"],
                 quiet=s["status"] == "not_heard_from",
                 status=s["status"],
@@ -302,7 +307,8 @@ def _recent_rows(
     session_rows: list[dict[str, Any]],
     dispatch_rows: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Each finished unit as a recent row, leaving out outcomes that are not a result."""
+    """Each finished unit as a recent row, leaving out outcomes that are not a result and
+    sessions with no name."""
 
     def row(kind, unit_id, title, outcome, finished_at, project=None):
         return {
@@ -328,11 +334,12 @@ def _recent_rows(
         row(
             "session",
             e["session_id"],
-            f"{e['repo'] or 'session'} {e['branch'] or ''}".strip(),
+            name,
             "done",
             e["ended_at"],
         )
         for e in session_rows
+        if (name := e["card_title"] or _session_name(e["repo"], e["branch"]))
     ]
     rows += [
         row(
