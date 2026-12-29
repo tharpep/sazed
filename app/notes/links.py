@@ -60,6 +60,14 @@ async def _look_after(earlier: asyncio.Task | None) -> None:
         logger.warning("Saved links wait for the sweep", exc_info=True)
 
 
+async def stop() -> None:
+    """Stop the looks still running; their links stay due."""
+    tasks = [task for task in (_soon, _next) if task and not task.done()]
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 def look_soon() -> None:
     """Start a look after a save, with at most one more waiting behind it."""
     global _soon, _next

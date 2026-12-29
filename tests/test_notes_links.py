@@ -68,9 +68,12 @@ async def test_two_looks_at_once_open_a_page_once(service):
     assert service["opened"] == ["a"]
 
 
-async def test_a_page_that_breaks_the_opener_is_recorded_so_it_cannot_block_the_rest(service):
+@pytest.mark.parametrize("status", [422, 500, 502])
+async def test_a_page_that_breaks_the_opener_is_recorded_so_it_cannot_block_the_rest(
+    service, status
+):
     service["due"] = ["a"]
-    service["open"] = lambda url: NotesError(422, "no")
+    service["open"] = lambda url: NotesError(status, "no")
     await links.look_at_links()
     assert service["kept"] == [("a", {"state": "blocked"})]
 
@@ -96,6 +99,21 @@ async def test_many_saves_leave_at_most_one_look_waiting(service, monkeypatch):
         links.look_soon()
     await links._next
     assert looks == [1, 1]
+
+
+async def test_stopping_ends_the_looks_still_running(monkeypatch):
+    monkeypatch.setattr(links, "_soon", None)
+    monkeypatch.setattr(links, "_next", None)
+
+    async def look_at_links():
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(links, "look_at_links", look_at_links)
+    links.look_soon()
+    links.look_soon()
+    await asyncio.sleep(0)
+    await asyncio.wait_for(links.stop(), 1)
+    assert links._soon.done() and links._next.done()
 
 
 @pytest.mark.parametrize("error", [NotesError(503, "down"), ValueError("html")])
