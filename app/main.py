@@ -42,6 +42,7 @@ from app.routers import (
     events,
     finance,
     health,
+    home,
     jobs,
     journal,
     kb,
@@ -169,6 +170,9 @@ app.include_router(
 )
 app.include_router(
     finance.router, prefix="/finance", tags=["finance"], dependencies=[Depends(verify_api_key)]
+)
+app.include_router(
+    home.router, prefix="/home", tags=["home"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
     journal.router, prefix="/journal", tags=["journal"], dependencies=[Depends(verify_api_key)]
