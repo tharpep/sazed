@@ -21,7 +21,7 @@ _ADDRESS = r"https?://(?:[^\s()<>|\"`\\]|\([^\s()<>|\"`\\]*\))++"
 _TOKEN = re.compile(
     rf"""
       ^[ \t>]*(?:(?:[-*+]|\d{{1,9}}[.)])[ \t]+)?(?P<fence>`{{3,}}+|~{{3,}}+)[^`\n]*\n
-      (?:(?![ \t>]*(?P=fence)[`~]*[ \t]*$).*(?:\n|\Z))*+(?:[ \t>]*(?P=fence).*)?
+      (?:(?![ \t>]*(?P=fence)[`~]*[ \t\r]*$).*(?:\n|\Z))*+(?:[ \t>]*(?P=fence).*)?
     | (?<!`)(?P<tick>`++)
       (?:(?!`)(?:[^\n]|\n(?![ \t]*\n))|(?!(?P=tick)(?!`))`+){{1,2000}}+(?P=tick)(?!`)
     | !?\[(?P<words>(?:[^\[\]]|\[[^\[\]]{{0,200}}\]){{0,500}}+)\]
@@ -32,7 +32,7 @@ _TOKEN = re.compile(
     re.MULTILINE | re.VERBOSE | re.IGNORECASE,
 )
 _BULLET = re.compile(r"[ \t]*[-*+][ \t]+")
-_INDENT = re.compile(r"[ \t]*(?=\S)")
+_INDENT = re.compile(r"(?:[ \t\r]*\n)*+([ \t]*)(?=\S)")
 _UNSAFE = str.maketrans({"(": "%28", ")": "%29", "|": "%7C", "`": "%60", "\\": "%5C"})
 _PLACEHOLDER = re.compile(r"[{}\[\]…]|\.\.\.|[^\x21-\x7e]")
 
@@ -95,12 +95,13 @@ async def look_up(addresses: list[str]) -> dict[str, Found]:
 def _without(text: str, link: _Link) -> tuple[int, int, str]:
     """The edit that takes a link out: its words stay, and a bullet that was only a link goes."""
     if link.words is not None and not re.fullmatch(_ADDRESS, link.words, re.IGNORECASE):
-        return link.start, link.end, f"[{link.words}]" if link.words.isdigit() else link.words
+        words = link.words.replace(link.address, f"`{link.address}`")
+        return link.start, link.end, f"[{words}]" if words.isdigit() else words
     line = text.rfind("\n", 0, link.start) + 1
     end = text.find("\n", link.end) + 1 or len(text)
     if _BULLET.fullmatch(text[line : link.start]) and not text[link.end : end].strip():
         below = _INDENT.match(text, end)
-        if not below or len(below[0]) <= len(_INDENT.match(text, line)[0]):
+        if not below or len(below[1]) <= len(_INDENT.match(text, line)[1]):
             return line, end, ""
     return link.start, link.end, f"`{link.address}`"
 
