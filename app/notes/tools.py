@@ -43,6 +43,8 @@ def _brief(note: dict[str, Any]) -> dict[str, Any]:
         out["matched_on"] = "the words of a page this note links to"
     elif note.get("match"):
         out["match"] = _cut(note["match"], _MATCH_CHARS)
+    if note.get("near"):
+        out["close_in_meaning"] = True
     return out
 
 
@@ -118,7 +120,9 @@ async def _run(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not query:
             raise ValueError("query is required")
         counts, _ = await client.topics()
-        body = await client.list_notes(query=query, limit=_limit(args.get("limit"), 20))
+        body = await client.list_notes(
+            query=query, limit=_limit(args.get("limit"), 20), meaning=True
+        )
         closest = {"closest_only": "No note has every word; these have the most of them."}
         return {
             "query": query,

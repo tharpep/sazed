@@ -2961,8 +2961,9 @@ TOOLS: list[ToolDef] = [
         name="notes_search",
         description=(
             "Search Pryce's notes (his notes app, not the knowledge base) by words, in any order, "
-            "in their titles, topics and text, best match first. A few telling words work better "
-            "than a sentence. When no note has every word, closest_only says so and the notes are "
+            "in their titles, topics and text, and by meaning, best match first. Say what the note "
+            "is about in a few words. close_in_meaning marks a note that says it in other words. "
+            "When no note has every word, closest_only says so and the notes are "
             "near misses. Also returns the note topics whose name contains the query, so \"Thor\" "
             "finds the \"Thor Pro\" topic: for \"my <topic> notes\" follow up with notes_list. "
             "Returns paths, titles, topics and short excerpts; read one with notes_read."
