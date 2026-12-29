@@ -4,7 +4,7 @@ import uuid
 from datetime import date
 from typing import Literal
 
-from asyncpg import Record
+from asyncpg import Record, UniqueViolationError
 
 from app.db import get_pool
 
@@ -18,17 +18,24 @@ async def day_swaps(day: date) -> list[Record]:
     )
 
 
-async def add(day: date, out_key: str, in_key: str) -> Record:
-    """Store a swap, or return the one the day already holds for this out_key."""
-    # The no-op update is pinned by tests/db/test_home_swaps.py: DO NOTHING returns no row.
-    return await get_pool().fetchrow(
-        "INSERT INTO home_swaps (day, out_key, in_key) VALUES ($1, $2, $3)"
-        " ON CONFLICT (day, out_key) DO UPDATE SET out_key = EXCLUDED.out_key"
-        f" RETURNING {_COLUMNS}",
-        day,
-        out_key,
-        in_key,
-    )
+async def add(day: date, out_key: str, in_key: str) -> Record | None:
+    """Store a swap; the stored row on a repeat, None when the day holds another with either key."""
+    pool = get_pool()
+    try:
+        return await pool.fetchrow(
+            "INSERT INTO home_swaps (day, out_key, in_key) VALUES ($1, $2, $3)"
+            f" RETURNING {_COLUMNS}",
+            day,
+            out_key,
+            in_key,
+        )
+    except UniqueViolationError:
+        return await pool.fetchrow(
+            f"SELECT {_COLUMNS} FROM home_swaps WHERE day = $1 AND out_key = $2 AND in_key = $3",
+            day,
+            out_key,
+            in_key,
+        )
 
 
 async def undo(swap_id: uuid.UUID) -> Literal["undone", "older", "missing"]:

@@ -13,7 +13,7 @@ router = APIRouter()
 
 KEY_MAX = 200
 
-Key = Annotated[str, Field(min_length=1, max_length=KEY_MAX)]
+Key = Annotated[str, Field(min_length=1, max_length=KEY_MAX, pattern=r"^[^\x00]*$")]
 
 
 class SwapIn(BaseModel):
@@ -49,8 +49,8 @@ async def get_swaps(day: date) -> DaySwaps:
 @router.post("/swaps", response_model=Swap)
 async def add_swap(body: SwapIn) -> Swap:
     row = await store.add(body.day, body.out_key, body.in_key)
-    if row["in_key"] != body.in_key:
-        raise HTTPException(409, "out_key is already swapped for that day")
+    if row is None:
+        raise HTTPException(409, "one of the keys is already swapped for that day")
     return Swap(**dict(row))
 
 

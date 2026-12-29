@@ -127,6 +127,21 @@ async def test_a_conflicting_repeat_is_409_and_leaves_the_row(api, db):
     assert await _stored(db) == before
 
 
+async def test_a_priority_replaces_only_one_other_a_day(api, db):
+    first = (await _post(api, "task:1", "task:4")).json()
+
+    assert (await _post(api, "task:2", "task:4")).status_code == 409
+    assert (await _post(api, "task:2", "task:4", NEXT_DAY)).status_code == 200
+    assert await _listed(api) == [first]
+
+
+async def test_two_devices_reaching_for_the_same_one_at_once_leave_one_swap(api):
+    answers = await asyncio.gather(_post(api, "task:1", "task:4"), _post(api, "task:2", "task:4"))
+
+    assert sorted(a.status_code for a in answers) == [200, 409]
+    assert len(await _listed(api)) == 1
+
+
 async def test_the_table_holds_one_swap_per_day_and_out_key(db):
     insert = "INSERT INTO home_swaps (day, out_key, in_key) VALUES ($1, $2, $3)"
     await db.execute(insert, DAY, "task:1", "task:2")

@@ -5,5 +5,6 @@ CREATE TABLE IF NOT EXISTS home_swaps (
     out_key  TEXT NOT NULL,
     in_key   TEXT NOT NULL,
     at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (day, out_key)
+    UNIQUE (day, out_key),
+    UNIQUE (day, in_key)
 );
