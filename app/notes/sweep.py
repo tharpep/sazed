@@ -1,9 +1,10 @@
-"""Background sweep: file the inbox notes every settings.notes_sweep_seconds."""
+"""Background sweep: file inbox notes and open due links every settings.notes_sweep_seconds."""
 
 import asyncio
 import logging
 
 from app.config import settings
+from app.notes.links import sweep_links
 from app.notes.service import sweep_once
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,12 @@ async def _loop() -> None:
                 )
         except Exception:
             logger.exception("Notes sweep failed")
+        try:
+            opened = await sweep_links()
+            if opened:
+                logger.info("Notes sweep: %s saved links opened", opened)
+        except Exception:
+            logger.exception("Opening saved links failed")
 
 
 async def start() -> None:

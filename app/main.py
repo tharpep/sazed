@@ -22,6 +22,7 @@ from app import spend_alert
 from app.http_client import shutdown as http_client_shutdown
 from app.http_client import startup as http_client_startup
 from app.jobs import ci_watch, reaper
+from app.notes import links as notes_links
 from app.notes import sweep as notes_sweep
 from app.routers import (
     activity,
@@ -116,6 +117,7 @@ async def lifespan(app: FastAPI):
     await reaper.stop()
     await idle_sessions.stop()
     await notes_sweep.stop()
+    await notes_links.stop()
     await spend_alert.stop()
     await http_client_shutdown()
     await close_pool()

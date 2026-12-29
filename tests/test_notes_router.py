@@ -9,6 +9,17 @@ from app.notes.filing import FilerError, FilerUsage, Filing, NothingToFile
 from app.routers import notes
 
 
+@pytest.fixture(autouse=True)
+def looks(monkeypatch):
+    made = []
+
+    def look_soon():
+        made.append(1)
+
+    monkeypatch.setattr(notes, "look_soon", look_soon)
+    return made
+
+
 @pytest.fixture
 def client():
     app = FastAPI()
@@ -178,6 +189,11 @@ def _post(client, monkeypatch, route, error):
     return client.post(route)
 
 
+def test_a_note_that_cannot_be_filed_still_has_its_links_opened(client, monkeypatch, looks):
+    assert _post(client, monkeypatch, "/file", NothingToFile("x")).status_code == 400
+    assert looks == [1]
+
+
 def test_file_value_error_is_400(client, monkeypatch):
     resp = _post(client, monkeypatch, "/file", ValueError("only an inbox note can be filed"))
     assert resp.status_code == 400
@@ -190,6 +206,16 @@ def test_errors_map_to_statuses(client, monkeypatch, route, error, status, detai
     resp = _post(client, monkeypatch, route, error)
     assert resp.status_code == status
     assert resp.json()["detail"] == detail
+
+
+def test_filing_a_note_then_opens_its_links(client, monkeypatch, looks):
+    async def fake(path):
+        assert looks == []
+        return {"path": path}
+
+    monkeypatch.setattr(notes, "file_note", fake)
+    assert client.post("/file", json={"path": "inbox/a.md"}).json() == {"path": "inbox/a.md"}
+    assert looks == [1]
 
 
 def test_sweep_returns_the_service_dict(client, monkeypatch):

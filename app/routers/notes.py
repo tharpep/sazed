@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from app.notes.client import NotesError
 from app.notes.filer import file_text
 from app.notes.filing import FilerError, NothingToFile
+from app.notes.links import look_soon
 from app.notes.projects import project_topics
 from app.notes.service import FilingHeld, file_note, sweep_once
 
@@ -73,6 +74,7 @@ async def try_filer(body: TryBody) -> TryOut:
 
 @router.post("/file")
 async def file_one(body: FileBody) -> dict:
+    """File one note, then open its links: the console calls this after each save."""
     try:
         return await file_note(body.path)
     except FilingHeld as exc:
@@ -85,6 +87,8 @@ async def file_one(body: FileBody) -> dict:
         raise HTTPException(502, f"The filer's answer could not be read: {exc}") from exc
     except anthropic.APIError as exc:
         raise HTTPException(502, "The model call failed") from exc
+    finally:
+        look_soon()
 
 
 @router.post("/sweep")

@@ -25,13 +25,15 @@ def _detail(resp: httpx.Response) -> str:
     return resp.text[:_DETAIL_CHARS]
 
 
-async def _call(method: str, path: str, **kwargs) -> dict:
+async def _call(
+    method: str, path: str, base: str = "/vault", timeout: float = 30.0, **kwargs
+) -> dict:
     client = get_client()
     try:
         resp = await getattr(client, method)(
-            f"{settings.gateway_url}/vault{path}",
+            f"{settings.gateway_url}{base}{path}",
             headers={"X-API-Key": settings.gateway_api_key},
-            timeout=30.0,
+            timeout=timeout,
             **kwargs,
         )
     except httpx.HTTPError as exc:
@@ -58,14 +60,28 @@ async def read_note(path: str) -> dict:
     return await _call("get", "/note", params={"path": path})
 
 
-async def capture(content: str, source: str, capture_id: str) -> str:
-    """Save a new note in the inbox and return its path; a repeated id returns the first note's."""
-    body = await _call(
+async def capture(content: str, source: str, capture_id: str) -> dict:
+    """Save a note, or return the first note of a link saved before, marked `repeat`."""
+    return await _call(
         "post",
         "/capture",
         json={"content": content, "source": source, "capture_id": capture_id},
     )
-    return body["path"]
+
+
+async def links_due(limit: int) -> list[dict]:
+    """The saved links to open now, each with whether its picture is still wanted."""
+    return (await _call("get", "/links/due", params={"limit": limit}))["links"]
+
+
+async def open_link(url: str, picture: bool) -> dict:
+    """What the page at an address says, as the gateway's page opener found it."""
+    body = {"url": url, "picture": picture}
+    return await _call("post", "/open", base="/links", timeout=75.0, json=body)
+
+
+async def put_link(url: str, page: dict) -> dict:
+    return await _call("post", "/links", json={"url": url, **page})
 
 
 async def topics() -> tuple[dict[str, int], int]:

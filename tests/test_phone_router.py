@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 
 import pytest
 from fastapi import FastAPI
@@ -13,6 +14,8 @@ from app.notes.client import NotesError
 from app.routers import phone
 
 UNSURE = "I couldn't confirm that was saved. Check your notes before sending it again."
+
+SAVED = {"path": "inbox/a.md", "captured": "2026-12-02T18:00:00Z"}
 
 phone_app = FastAPI()
 phone_app.include_router(phone.router)
@@ -31,7 +34,7 @@ def client():
 @pytest.fixture
 def notes(monkeypatch):
     """Captures to answer with, in turn; the last one repeats."""
-    seen = {"captured": [], "filed": [], "answers": ["inbox/a.md"]}
+    seen = {"captured": [], "filed": [], "looks": 0, "answers": [SAVED]}
 
     async def capture(content, source, capture_id):
         seen["captured"].append((content, source, capture_id))
@@ -44,8 +47,12 @@ def notes(monkeypatch):
     async def file_note(path):
         seen["filed"].append(path)
 
+    def look_soon():
+        seen["looks"] += 1
+
     monkeypatch.setattr(phone.client, "capture", capture)
     monkeypatch.setattr(phone, "file_note", file_note)
+    monkeypatch.setattr(phone, "look_soon", look_soon)
     return seen
 
 
@@ -82,6 +89,28 @@ def test_a_note_is_saved_then_filed(client, notes):
     ((content, source, _),) = notes["captured"]
     assert (content, source) == ("https://example.com", "iphone")
     assert notes["filed"] == ["inbox/a.md"]
+    assert notes["looks"] == 1
+
+
+@pytest.mark.parametrize(
+    ("captured", "topic", "said"),
+    [
+        ("2026-12-02T18:00:00Z", "Games list", "December 2, under Games list."),
+        ("2026-12-03T02:00:00Z", None, "December 2."),
+        ("2025-06-09T18:00:00Z", "Games list", "June 9, 2025, under Games list."),
+    ],
+)
+def test_a_link_saved_before_says_when_and_where(client, notes, monkeypatch, captured, topic, said):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 28, tzinfo=tz)
+
+    monkeypatch.setattr(phone, "datetime", Clock)
+    notes["answers"] = [{**SAVED, "captured": captured, "topic": topic, "repeat": True}]
+    resp = client.post("/note", json={"text": "https://example.com"})
+    assert (resp.status_code, resp.text) == (200, f"You already saved this on {said}")
+    assert (notes["filed"], notes["looks"]) == ([], 0)
 
 
 def test_several_shared_items_become_one_note(client, notes):
@@ -104,7 +133,7 @@ def test_a_note_that_is_too_long_is_not_saved(client, notes):
 
 
 def test_a_timeout_is_tried_again_as_the_same_note(client, notes):
-    notes["answers"] = [NotesError(504, "timed out"), "inbox/a.md"]
+    notes["answers"] = [NotesError(504, "timed out"), SAVED]
     assert client.post("/note", json={"text": "x"}).text == "Saved to your notes."
     first, second = notes["captured"]
     assert first == second
