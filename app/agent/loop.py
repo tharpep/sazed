@@ -63,6 +63,7 @@ _CONFIRMATION_PROMPT = (
 )
 
 
+CONFIRMED = "Confirmed. "
 _ASKED_ELSEWHERE = "Not run. That was asked on another device, so I cancelled it. Ask again here."
 
 
@@ -80,15 +81,8 @@ async def _park_for_confirmation(
     )
 
 
-_SPOKEN_RESULT = {
-    "success": "Done.",
-    "held": "That needs your approval first.",
-    "error": "I tried, but it didn't work.",
-}
-
-
 async def _handle_pending_actions(
-    pool, sid: uuid.UUID, user_message: str, device: str | None, spoken: bool = False
+    pool, sid: uuid.UUID, user_message: str, device: str | None
 ) -> str | None:
     """Pinned by tests/test_pending_confirmation.py."""
     await pool.execute(
@@ -141,11 +135,9 @@ async def _handle_pending_actions(
             result.status, result.error, result.duration_ms,
         )
         logger.info(f"session {sid}: confirmed pending action '{tool_name}' → {result.status}")
-        parts.append(_SPOKEN_RESULT[result.status] if spoken else result.content)
+        parts.append(result.content)
 
-    if spoken:
-        return " ".join(dict.fromkeys(parts))
-    return "Confirmed. " + " | ".join(parts)
+    return CONFIRMED + " | ".join(parts)
 
 
 async def _generate_session_title(pool, sid: uuid.UUID, user_message: str) -> None:
@@ -776,9 +768,7 @@ async def _run_turn_body(
 
     # Layer A: resolve any pending confirmation before running the agent loop
     if interactive and settings.confirmation_required:
-        pending_response = await _handle_pending_actions(
-            pool, sid, user_message, device, spoken=mode == "voice"
-        )
+        pending_response = await _handle_pending_actions(pool, sid, user_message, device)
         if pending_response is not None:
             await _save_message(
                 pool, sid, "assistant", [{"type": "text", "text": pending_response}]
@@ -1122,9 +1112,7 @@ async def _run_turn_stream_body(
 
         # Layer A: resolve any pending confirmation before running the agent loop
         if interactive and settings.confirmation_required:
-            pending_response = await _handle_pending_actions(
-                pool, sid, user_message, device, spoken=mode == "voice"
-            )
+            pending_response = await _handle_pending_actions(pool, sid, user_message, device)
             if pending_response is not None:
                 await _save_message(
                     pool, sid, "assistant", [{"type": "text", "text": pending_response}]

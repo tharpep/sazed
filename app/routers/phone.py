@@ -9,7 +9,7 @@ from fastapi.responses import PlainTextResponse
 
 from app import notices
 from app.agent import writer
-from app.agent.loop import run_turn
+from app.agent.loop import CONFIRMED, run_turn
 from app.automations.models import DEFAULT_TIMEZONE
 from app.notes import client
 from app.notes.client import NotesError
@@ -21,8 +21,10 @@ logger = logging.getLogger(__name__)
 DEVICE = "phone:shortcut"
 NOTE_CHARS = 100_000
 SAVE_TRIES = 2
+SAVE_SECONDS = 22.0
 ANSWER_SECONDS = 40.0
 
+CONFIRMED_ALOUD = "Confirmed. What came of it is in Chat."
 NO_ANSWER = "I don't have an answer for that."
 BUSY = "I'm still busy with another reply. Try again in a moment."
 FAILED = "Something went wrong and I couldn't answer."
@@ -62,18 +64,22 @@ async def save_note(request: Request, background: BackgroundTasks) -> PlainTextR
     if len(text) > NOTE_CHARS:
         return _say("Not saved: that is too long for one note.", 413)
     capture_id = str(uuid.uuid4())
+    unsure = False
     for _ in range(SAVE_TRIES):
         try:
-            path = await client.capture(text, source="iphone", capture_id=capture_id)
+            path = await asyncio.wait_for(
+                client.capture(text, source="iphone", capture_id=capture_id), SAVE_SECONDS
+            )
         except NotesError as exc:
             logger.warning("A phone note was not confirmed: %s %s", exc.status, exc.detail)
-            if exc.status < 500:
+            if exc.status < 500 and not unsure:
                 return _say("Not saved: your notes refused it.", 502)
         except Exception:
             logger.exception("A phone note was not confirmed")
         else:
             background.add_task(_file, path)
             return _say("Saved to your notes.")
+        unsure = True
     return _say("I couldn't confirm that was saved. Check your notes before sending it again.", 502)
 
 
@@ -85,6 +91,9 @@ async def _answer(question: str) -> tuple[str, int]:
     except Exception:
         logger.exception("A phone question failed")
         return FAILED, 500
+    # The text after it is the tool's raw result, which Chat keeps.
+    if answer.startswith(CONFIRMED):
+        return CONFIRMED_ALOUD, 200
     return answer or NO_ANSWER, 200
 
 

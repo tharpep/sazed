@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
 
 from app.agent import writer
+from app.agent.loop import CONFIRMED
 from app.automations.models import DEFAULT_TIMEZONE
 from app.main import app as whole_app
 from app.notes.client import NotesError
@@ -53,6 +54,7 @@ def pushed(monkeypatch):
     sent = []
 
     async def notify_simple(kind, title, body, **kwargs):
+        assert (kind, title, kwargs) == ("routine", "Sazed's answer", {"retry": True})
         sent.append(body)
         return True
 
@@ -109,6 +111,25 @@ def test_a_timeout_is_tried_again_as_the_same_note(client, notes):
     assert notes["filed"] == ["inbox/a.md"]
 
 
+def test_a_hanging_save_is_given_up_in_time_for_the_phone(client, monkeypatch):
+    tries = []
+
+    async def capture(*args, **kwargs):
+        tries.append(1)
+        await asyncio.sleep(30)
+
+    assert phone.SAVE_TRIES * phone.SAVE_SECONDS < 60
+    monkeypatch.setattr(phone, "SAVE_SECONDS", 0.01)
+    monkeypatch.setattr(phone.client, "capture", capture)
+    assert client.post("/note", json={"text": "x"}).text == UNSURE
+    assert len(tries) == phone.SAVE_TRIES
+
+
+def test_a_refusal_after_an_unknown_try_stays_unknown(client, notes):
+    notes["answers"] = [NotesError(504, "timed out"), NotesError(409, "conflict")]
+    assert client.post("/note", json={"text": "x"}).text == UNSURE
+
+
 def test_two_shares_are_two_notes(client, notes):
     client.post("/note", json={"text": "x"})
     client.post("/note", json={"text": "x"})
@@ -156,6 +177,7 @@ def test_a_question_runs_in_the_main_conversation_as_voice(client, monkeypatch):
 
 
 OUTCOMES = [
+    (CONFIRMED + '{"id": 1} | failed', 200, phone.CONFIRMED_ALOUD),
     ("", 200, phone.NO_ANSWER),
     (writer.ConversationBusy(), 409, phone.BUSY),
     (RuntimeError("secret detail"), 500, phone.FAILED),
