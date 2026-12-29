@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from app.board.about import OPENING_CHARS
 from app.board.autolink import UNMATCHED_BRANCHES
 from app.db import get_pool
 
@@ -46,13 +47,14 @@ async def items() -> list[dict[str, Any]]:
     rows = await get_pool().fetch(
         """
         SELECT id, type, status, title, repos, effort, impact, rank, job_id, workstream_id,
-               plan_id, plan_section, plan_version,
+               plan_id, plan_section, plan_version, left(summary, $2) AS opening,
                session_label, session_branch, pr_repo, pr_number,
                created_at, updated_at, decided_at
         FROM backlog_items WHERE status <> ALL($1::text[])
         ORDER BY rank NULLS LAST, created_at DESC
         """,
         list(OFF_BOARD),
+        OPENING_CHARS,
     )
     return [dict(r) for r in rows]
 
