@@ -603,6 +603,7 @@ def _item(**fields):
         "effort": None,
         "impact": None,
         "rank": 1,
+        "opening": "",
         "job_id": None,
         "workstream_id": None,
         "plan_id": None,
@@ -629,7 +630,7 @@ _OLD_CARD_KEYS = {
 
 def test_a_card_keeps_every_old_key_and_gains_plan_approval_and_started():
     plain = board._item_card(_item(), [], {})
-    assert set(plain) == _OLD_CARD_KEYS | {"plan_approval", "started"}
+    assert set(plain) == _OLD_CARD_KEYS | {"about", "plan_approval", "started"}
     assert (plain["plan_approval"], plain["started"]) == (None, None)
     at = datetime.now(UTC)
     approved = _item(
@@ -669,7 +670,7 @@ def test_a_job_card_carries_the_new_keys_as_null():
         "finished_at": None,
     }
     found = board._job_card(job, {})
-    assert set(found) == _OLD_CARD_KEYS | {"plan_approval", "started"}
+    assert set(found) == _OLD_CARD_KEYS | {"about", "plan_approval", "started"}
     assert (found["plan_approval"], found["started"]) == (None, None)
 
 

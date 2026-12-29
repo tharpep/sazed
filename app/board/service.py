@@ -10,6 +10,7 @@ from typing import Any
 
 from app.backlog import store as backlog
 from app.board import actions, events, prs, stages, store
+from app.board.about import about
 from app.config import settings
 from app.jobs import store as jobs
 from app.sessions import service as sessions
@@ -119,6 +120,7 @@ def _item_card(
         "effort": item["effort"],
         "impact": item["impact"],
         "rank": item["rank"],
+        "about": about(item["opening"]) if item["rank"] is not None else None,
         "workstream_id": str(item["workstream_id"]) if item["workstream_id"] else None,
         "plan_id": str(item["plan_id"]) if item["plan_id"] else None,
         "plan_section": item["plan_section"],
@@ -149,6 +151,7 @@ def _job_card(job: dict[str, Any], snaps: dict[prs.Key, dict[str, Any]]) -> dict
         "effort": None,
         "impact": None,
         "rank": None,
+        "about": None,
         "workstream_id": None,
         "plan_id": None,
         "plan_section": None,
