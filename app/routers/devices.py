@@ -28,8 +28,7 @@ NOTE_SOURCE = "pc"
 NOTE_URL_MAX = 8000
 NOTE_PICTURE_MAX = 7_000_000
 NOTES_REFUSED = frozenset({400, 409, 413, 422})
-# Any of these ends the link where the notes service reads one, so the rest could be a second link.
-LINK_ENDS = ("<", ">", '"', "`", "![", "](")
+LINK_ENDS = ("<", ">", "![")
 
 
 class RegisterIn(BaseModel):

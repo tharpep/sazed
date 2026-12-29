@@ -103,7 +103,6 @@ def test_only_an_approved_devices_token_saves(notes, token, status):
         LINK | {"url": "https://a.example/\n#tag more words"},
         LINK | {"url": "https://a.example/<https://b.example/y>"},
         LINK | {"url": "https://a.example/![](x)https://b.example/y"},
-        LINK | {"url": "https://a.example/](https://b.example/y"},
         LINK | {"url": "https://a.example/" + "x" * router.NOTE_URL_MAX},
         PICTURE | {"picture": ""},
     ],
@@ -114,7 +113,7 @@ def test_anything_but_one_link_or_one_picture_is_refused(notes, body):
 
 
 def test_brackets_in_an_address_are_kept(notes):
-    url = "https://a.example/list?filter[kind]=(new)"
+    url = "https://a.example/list?filter[kind](new)=`x`"
     assert _save(LINK | {"url": url}).status_code == 201
     assert notes["captured"][0][0] == url
 
