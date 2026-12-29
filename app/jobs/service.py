@@ -476,6 +476,11 @@ _RESUME_INSTRUCTION = (
 )
 
 
+def is_research_answer(job: dict[str, Any]) -> bool:
+    """Research somebody asked for, not the JSON reply of an agent's own research step."""
+    return job["kind"] == "research" and "question" in (job.get("params") or {})
+
+
 async def create_follow_up(
     parent_id: uuid.UUID,
     instruction: str,

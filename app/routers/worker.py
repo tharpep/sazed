@@ -15,7 +15,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, 
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from app import policy
+from app import links, policy
 from app.board import dispatch, mcp_servers
 from app.claude_usage import stats as usage_stats
 from app.claude_usage import store as usage_store
@@ -189,6 +189,8 @@ async def finish(job_id: uuid.UUID, body: FinishRequest):
                 except service.JobError as e:
                     logger.warning("Job %s failed to post PR review: %s", job_id, e)
                     meta["pr_review_error"] = str(e)
+        elif current and current["status"] == "running" and service.is_research_answer(current):
+            result = await links.clean_answer(result or "")
     elif meta.get("stop_reason") in service.PAUSING_STOPS and body.agent_session_id:
         # Stopped, not given up (plans/10 P1.7): a change job pauses, its work so far saved as a
         # draft PR, so resume_job can carry on in the same session and working copy.
