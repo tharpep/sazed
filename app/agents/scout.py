@@ -17,7 +17,9 @@ from app.agents import context, model_step
 from app.agents.steps import AgentSpec, Outcome, Step
 from app.backlog import store
 from app.config import settings
-from app.jobs.service import WEB_TOOLS
+from app.jobs.service import web_tools
+
+MAX_TOOL_CALLS = 60
 
 # The scout looks at one area a day so a week of runs covers the stack instead of repeating.
 # (short label for titles, what to tell the model)
@@ -146,7 +148,7 @@ def _releases_block(releases: list[dict[str, Any]]) -> str:
 
 async def _research(ctx: ScoutContext) -> dict[str, Any]:
     prompt = _RESEARCH_PROMPT.format(
-        web_tools=WEB_TOOLS,
+        web_tools=web_tools(MAX_TOOL_CALLS),
         focus=ctx.focus,
         stack=ctx.stack,
         repos=", ".join(settings.scout_repos),
@@ -161,7 +163,7 @@ async def _research(ctx: ScoutContext) -> dict[str, Any]:
         model=settings.scout_research_model,
         requested_by=ctx.requested_by,
         timeout_s=900,
-        max_tool_calls=60,
+        max_tool_calls=MAX_TOOL_CALLS,
     )
     ctx.candidates = [c for c in ctx.candidates if c.title.strip()]
     return record | {"detail": f"{len(ctx.candidates)} candidates"}
