@@ -27,7 +27,9 @@ logger = logging.getLogger(__name__)
 NOTE_SOURCE = "pc"
 NOTE_URL_MAX = 8000
 NOTE_PICTURE_MAX = 7_000_000
-NOTES_REFUSED = frozenset({400, 403, 409, 413, 422})
+NOTES_REFUSED = frozenset({400, 409, 413, 422})
+# Any of these ends the link where the notes service reads one, so the rest could be a second link.
+LINK_ENDS = ("<", ">", '"', "`", "![", "](")
 
 
 class RegisterIn(BaseModel):
@@ -92,8 +94,8 @@ class NoteIn(BaseModel):
         if (self.url is None) == (self.picture is None):
             raise ValueError("send url or picture, one of them")
         if self.url is not None:
-            if any(c.isspace() for c in self.url):
-                raise ValueError("url has a space in it")
+            if any(c.isspace() for c in self.url) or any(end in self.url for end in LINK_ENDS):
+                raise ValueError("url is not one link")
             if problem := service.url_problem(self.url, NOTE_URL_MAX):
                 raise ValueError(problem)
         return self
@@ -106,7 +108,7 @@ class NoteOut(BaseModel):
 
 @token_router.post("/note", status_code=201, dependencies=[Depends(approved_device)])
 async def save_note(body: NoteIn, background: BackgroundTasks) -> NoteOut:
-    """Add a link or a picture to Notes; a 503 is worth sending again with the same capture_id."""
+    """Add a link or a picture to Notes; a 5xx is worth sending again with the same capture_id."""
     capture_id = str(body.capture_id)
     try:
         content = body.url or f"![](/{await notes.attach(body.picture or '', capture_id)})"

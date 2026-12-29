@@ -30,6 +30,8 @@ def notes(monkeypatch):
 
     async def attach(picture, capture_id, n=1):
         seen["attached"].append((picture, capture_id, n))
+        if seen.get("attach_error"):
+            raise seen["attach_error"]
         return IMAGE
 
     async def capture(content, source, capture_id):
@@ -99,6 +101,9 @@ def test_only_an_approved_devices_token_saves(notes, token, status):
         LINK | {"url": ""},
         LINK | {"url": "file:///c:/a.txt"},
         LINK | {"url": "https://a.example/\n#tag more words"},
+        LINK | {"url": "https://a.example/<https://b.example/y>"},
+        LINK | {"url": "https://a.example/![](x)https://b.example/y"},
+        LINK | {"url": "https://a.example/](https://b.example/y"},
         LINK | {"url": "https://a.example/" + "x" * router.NOTE_URL_MAX},
         PICTURE | {"picture": ""},
     ],
@@ -108,8 +113,31 @@ def test_anything_but_one_link_or_one_picture_is_refused(notes, body):
     assert (notes["attached"], notes["captured"]) == ([], [])
 
 
+def test_brackets_in_an_address_are_kept(notes):
+    url = "https://a.example/list?filter[kind]=(new)"
+    assert _save(LINK | {"url": url}).status_code == 201
+    assert notes["captured"][0][0] == url
+
+
+def test_a_picture_sent_again_after_a_failed_note_keeps_its_place(notes):
+    notes["answer"] = NotesError(503, "down")
+    assert _save(PICTURE).status_code == 503
+    notes["answer"] = {"path": "inbox/a.md"}
+    assert _save(PICTURE).status_code == 201
+    assert notes["attached"] == [("aGk=", CAPTURE_ID, 1)] * 2
+    assert notes["captured"] == [(f"![](/{IMAGE})", "pc", CAPTURE_ID)] * 2
+
+
+@pytest.mark.parametrize(("notes_status", "status"), [(400, 422), (503, 503)])
+def test_a_picture_that_was_not_stored_makes_no_note(notes, notes_status, status):
+    notes["attach_error"] = NotesError(notes_status, "secret detail")
+    assert _save(PICTURE).status_code == status
+    assert notes["captured"] == []
+
+
 @pytest.mark.parametrize(
-    ("notes_status", "status"), [(400, 422), (403, 422), (401, 503), (429, 503), (504, 503)]
+    ("notes_status", "status"),
+    [(s, 422) for s in (400, 409, 413, 422)] + [(s, 503) for s in (401, 403, 429, 502, 504)],
 )
 def test_a_save_worth_repeating_is_told_from_a_refusal(notes, notes_status, status):
     notes["answer"] = NotesError(notes_status, "secret detail")
