@@ -86,6 +86,8 @@ def test_unset_key_is_503_even_with_a_header(client, monkeypatch):
     monkeypatch.setattr(settings, "claude_usage_key", "")
     assert _post(client, headers={"X-Claude-Usage-Key": ""}).status_code == 503
     assert _post(client, headers={"X-Claude-Usage-Key": KEY}).status_code == 503
+    monkeypatch.setattr(settings, "claude_usage_extra_keys", " , ")
+    assert _post(client).status_code == 503
 
 
 def test_wrong_or_missing_key_is_401(client):
@@ -94,10 +96,10 @@ def test_wrong_or_missing_key_is_401(client):
 
 
 def test_each_extra_key_passes_beside_the_first(client, pool, monkeypatch):
-    monkeypatch.setattr(settings, "claude_usage_extra_keys", "pc-key, laptop-key,,")
+    monkeypatch.setattr(settings, "claude_usage_extra_keys", "pc-key, laptop-key, ,")
     for key in (KEY, "pc-key", "laptop-key"):
         assert _post(client, headers={"X-Claude-Usage-Key": key}).status_code == 200
-    for key in ("", ",", "pc-key, laptop-key,,", "pc-key,", "other"):
+    for key in ("", ",", "pc-key, laptop-key, ,", "pc-key,", "other"):
         assert _post(client, headers={"X-Claude-Usage-Key": key}).status_code == 401
 
 

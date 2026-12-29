@@ -21,7 +21,7 @@ def verify_usage_key(request: Request) -> None:
     extra = (key.strip() for key in settings.claude_usage_extra_keys.split(","))
     accepted = [key.encode() for key in (settings.claude_usage_key, *extra) if key]
     if not accepted:
-        raise HTTPException(503, "Claude usage ingest disabled (CLAUDE_USAGE_KEY not set)")
+        raise HTTPException(503, "Claude usage ingest disabled (no usage key set)")
     given = (request.headers.get("X-Claude-Usage-Key") or "").encode()
     if not any([hmac.compare_digest(given, key) for key in accepted]):
         raise HTTPException(401, "Invalid or missing Claude usage key")
