@@ -46,9 +46,12 @@ async def test_what_a_page_says_is_kept(service):
     assert service["kept"] == [("a", PAGE)]
 
 
-async def test_one_link_that_fails_does_not_stop_the_others(service):
+@pytest.mark.parametrize(
+    "error", [NotesError(503, "down"), NotesError(404, "old"), ValueError("html")]
+)
+async def test_one_link_that_fails_does_not_stop_the_others(service, error):
     service["due"] = ["a", "b"]
-    service["open"] = lambda url: NotesError(502, "no") if url == "a" else PAGE
+    service["open"] = lambda url: error if url == "a" else PAGE
     assert await links.look_at_links() == 1
     assert service["kept"] == [("b", PAGE)]
 
@@ -65,10 +68,43 @@ async def test_two_looks_at_once_open_a_page_once(service):
     assert service["opened"] == ["a"]
 
 
-async def test_a_look_after_a_save_is_quiet_when_the_service_is_down(monkeypatch):
+async def test_a_page_that_breaks_the_opener_is_recorded_so_it_cannot_block_the_rest(service):
+    service["due"] = ["a"]
+    service["open"] = lambda url: NotesError(422, "no")
+    await links.look_at_links()
+    assert service["kept"] == [("a", {"state": "blocked"})]
+
+
+async def test_the_sweep_does_not_wait_for_a_look_that_is_running(service):
+    service["due"] = ["a"]
+    async with links._looking:
+        assert await links.sweep_links() == 0
+    assert await links.sweep_links() == 1
+
+
+async def test_many_saves_leave_at_most_one_look_waiting(service, monkeypatch):
+    monkeypatch.setattr(links, "_soon", None)
+    monkeypatch.setattr(links, "_next", None)
+    looks = []
+
+    async def look_at_links():
+        looks.append(1)
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(links, "look_at_links", look_at_links)
+    for _ in range(5):
+        links.look_soon()
+    await links._next
+    assert looks == [1, 1]
+
+
+@pytest.mark.parametrize("error", [NotesError(503, "down"), ValueError("html")])
+async def test_a_look_after_a_save_is_quiet_when_the_service_is_down(monkeypatch, error):
     async def down(limit):
-        raise NotesError(503, "down")
+        raise error
 
     monkeypatch.setattr(links.client, "links_due", down)
     monkeypatch.setattr(links, "_looking", asyncio.Lock())
-    await links.look_soon()
+    monkeypatch.setattr(links, "_soon", None)
+    links.look_soon()
+    await links._soon

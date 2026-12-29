@@ -1,5 +1,5 @@
 import anthropic
-from fastapi import APIRouter, BackgroundTasks, HTTPException
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -73,9 +73,8 @@ async def try_filer(body: TryBody) -> TryOut:
 
 
 @router.post("/file")
-async def file_one(body: FileBody, background: BackgroundTasks) -> dict:
+async def file_one(body: FileBody) -> dict:
     """File one note, then open its links: the console calls this after each save."""
-    background.add_task(look_soon)
     try:
         return await file_note(body.path)
     except FilingHeld as exc:
@@ -88,6 +87,8 @@ async def file_one(body: FileBody, background: BackgroundTasks) -> dict:
         raise HTTPException(502, f"The filer's answer could not be read: {exc}") from exc
     except anthropic.APIError as exc:
         raise HTTPException(502, "The model call failed") from exc
+    finally:
+        look_soon()
 
 
 @router.post("/sweep")

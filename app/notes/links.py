@@ -10,17 +10,30 @@ logger = logging.getLogger(__name__)
 
 AT_ONCE = 3
 PER_LOOK = 10
+# Pinned by test_a_page_that_breaks_the_opener_is_recorded_so_it_cannot_block_the_rest.
+PAGE_AT_FAULT = frozenset({422, 500, 502})
 
 _looking = asyncio.Lock()
+_soon: asyncio.Task | None = None
+_next: asyncio.Task | None = None
+
+
+async def _opened(link: dict) -> dict:
+    try:
+        return await client.open_link(link["url"], link["picture"])
+    except NotesError as exc:
+        if exc.status not in PAGE_AT_FAULT:
+            raise
+        logger.warning("A saved link could not be read: %s %s", exc.status, exc.detail)
+        return {"state": "blocked"}
 
 
 async def _look_at(link: dict, turn: asyncio.Semaphore) -> bool:
     async with turn:
         try:
-            page = await client.open_link(link["url"], link["picture"])
-            await client.put_link(link["url"], page)
-        except NotesError as exc:
-            logger.warning("A saved link could not be read: %s %s", exc.status, exc.detail)
+            await client.put_link(link["url"], await _opened(link))
+        except Exception:
+            logger.warning("A saved link waits for the next look", exc_info=True)
             return False
         return True
 
@@ -33,9 +46,24 @@ async def look_at_links(limit: int = PER_LOOK) -> int:
         return sum(await asyncio.gather(*(_look_at(link, turn) for link in due)))
 
 
-async def look_soon() -> None:
-    """The look after a save; what it misses waits for the sweep."""
+async def sweep_links() -> int:
+    """The sweep's look, skipped while another runs so filing never waits for it."""
+    return 0 if _looking.locked() else await look_at_links()
+
+
+async def _look_after(earlier: asyncio.Task | None) -> None:
+    if earlier is not None:
+        await asyncio.wait({earlier})
     try:
         await look_at_links()
-    except NotesError as exc:
-        logger.warning("Saved links wait for the sweep: %s %s", exc.status, exc.detail)
+    except Exception:
+        logger.warning("Saved links wait for the sweep", exc_info=True)
+
+
+def look_soon() -> None:
+    """Start a look after a save, with at most one more waiting behind it."""
+    global _soon, _next
+    if _soon is None or _soon.done():
+        _soon = asyncio.create_task(_look_after(None))
+    elif _next is None or _next.done():
+        _next = asyncio.create_task(_look_after(_soon))

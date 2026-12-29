@@ -47,7 +47,7 @@ def notes(monkeypatch):
     async def file_note(path):
         seen["filed"].append(path)
 
-    async def look_soon():
+    def look_soon():
         seen["looks"] += 1
 
     monkeypatch.setattr(phone.client, "capture", capture)

@@ -16,11 +16,11 @@ def _reset_task(monkeypatch):
 def looks(monkeypatch):
     made = []
 
-    async def look_at_links():
+    async def sweep_links():
         made.append(1)
         return 1
 
-    monkeypatch.setattr(sweep, "look_at_links", look_at_links)
+    monkeypatch.setattr(sweep, "sweep_links", sweep_links)
     return made
 
 
@@ -125,7 +125,7 @@ async def test_links_that_cannot_be_opened_do_not_end_the_loop(monkeypatch):
         raise RuntimeError("gateway down")
 
     monkeypatch.setattr(sweep, "sweep_once", fake_sweep_once)
-    monkeypatch.setattr(sweep, "look_at_links", broken)
+    monkeypatch.setattr(sweep, "sweep_links", broken)
     sleeps = _one_turn(monkeypatch)
     with pytest.raises(asyncio.CancelledError):
         await sweep._loop()

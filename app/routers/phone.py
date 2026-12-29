@@ -57,7 +57,7 @@ async def _file(path: str) -> None:
         await file_note(path)
     except Exception:
         logger.warning("A phone note stays in the inbox for the sweep", exc_info=True)
-    await look_soon()
+    look_soon()
 
 
 def _saved_before(first: dict) -> str:

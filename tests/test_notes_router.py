@@ -13,7 +13,7 @@ from app.routers import notes
 def looks(monkeypatch):
     made = []
 
-    async def look_soon():
+    def look_soon():
         made.append(1)
 
     monkeypatch.setattr(notes, "look_soon", look_soon)
@@ -187,6 +187,11 @@ def _post(client, monkeypatch, route, error):
     if route == "/file":
         return client.post(route, json={"path": "inbox/a.md"})
     return client.post(route)
+
+
+def test_a_note_that_cannot_be_filed_still_has_its_links_opened(client, monkeypatch, looks):
+    assert _post(client, monkeypatch, "/file", NothingToFile("x")).status_code == 400
+    assert looks == [1]
 
 
 def test_file_value_error_is_400(client, monkeypatch):
