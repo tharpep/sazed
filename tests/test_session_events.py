@@ -670,6 +670,7 @@ def _item(**fields):
         "effort": None,
         "impact": None,
         "rank": 1,
+        "opening": "",
         "job_id": None,
         "workstream_id": None,
         "plan_id": None,

@@ -120,7 +120,7 @@ def _item_card(
         "effort": item["effort"],
         "impact": item["impact"],
         "rank": item["rank"],
-        "about": about(item.get("opening")) if item["rank"] is not None else None,
+        "about": about(item["opening"]) if item["rank"] is not None else None,
         "workstream_id": str(item["workstream_id"]) if item["workstream_id"] else None,
         "plan_id": str(item["plan_id"]) if item["plan_id"] else None,
         "plan_section": item["plan_section"],

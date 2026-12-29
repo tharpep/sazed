@@ -5,25 +5,31 @@ import re
 MAX_CHARS = 160
 OPENING_CHARS = 1000
 
-_HEADING = re.compile(r"#+\s.*|\*\*[^*]+\*\*:?")
+_FENCE = re.compile(r"^(```|~~~).*?(?:^\1|\Z)", re.DOTALL | re.MULTILINE)
+_SKIPPED = re.compile(r"#+\s.*|\*\*[^*]+\*\*:?|[-*_\s]{3,}")
 _MARKER = re.compile(r"^(?:[-*+>]|\d+[.)])\s+(?:\[[ xX]\]\s+)?")
 _LABEL = re.compile(r"^\*\*[^*]{1,40}(?::\*\*|\*\*:)\s*")
 _LINK = re.compile(r"\[([^\]]+)\]\([^)\s]+\)")
-_END = re.compile(r"[.!?][\"')]?(?=\s+[\"'(]?[A-Z0-9])")
+_BOLD = re.compile(r"\*\*(\S(?:[^*]*\S)?)\*\*")
+_END = re.compile(r"(?<!e\.g)(?<!i\.e)(?<!\bvs)[.!?][\"')]?(?=\s+[\"'(]?[A-Z0-9])")
 
 
-def _first_line(text: str) -> str:
-    for line in text.splitlines():
-        line = _MARKER.sub("", line.strip(), count=1)
-        if line and not _HEADING.fullmatch(line):
-            return line
-    return ""
+def _first_paragraph(text: str) -> str:
+    """The first line that says something, with the lines it wraps onto."""
+    kept: list[str] = []
+    for line in map(str.strip, _FENCE.sub("", text).splitlines()):
+        if kept and (not line or _MARKER.match(line) or _SKIPPED.fullmatch(line)):
+            break
+        if line and not _SKIPPED.fullmatch(line):
+            kept.append(line)
+    return " ".join(kept)
 
 
 def about(text: str | None) -> str | None:
     """The first sentence of a card's text without its Markdown, or None when it has none."""
-    line = _LABEL.sub("", _first_line(text or ""), count=1)
-    line = _LINK.sub(r"\1", line).replace("**", "").replace("`", "").strip(" :")
+    line = _LABEL.sub("", _MARKER.sub("", _first_paragraph(text or "")))
+    line = _BOLD.sub(r"\1", _LINK.sub(r"\1", line)).replace("`", "")
+    line = _MARKER.sub("", line).strip(" :")
     if end := _END.search(line):
         line = line[: end.end()]
     if len(line) > MAX_CHARS:
