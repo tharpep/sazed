@@ -2960,11 +2960,12 @@ TOOLS: list[ToolDef] = [
     ToolDef(
         name="notes_search",
         description=(
-            "Search Pryce's notes (his notes app, not the knowledge base) for a word or phrase "
-            "in their titles and text. Also returns the note topics whose name contains the "
-            "query, so \"Thor\" finds the \"Thor Pro\" topic: for \"my <topic> notes\" follow up "
-            "with notes_list. Returns paths, titles, topics and short excerpts; read one with "
-            "notes_read."
+            "Search Pryce's notes (his notes app, not the knowledge base) by words, in any order, "
+            "in their titles, topics and text, best match first. A few telling words work better "
+            "than a sentence. When no note has every word, closest_only says so and the notes are "
+            "near misses. Also returns the note topics whose name contains the query, so \"Thor\" "
+            "finds the \"Thor Pro\" topic: for \"my <topic> notes\" follow up with notes_list. "
+            "Returns paths, titles, topics and short excerpts; read one with notes_read."
         ),
         input_schema={
             "type": "object",

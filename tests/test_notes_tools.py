@@ -88,6 +88,17 @@ async def test_search_matches_text_and_names_matching_topics(notes):
     assert out["notes"][0]["path"] == "notes/Thor Pro/a.md"
 
 
+async def test_search_says_when_the_notes_are_only_the_closest(notes, monkeypatch):
+    assert "closest_only" not in json.loads(await tools.handle("notes_search", {"query": "a"}))
+
+    async def close(**_):
+        return {"notes": [{"path": "notes/a.md"}], "total": 1, "close": True}
+
+    monkeypatch.setattr(tools.client, "list_notes", close)
+    out = json.loads(await tools.handle("notes_search", {"query": "a b"}))
+    assert out["closest_only"].startswith("No note has every word")
+
+
 async def test_search_needs_a_query(notes):
     assert (await tools.handle("notes_search", {"query": " "})).startswith("Error")
 
