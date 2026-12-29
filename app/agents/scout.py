@@ -17,6 +17,7 @@ from app.agents import context, model_step
 from app.agents.steps import AgentSpec, Outcome, Step
 from app.backlog import store
 from app.config import settings
+from app.jobs.service import WEB_TOOLS
 
 # The scout looks at one area a day so a week of runs covers the stack instead of repeating.
 # (short label for titles, what to tell the model)
@@ -49,9 +50,9 @@ _RESEARCH_PROMPT = """You are scouting improvement ideas for Pryce's setup. Toda
 
 Repos: {repos}
 {releases}
-Use the search_web and read_url_content tools to look for what would genuinely help: new
-features or releases of the tools above, patterns from similar self-hosted assistant projects,
-and gaps you can infer from the description. Never run commands, edit files, or open a browser.
+Look for what would genuinely help: new features or releases of the tools above, patterns from
+similar self-hosted assistant projects, and gaps you can infer from the description.
+{web_tools}
 
 Rules:
 - Concrete and buildable in one or two pull requests on these repos. No vague advice.
@@ -145,6 +146,7 @@ def _releases_block(releases: list[dict[str, Any]]) -> str:
 
 async def _research(ctx: ScoutContext) -> dict[str, Any]:
     prompt = _RESEARCH_PROMPT.format(
+        web_tools=WEB_TOOLS,
         focus=ctx.focus,
         stack=ctx.stack,
         repos=", ".join(settings.scout_repos),
