@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app import links
 from app.agents import context, model_step
 from app.agents.steps import AgentSpec, Outcome, Step
 from app.backlog import store
@@ -176,6 +177,14 @@ async def _nothing_new(ctx: ScoutContext) -> str | None:
     return f"Nothing new ({len(ctx.candidates)} candidates, all already recorded)."
 
 
+async def _links(ctx: ScoutContext) -> dict[str, Any]:
+    before = [c.sources for c in ctx.fresh]
+    for candidate, sources in zip(ctx.fresh, await links.clean_sources(before), strict=True):
+        candidate.sources = sources
+    fewer = sum(map(len, before)) - sum(len(c.sources) for c in ctx.fresh)
+    return {"detail": f"{fewer} dead or repeated"}
+
+
 async def _repo_check(ctx: ScoutContext) -> dict[str, Any]:
     flagged = 0
     for c in ctx.fresh:
@@ -227,8 +236,10 @@ def _clean(item: Kept) -> dict[str, Any]:
 
 
 async def _store(ctx: ScoutContext) -> dict[str, Any]:
+    checked = {url for candidate in ctx.fresh for url in candidate.sources}
     for kept in ctx.kept[: ctx.max_ideas]:
         item = _clean(kept)
+        item["sources"] = [url for url in item["sources"] if url in checked]
         if len(item["title"]) < 3 or await store.find_duplicate(item["title"]):
             continue
         ctx.added.append(await store.create_item(type_="idea", source="scout", **item))
@@ -262,6 +273,7 @@ SPEC = AgentSpec(
         Step("research", "model", _research),
         Step("dedupe", "code", _dedupe),
         Step("nothing new", "gate", _nothing_new),
+        Step("links", "code", _links),
         Step("repo check", "code", _repo_check),
         Step("judge", "model", _judge),
         Step("store", "code", _store),

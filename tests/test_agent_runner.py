@@ -253,6 +253,39 @@ async def test_repo_check_flags_ideas_that_may_exist(monkeypatch):
     assert record["detail"] == "1 of 2 may already exist"
 
 
+async def test_scout_drops_dead_sources_and_ones_the_judge_adds(monkeypatch):
+    created = []
+
+    async def clean_sources(lists):
+        assert lists == [["https://a.example/", "https://gone.example/"], []]
+        return [["https://a.example/"], []]
+
+    async def find_duplicate(title):
+        return None
+
+    async def create_item(**kwargs):
+        created.append(kwargs)
+        return {"id": 1, **kwargs}
+
+    monkeypatch.setattr(scout.links, "clean_sources", clean_sources)
+    monkeypatch.setattr(scout.store, "find_duplicate", find_duplicate)
+    monkeypatch.setattr(scout.store, "create_item", create_item)
+    ctx = _ctx(fresh=[scout.Candidate(title="One", sources=["https://a.example/",
+                                                            "https://gone.example/"]),
+                      scout.Candidate(title="Two")])
+    await scout._links(ctx)
+    assert ctx.fresh[0].sources == ["https://a.example/"]
+    ctx.kept = [scout.Kept(title="One", sources=["https://made-up.example/",
+                                                 "https://a.example/"])]
+    await scout._store(ctx)
+    assert created[0]["sources"] == ["https://a.example/"]
+
+
+def test_scout_checks_links_before_the_judge():
+    names = [step.name for step in scout.SPEC.steps]
+    assert names.index("links") < names.index("judge")
+
+
 async def test_store_caps_and_skips_duplicates(monkeypatch):
     created = []
 
