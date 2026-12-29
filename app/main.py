@@ -47,6 +47,7 @@ from app.routers import (
     learning,
     memory,
     notes,
+    phone,
     procedures,
     record,
     sessions,
@@ -172,6 +173,9 @@ app.include_router(
 )
 app.include_router(
     notes.router, prefix="/notes", tags=["notes"], dependencies=[Depends(verify_api_key)]
+)
+app.include_router(
+    phone.router, prefix="/phone", tags=["phone"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
     think.router, prefix="/think", tags=["think"], dependencies=[Depends(verify_api_key)]

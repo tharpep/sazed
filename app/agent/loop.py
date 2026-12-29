@@ -63,6 +63,7 @@ _CONFIRMATION_PROMPT = (
 )
 
 
+CONFIRMED = "Confirmed. "
 _ASKED_ELSEWHERE = "Not run. That was asked on another device, so I cancelled it. Ask again here."
 
 
@@ -136,7 +137,7 @@ async def _handle_pending_actions(
         logger.info(f"session {sid}: confirmed pending action '{tool_name}' → {result.status}")
         parts.append(result.content)
 
-    return "Confirmed. " + " | ".join(parts)
+    return CONFIRMED + " | ".join(parts)
 
 
 async def _generate_session_title(pool, sid: uuid.UUID, user_message: str) -> None:
