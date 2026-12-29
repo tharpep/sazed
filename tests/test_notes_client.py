@@ -3,7 +3,7 @@ import pytest
 
 from app.config import settings
 from app.notes import client
-from app.notes.client import NotesError, list_notes, read_image, read_note, topics
+from app.notes.client import NotesError, capture, list_notes, read_image, read_note, topics
 
 
 class FakeClient:
@@ -42,6 +42,7 @@ def fake(monkeypatch):
 
 
 CALLS = [
+    lambda: capture("x", source="iphone"),
     lambda: list_notes(),
     lambda: read_note("a.md"),
     lambda: topics(),
@@ -137,3 +138,10 @@ async def test_connection_error_is_a_503(fake, call):
         503,
         "The notes service could not be reached",
     )
+
+
+async def test_capture_posts_the_text_and_returns_the_path(fake):
+    fc = fake(status=201, json={"path": "inbox/a.md", "captured": "t"})
+    assert await capture("hello", source="iphone") == "inbox/a.md"
+    kwargs = check_request(fc, "post", "/capture")
+    assert kwargs["json"] == {"content": "hello", "source": "iphone"}

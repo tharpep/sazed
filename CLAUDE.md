@@ -175,6 +175,7 @@ app/
     claude_usage.py    — POST /claude-usage/batch (X-Claude-Usage-Key), GET /claude-usage/overview and /sessions
     sessions.py        — POST /sessions/events (hooks), GET /sessions, GET /sessions/{id}
     notes.py           — POST /notes/filer/try (dry run of the notes filer), POST /notes/file, POST /notes/sweep
+    phone.py           — POST /phone/note and /phone/ask for the iPhone Shortcuts: JSON {"text"} in, one plain-text sentence out, errors too; an answer slower than 40 s lands in Chat
     devices.py         — POST /devices/register, GET /devices, POST /devices/{id}/approve, POST /devices/{id}/send, WS /devices/socket (device token)
     record.py          — GET /record/digest, POST /record/lines/{id}/fine, POST /record/lines/{id}/undo
   notes/               — Notes filer: filer.py (file_text), filing.py (Filing, FilerUsage, FilerError), prompt.py, client.py (gateway vault routes, NotesError), service.py (file_note, sweep_once), sweep.py (background sweep), tools.py (chat's notes read tools)
