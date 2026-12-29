@@ -58,9 +58,13 @@ async def read_note(path: str) -> dict:
     return await _call("get", "/note", params={"path": path})
 
 
-async def capture(content: str, source: str) -> str:
-    """Save a new note in the inbox and return its path."""
-    body = await _call("post", "/capture", json={"content": content, "source": source})
+async def capture(content: str, source: str, capture_id: str) -> str:
+    """Save a new note in the inbox and return its path; a repeated id returns the first note's."""
+    body = await _call(
+        "post",
+        "/capture",
+        json={"content": content, "source": source, "capture_id": capture_id},
+    )
     return body["path"]
 
 

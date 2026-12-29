@@ -42,7 +42,7 @@ def fake(monkeypatch):
 
 
 CALLS = [
-    lambda: capture("x", source="iphone"),
+    lambda: capture("x", source="iphone", capture_id="id-12345"),
     lambda: list_notes(),
     lambda: read_note("a.md"),
     lambda: topics(),
@@ -142,6 +142,10 @@ async def test_connection_error_is_a_503(fake, call):
 
 async def test_capture_posts_the_text_and_returns_the_path(fake):
     fc = fake(status=201, json={"path": "inbox/a.md", "captured": "t"})
-    assert await capture("hello", source="iphone") == "inbox/a.md"
+    assert await capture("hello", source="iphone", capture_id="id-12345") == "inbox/a.md"
     kwargs = check_request(fc, "post", "/capture")
-    assert kwargs["json"] == {"content": "hello", "source": "iphone"}
+    assert kwargs["json"] == {
+        "content": "hello",
+        "source": "iphone",
+        "capture_id": "id-12345",
+    }

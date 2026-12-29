@@ -176,6 +176,46 @@ async def test_a_no_cancels_what_every_device_asked(ran):
     assert ran == []
 
 
+@pytest.mark.parametrize(
+    ("status", "says"),
+    [
+        ("success", "Done."),
+        ("held", "That needs your approval first."),
+        ("error", "I tried, but it didn't work."),
+    ],
+)
+@pytest.mark.parametrize("streamed", [True, False])
+async def test_a_confirmed_action_is_spoken_without_its_raw_result(
+    monkeypatch, streamed, status, says
+):
+    pool, saved = FakePool([_asked(DESK, 1), _asked(DESK, 2)]), []
+
+    async def execute_tool(name, tool_input, ctx):
+        return SimpleNamespace(content='{"id": 1}', status=status, error=None, duration_ms=1)
+
+    async def noop(*args, **kwargs):
+        return None
+
+    async def save(_pool, _sid, role, content):
+        saved.append((role, content[0]["text"]))
+
+    async def setup_turn(*args, **kwargs):
+        return [], [], []
+
+    monkeypatch.setattr(loop, "execute_tool", execute_tool)
+    monkeypatch.setattr(loop, "get_pool", lambda: pool)
+    monkeypatch.setattr(loop, "_setup_turn", setup_turn)
+    monkeypatch.setattr(loop, "_save_message", save)
+    monkeypatch.setattr(loop, "_finalize_turn", noop)
+
+    if streamed:
+        async for _ in loop.run_turn_stream(str(SID), "yes", mode="voice", device=DESK):
+            pass
+    else:
+        assert (await loop.run_turn(str(SID), "yes", mode="voice", device=DESK))[1] == says
+    assert saved == [("assistant", says)]
+
+
 class GatedClient:
     """Calls one sensitive tool, then asks for the confirmation."""
 
