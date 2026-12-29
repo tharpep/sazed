@@ -44,7 +44,12 @@ async def _call(
 
 
 async def list_notes(
-    folder: str | None = None, topic: str = "", query: str = "", limit: int = 50, offset: int = 0
+    folder: str | None = None,
+    topic: str = "",
+    query: str = "",
+    limit: int = 50,
+    offset: int = 0,
+    meaning: bool = False,
 ) -> dict:
     params: dict[str, str | int] = {"limit": limit, "offset": offset}
     if folder:
@@ -53,6 +58,8 @@ async def list_notes(
         params["topic"] = topic
     if query:
         params["q"] = query
+    if meaning:
+        params["meaning"] = "true"
     return await _call("get", "/notes", params=params)
 
 
