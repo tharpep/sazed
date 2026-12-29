@@ -18,10 +18,12 @@ Detail = Annotated[str | None, Field(max_length=2000)]
 
 
 def verify_usage_key(request: Request) -> None:
-    if not settings.claude_usage_key:
+    extra = (key.strip() for key in settings.claude_usage_extra_keys.split(","))
+    accepted = [key.encode() for key in (settings.claude_usage_key, *extra) if key]
+    if not accepted:
         raise HTTPException(503, "Claude usage ingest disabled (CLAUDE_USAGE_KEY not set)")
-    key = request.headers.get("X-Claude-Usage-Key") or ""
-    if not hmac.compare_digest(key.encode(), settings.claude_usage_key.encode()):
+    given = (request.headers.get("X-Claude-Usage-Key") or "").encode()
+    if not any([hmac.compare_digest(given, key) for key in accepted]):
         raise HTTPException(401, "Invalid or missing Claude usage key")
 
 

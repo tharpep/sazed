@@ -56,6 +56,7 @@ class Settings(BaseSettings):
 
     worker_key: str = ""
     claude_usage_key: str = ""
+    claude_usage_extra_keys: str = ""
     # Models the worker may run, per agent (allowlist: anything else is refused, no Fable).
     agy_models: list[str] = [
         "gemini-4-hydrogen-high",
