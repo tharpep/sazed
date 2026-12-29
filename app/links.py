@@ -1,5 +1,6 @@
 """Takes links to pages that do not exist out of text and source lists, before Pryce reads them."""
 
+import asyncio
 import json
 import logging
 import re
@@ -19,8 +20,10 @@ WAIT_SECONDS = 24.0
 _ADDRESS = r"https?://(?:[^\s()<>|\"`\\]|\([^\s()<>|\"`\\]*\))++"
 _TOKEN = re.compile(
     rf"""
-      ^[ ]{{0,3}}(?P<fence>`{{3,}}+|~{{3,}}+)[^\n]*\n(?:(?![ ]{{0,3}}(?P=fence)).*(?:\n|\Z))*+
-    | (?<!`)(?P<tick>`++)(?:(?!`)(?:[^\n]|\n(?![ \t]*\n))|(?!(?P=tick)(?!`))`+)++(?P=tick)(?!`)
+      ^[ \t>]*(?:(?:[-*+]|\d{{1,9}}[.)])[ \t]+)?(?P<fence>`{{3,}}+|~{{3,}}+)[^`\n]*\n
+      (?:(?![ \t>]*(?P=fence)[`~]*[ \t]*$).*(?:\n|\Z))*+(?:[ \t>]*(?P=fence).*)?
+    | (?<!`)(?P<tick>`++)
+      (?:(?!`)(?:[^\n]|\n(?![ \t]*\n))|(?!(?P=tick)(?!`))`+){{1,2000}}+(?P=tick)(?!`)
     | !?\[(?P<words>(?:[^\[\]]|\[[^\[\]]{{0,200}}\]){{0,500}}+)\]
       \([ ]?<?(?P<linked>{_ADDRESS})>?(?:[ ]+"[^"\n]{{0,300}}")?[ ]?\)
     | <(?P<angled>https?://[^\s<>]++)>
@@ -29,6 +32,8 @@ _TOKEN = re.compile(
     re.MULTILINE | re.VERBOSE | re.IGNORECASE,
 )
 _BULLET = re.compile(r"[ \t]*[-*+][ \t]+")
+_INDENT = re.compile(r"[ \t]*(?=\S)")
+_UNSAFE = str.maketrans({"(": "%28", ")": "%29", "|": "%7C", "`": "%60", "\\": "%5C"})
 _PLACEHOLDER = re.compile(r"[{}\[\]…]|\.\.\.|[^\x21-\x7e]")
 
 
@@ -61,7 +66,7 @@ def _links(text: str) -> list[_Link]:
             if not _PLACEHOLDER.search(match["bare"]):
                 start = match.start()
                 links.append(_Link(start, start + len(address), address))
-    return [link for link in links if 8 <= len(link.address) <= 2000]
+    return [link for link in links if link.address[-3:] != "://" and len(link.address) <= 2000]
 
 
 async def look_up(addresses: list[str]) -> dict[str, Found]:
@@ -70,37 +75,39 @@ async def look_up(addresses: list[str]) -> dict[str, Found]:
     if not urls:
         return {}
     try:
-        resp = await get_client().post(
-            f"{settings.gateway_url}/links/check",
-            json={"urls": urls},
-            headers={"X-API-Key": settings.gateway_api_key},
-            timeout=WAIT_SECONDS,
-        )
+        async with asyncio.timeout(WAIT_SECONDS):
+            resp = await get_client().post(
+                f"{settings.gateway_url}/links/check",
+                json={"urls": urls},
+                headers={"X-API-Key": settings.gateway_api_key},
+                timeout=WAIT_SECONDS,
+            )
         resp.raise_for_status()
         return {
             link["url"]: Found(link["state"] == "missing", link["leads_to"])
             for link in resp.json()["links"]
         }
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+    except (httpx.HTTPError, TimeoutError, ValueError, KeyError, TypeError):
         logger.warning("Links go out unchecked", exc_info=True)
         return {}
 
 
 def _without(text: str, link: _Link) -> tuple[int, int, str]:
     """The edit that takes a link out: its words stay, and a bullet that was only a link goes."""
-    if link.words is not None and "://" not in link.words:
+    if link.words is not None and not re.fullmatch(_ADDRESS, link.words, re.IGNORECASE):
         return link.start, link.end, f"[{link.words}]" if link.words.isdigit() else link.words
     line = text.rfind("\n", 0, link.start) + 1
-    after = text.find("\n", link.end)
-    end = len(text) if after < 0 else after + 1
+    end = text.find("\n", link.end) + 1 or len(text)
     if _BULLET.fullmatch(text[line : link.start]) and not text[link.end : end].strip():
-        return line, end, ""
+        below = _INDENT.match(text, end)
+        if not below or len(below[0]) <= len(_INDENT.match(text, line)[0]):
+            return line, end, ""
     return link.start, link.end, f"`{link.address}`"
 
 
 def _renamed(text: str, link: _Link, real: str) -> tuple[int, int, str]:
-    real = real.replace("(", "%28").replace(")", "%29")
-    return link.start, link.end, text[link.start : link.end].replace(link.address, real)
+    old = text[link.start : link.end]
+    return link.start, link.end, old.replace(link.address, real.translate(_UNSAFE))
 
 
 def rewrite(text: str, found: dict[str, Found]) -> tuple[str, int]:
@@ -126,7 +133,16 @@ def _is_json(text: str) -> bool:
 
 
 async def clean_answer(text: str) -> str:
-    """A research answer with its links checked, and a last line saying how many went."""
+    """The answer with its links checked, or as it came when anything goes wrong."""
+    try:
+        return await _checked(text)
+    except Exception:
+        logger.exception("An answer's links could not be checked")
+        return text
+
+
+async def _checked(text: str) -> str:
+    """The answer without dead links, and a last line saying how many went."""
     if _is_json(text):
         return text
     text, gone = rewrite(text, await look_up([link.address for link in _links(text)]))

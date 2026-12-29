@@ -1,5 +1,6 @@
 """Links in results: a missing page loses its link, a Google redirect gets its real address."""
 
+import asyncio
 import json
 import time
 import uuid
@@ -32,6 +33,13 @@ FOUND = {GONE: Found(gone=True), GOOGLE: Found(real=REAL), KEPT: Found()}
         (f"Call {GONE}, then stop.", f"Call `{GONE}`, then stop."),
         (f"**{GONE}**", f"**`{GONE}`**"),
         (f"[{GONE}]({GONE})", f"`{GONE}`"),
+        (f"[see https://a.example]({GONE})", "see https://a.example"),
+        (f"[![alt](https://a.example/i.png)]({GONE})", "![alt](https://a.example/i.png)"),
+        (f"- {KEPT}\n- {GONE}\n  A guide", f"- {KEPT}\n- `{GONE}`\n  A guide"),
+        (f"- a\n  - {GONE}\n  - {KEPT}\n", f"- a\n  - {KEPT}\n"),
+        (f"```sh\nls\n```\n\n[x]({GONE})", "```sh\nls\n```\n\nx"),
+        (f"- ```\n  {GONE}\n  ```\n- [x]({GONE})", f"- ```\n  {GONE}\n  ```\n- x"),
+        (f"```ls``` runs\n[x]({GONE})", "```ls``` runs\nx"),
         (f"| {GONE} | {KEPT} |", f"| `{GONE}` | {KEPT} |"),
     ],
 )
@@ -48,6 +56,8 @@ def test_a_missing_page_loses_its_link_and_keeps_its_words(text, expected):
         f"```sh\ncurl {GONE}\n```",
         f"~~~\n{GONE}\n```\n{GONE}\n~~~",
         f"```\n{GONE}",
+        f"1. a\n\n    ```sh\n    curl {GONE}\n\n    curl {GONE}\n    ```",
+        f"> ```\n> {GONE}\n> ```",
         f"{GONE}<305::AID>",
         "[no link] (words) https://",
     ],
@@ -58,7 +68,12 @@ def test_code_and_kept_links_stay_as_they_were(text):
 
 @pytest.mark.parametrize(
     "address",
-    ["https://a.example/{id}", "https://a.example/x...", "https://a.example/…", "https://a.example/é"],
+    [
+        "https://a.example/{id}",
+        "https://a.example/x...",
+        "https://a.example/…",
+        "https://a.example/é",
+    ],
 )
 async def test_a_placeholder_is_not_looked_up(monkeypatch, address):
     asked = answers(monkeypatch, {})
@@ -77,8 +92,8 @@ def test_a_google_redirect_gets_its_real_address():
 
 
 def test_a_real_address_cannot_end_the_link_early():
-    found = {GOOGLE: Found(real="https://r.example/a)b(c")}
-    assert rewrite(f"[x]({GOOGLE})", found)[0] == "[x](https://r.example/a%29b%28c)"
+    found = {GOOGLE: Found(real="https://r.example/a)b(c|d")}
+    assert rewrite(f"[x]({GOOGLE})", found)[0] == "[x](https://r.example/a%29b%28c%7Cd)"
 
 
 def test_the_same_missing_page_counts_once():
@@ -98,8 +113,11 @@ def test_the_same_missing_page_counts_once():
         "https://" * 25_000,
         "[a](https://a.example/ " * 9_000,
         "".join("`" * n + " " for n in range(1, 600)),
+        "".join("`" * n + " " for n in range(1, 360)) + "a" * 130_000,
+        "```\na\n" * 30_000,
+        " " * 200_000,
     ],
-    ids=range(10),
+    ids=range(13),
 )
 def test_hostile_text_is_read_quickly(text):
     started = time.monotonic()
@@ -143,6 +161,38 @@ async def test_only_a_missing_page_loses_its_link(monkeypatch, state):
 
 async def test_an_answer_is_kept_whole_when_the_gateway_fails(monkeypatch):
     answers(monkeypatch, {GONE: ("missing", "")}, status=502)
+    assert await clean_answer(f"[a]({GONE})") == f"[a]({GONE})"
+
+
+async def test_a_bare_scheme_does_not_stop_the_others_being_checked(monkeypatch):
+    asked = answers(monkeypatch, {GONE: ("missing", "")})
+    assert (await clean_answer(f"Use https://, not http://. [a]({GONE})")).startswith("Use")
+    assert asked == [[GONE]]
+
+
+async def test_a_slow_gateway_is_not_waited_for(monkeypatch):
+    async def answer(request):
+        await asyncio.sleep(30)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(links, "get_client", lambda: client)
+    monkeypatch.setattr(links, "WAIT_SECONDS", 0.05)
+    assert await clean_answer(f"[a]({GONE})") == f"[a]({GONE})"
+
+
+def test_the_check_ends_before_the_worker_gives_up():
+    assert links.WAIT_SECONDS < 30
+
+
+async def test_an_answer_that_breaks_the_check_is_kept_whole(monkeypatch):
+    answers(monkeypatch, {})
+    deep = "[" * 100_000
+    assert await clean_answer(deep) == deep
+
+    def broken(text):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(links, "_links", broken)
     assert await clean_answer(f"[a]({GONE})") == f"[a]({GONE})"
 
 
@@ -191,8 +241,8 @@ def finished(monkeypatch):
     monkeypatch.setattr(worker.service, "on_finished", on_finished)
     monkeypatch.setattr(worker.links, "clean_answer", clean)
 
-    async def finish(kind, params, **body):
-        job.update(kind=kind, params=params)
+    async def finish(kind, params, now="running", **body):
+        job.update(kind=kind, params=params, status=now)
         request = worker.FinishRequest(**{"status": "succeeded", "result": "R", **body})
         await worker.finish(job["id"], request)
         return stored[-1]
@@ -208,4 +258,5 @@ async def test_other_results_are_stored_as_they_came(finished):
     assert await finished("research", {"timeout_s": 900}) == "R"
     assert await finished("second_opinion", {}) == "R"
     assert await finished("research", {"question": "Q"}, status="failed", error="x") == "R"
+    assert await finished("research", {"question": "Q"}, now="cancelled") == "R"
     assert not service.is_research_answer({"kind": "research", "params": None})
