@@ -3,7 +3,17 @@ import pytest
 
 from app.config import settings
 from app.notes import client
-from app.notes.client import NotesError, capture, list_notes, read_image, read_note, topics
+from app.notes.client import (
+    NotesError,
+    capture,
+    links_due,
+    list_notes,
+    open_link,
+    put_link,
+    read_image,
+    read_note,
+    topics,
+)
 
 
 class FakeClient:
@@ -46,6 +56,9 @@ CALLS = [
     lambda: list_notes(),
     lambda: read_note("a.md"),
     lambda: topics(),
+    lambda: links_due(5),
+    lambda: open_link("https://a.example/", True),
+    lambda: put_link("https://a.example/", {"state": "blocked"}),
     lambda: read_image("attachments/2026-12/abc12345-1.webp"),
 ]
 
@@ -82,6 +95,26 @@ async def test_read_note(fake):
     fc = fake(json=note)
     assert await read_note("a.md") == note
     assert check_request(fc, "get", "/note")["params"] == {"path": "a.md"}
+
+
+async def test_a_link_is_opened_by_the_gateway_with_time_for_a_slow_page(fake):
+    fc = fake(json={"state": "ok"})
+    assert await open_link("https://a.example/", False) == {"state": "ok"}
+    _, url, kwargs = fc.calls[0]
+    assert url == "http://gw/links/open"
+    assert (kwargs["json"], kwargs["timeout"]) == (
+        {"url": "https://a.example/", "picture": False},
+        75.0,
+    )
+
+
+async def test_due_links_and_what_they_say_go_through_the_notes_service(fake):
+    fc = fake(json={"links": [{"url": "u", "picture": True}], "total": 1})
+    assert await links_due(5) == [{"url": "u", "picture": True}]
+    assert check_request(fc, "get", "/links/due")["params"] == {"limit": 5}
+    fc = fake(json={"state": "ok"})
+    await put_link("u", {"state": "ok", "title": "T"})
+    assert check_request(fc, "post", "/links")["json"] == {"url": "u", "state": "ok", "title": "T"}
 
 
 async def test_topics_keeps_order_and_unfiled(fake):
@@ -140,9 +173,12 @@ async def test_connection_error_is_a_503(fake, call):
     )
 
 
-async def test_capture_posts_the_text_and_returns_the_path(fake):
+async def test_capture_posts_the_text_and_returns_the_answer(fake):
     fc = fake(status=201, json={"path": "inbox/a.md", "captured": "t"})
-    assert await capture("hello", source="iphone", capture_id="id-12345") == "inbox/a.md"
+    assert await capture("hello", source="iphone", capture_id="id-12345") == {
+        "path": "inbox/a.md",
+        "captured": "t",
+    }
     kwargs = check_request(fc, "post", "/capture")
     assert kwargs["json"] == {
         "content": "hello",

@@ -38,7 +38,10 @@ def _cut(value: Any, limit: int) -> Any:
 def _brief(note: dict[str, Any]) -> dict[str, Any]:
     out = {k: _cut(note.get(k), _FIELD_CHARS) for k in ("path", "title", "topic", "time")}
     out["excerpt"] = _cut(note.get("excerpt"), _EXCERPT_CHARS)
-    if note.get("match"):
+    # Never pass `match` on here: it is the page author's text, not Pryce's.
+    if note.get("from_page"):
+        out["matched_on"] = "the words of a page this note links to"
+    elif note.get("match"):
         out["match"] = _cut(note["match"], _MATCH_CHARS)
     return out
 

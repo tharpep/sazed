@@ -12,6 +12,18 @@ def _reset_task(monkeypatch):
     monkeypatch.setattr(sweep, "_task", None)
 
 
+@pytest.fixture(autouse=True)
+def looks(monkeypatch):
+    made = []
+
+    async def look_at_links():
+        made.append(1)
+        return 1
+
+    monkeypatch.setattr(sweep, "look_at_links", look_at_links)
+    return made
+
+
 @pytest.fixture
 def created(monkeypatch):
     tasks = []
@@ -86,7 +98,7 @@ async def test_the_sleep_is_at_least_a_minute(monkeypatch):
     assert sleeps == [60, 60]
 
 
-async def test_a_failed_sweep_does_not_end_the_loop(monkeypatch):
+async def test_a_failed_sweep_does_not_end_the_loop(monkeypatch, looks):
     monkeypatch.setattr(sweep.settings, "notes_sweep_seconds", 300)
     calls = []
 
@@ -99,4 +111,22 @@ async def test_a_failed_sweep_does_not_end_the_loop(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await sweep._loop()
     assert calls == [1]
+    assert len(sleeps) == 2
+    assert looks == [1]
+
+
+async def test_links_that_cannot_be_opened_do_not_end_the_loop(monkeypatch):
+    monkeypatch.setattr(sweep.settings, "notes_sweep_seconds", 300)
+
+    async def fake_sweep_once():
+        return {"seen": 0, "filed": [], "waiting": 0, "failed": 0}
+
+    async def broken():
+        raise RuntimeError("gateway down")
+
+    monkeypatch.setattr(sweep, "sweep_once", fake_sweep_once)
+    monkeypatch.setattr(sweep, "look_at_links", broken)
+    sleeps = _one_turn(monkeypatch)
+    with pytest.raises(asyncio.CancelledError):
+        await sweep._loop()
     assert len(sleeps) == 2

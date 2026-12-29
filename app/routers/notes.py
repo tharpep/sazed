@@ -1,11 +1,12 @@
 import anthropic
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.notes.client import NotesError
 from app.notes.filer import file_text
 from app.notes.filing import FilerError, NothingToFile
+from app.notes.links import look_soon
 from app.notes.projects import project_topics
 from app.notes.service import FilingHeld, file_note, sweep_once
 
@@ -72,7 +73,9 @@ async def try_filer(body: TryBody) -> TryOut:
 
 
 @router.post("/file")
-async def file_one(body: FileBody) -> dict:
+async def file_one(body: FileBody, background: BackgroundTasks) -> dict:
+    """File one note, then open its links: the console calls this after each save."""
+    background.add_task(look_soon)
     try:
         return await file_note(body.path)
     except FilingHeld as exc:
