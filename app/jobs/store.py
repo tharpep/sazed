@@ -139,6 +139,25 @@ async def get_recent_events(job_id: uuid.UUID, limit: int = 200) -> list[dict[st
     return [_row(r) for r in reversed(rows)]
 
 
+async def finished_tool_steps(job_id: uuid.UUID) -> list[dict[str, Any]]:
+    """The events of every tool call that ended, for this job and the ones it follows."""
+    rows = await get_pool().fetch(
+        """
+        WITH RECURSIVE line AS (
+            SELECT id, parent_id FROM jobs WHERE id = $1
+            UNION
+            SELECT j.id, j.parent_id FROM jobs j JOIN line ON j.id = line.parent_id
+        )
+        SELECT e.event FROM job_events e JOIN line ON e.job_id = line.id
+        WHERE e.event->'step_update'->>'step_type' = 'tool'
+          AND e.event->'step_update'->>'state' = 'DONE'
+        ORDER BY e.id
+        """,
+        job_id,
+    )
+    return [_row(r)["event"] for r in rows]
+
+
 async def event_times_since(job_ids: list[uuid.UUID], since: datetime) -> list[Any]:
     """The `(job_id, at)` of every event of these jobs from `since` on, in one query."""
     rows = await get_pool().fetch(

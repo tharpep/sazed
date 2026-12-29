@@ -224,7 +224,7 @@ async def test_source_lists_lose_missing_pages_and_repeats(monkeypatch):
 def finished(monkeypatch):
     """The results the finish route stored for a job of the given kind and params."""
     stored = []
-    job = {"id": uuid.uuid4(), "status": "running", "profile": "research", "meta": {}}
+    job = {"id": uuid.uuid4(), "status": "running", "agent": "claude", "profile": "research"}
 
     async def get_job(job_id):
         return job

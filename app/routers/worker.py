@@ -191,7 +191,7 @@ async def finish(job_id: uuid.UUID, body: FinishRequest):
                     meta["pr_review_error"] = str(e)
         elif current and current["status"] == "running" and service.is_research_answer(current):
             result = await links.clean_answer(result or "")
-            result = service.says_when_no_page_was_opened(result, meta)
+            result = await service.says_when_no_page_was_opened(current, result)
     elif meta.get("stop_reason") in service.PAUSING_STOPS and body.agent_session_id:
         # Stopped, not given up (plans/10 P1.7): a change job pauses, its work so far saved as a
         # draft PR, so resume_job can carry on in the same session and working copy.
