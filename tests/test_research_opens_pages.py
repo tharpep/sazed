@@ -68,8 +68,8 @@ async def test_every_web_job_is_told_to_open_the_pages_it_uses(created, monkeypa
     await scout._research(scout.ScoutContext(run_id="r", max_ideas=2))
 
     scouted = step_run.await_args.kwargs["prompt"]
-    for prompt in (research["prompt"], opinion["prompt"], scouted):
-        assert service.WEB_TOOLS in prompt
+    for prompt, cap in ((research["prompt"], 30), (opinion["prompt"], 20), (scouted, 60)):
+        assert service.web_tools(cap) in prompt
 
 
 @pytest.mark.parametrize(("depth", "cap", "stop"), [("quick", 30, 20), ("deep", 80, 53)])

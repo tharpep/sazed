@@ -47,9 +47,9 @@ def web_tools(max_tool_calls: int | None) -> str:
     if not max_tool_calls:
         return WEB_TOOLS
     return f"""{WEB_TOOLS}
-At {max_tool_calls} tool calls the job is stopped and its answer is lost. Every search, page and
-saved output file you read counts as one. Stop looking by call {max_tool_calls * 2 // 3}: answer
-with what you have by then, and say what you could not check."""
+At {max_tool_calls} tool calls the job is stopped and its answer is lost. Every tool call counts,
+reading a saved output file included. Stop looking by call {max_tool_calls * 2 // 3}: answer with
+what you have by then, and say what you could not check."""
 
 
 _RESEARCH_PROMPT = """You are a research assistant answering a question for Pryce.
