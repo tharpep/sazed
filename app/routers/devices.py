@@ -1,16 +1,34 @@
-"""Devices: the registry over REST and the presence socket each device dials out on."""
+"""Devices: the registry, and what a device does with its own token: its socket and its notes."""
 
 import asyncio
+import logging
 import uuid
-from typing import Any
+from typing import Any, Self
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Request,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from pydantic import BaseModel, Field, model_validator
 
 from app.devices import live, service, store
+from app.notes import client as notes
+from app.notes.saved import file_then_look, first_saved
 
 router = APIRouter()
-socket_router = APIRouter()
+token_router = APIRouter()
+logger = logging.getLogger(__name__)
+
+NOTE_SOURCE = "pc"
+NOTE_URL_MAX = 8000
+NOTE_PICTURE_MAX = 7_000_000
+NOTES_REFUSED = frozenset({400, 409, 413, 422})
+LINK_ENDS = ("<", ">", "![")
 
 
 class RegisterIn(BaseModel):
@@ -53,6 +71,56 @@ async def send(device_id: uuid.UUID, body: SendIn) -> dict[str, Any]:
         )
     except service.SendError as e:
         raise HTTPException(e.status, e.detail) from None
+
+
+async def approved_device(request: Request) -> dict[str, Any]:
+    token = service.bearer_token(request.headers.get("authorization"))
+    device = await store.by_token_hash(service.hash_token(token)) if token else None
+    if device is None:
+        raise HTTPException(401, "Unknown device")
+    if device["approved_at"] is None:
+        raise HTTPException(403, "Device is not approved")
+    return device
+
+
+class NoteIn(BaseModel):
+    capture_id: uuid.UUID
+    url: str | None = None
+    picture: str | None = Field(None, min_length=1, max_length=NOTE_PICTURE_MAX)
+
+    @model_validator(mode="after")
+    def _one_thing(self) -> Self:
+        if (self.url is None) == (self.picture is None):
+            raise ValueError("send url or picture, one of them")
+        if self.url is not None:
+            if any(c.isspace() for c in self.url) or any(end in self.url for end in LINK_ENDS):
+                raise ValueError("url is not one link")
+            if problem := service.url_problem(self.url, NOTE_URL_MAX):
+                raise ValueError(problem)
+        return self
+
+
+class NoteOut(BaseModel):
+    path: str
+    first_saved: str | None = None
+
+
+@token_router.post("/note", status_code=201, dependencies=[Depends(approved_device)])
+async def save_note(body: NoteIn, background: BackgroundTasks) -> NoteOut:
+    """Add a link or a picture to Notes; a 5xx is worth sending again with the same capture_id."""
+    capture_id = str(body.capture_id)
+    try:
+        content = body.url or f"![](/{await notes.attach(body.picture or '', capture_id)})"
+        saved = await notes.capture(content, source=NOTE_SOURCE, capture_id=capture_id)
+    except notes.NotesError as exc:
+        logger.warning("A device's note was not saved: %s %s", exc.status, exc.detail)
+        if exc.status in NOTES_REFUSED:
+            raise HTTPException(422, "Notes refused it") from exc
+        raise HTTPException(503, "Notes could not be reached") from exc
+    if saved.get("repeat"):
+        return NoteOut(path=saved["path"], first_saved=first_saved(saved))
+    background.add_task(file_then_look, saved["path"])
+    return NoteOut(path=saved["path"])
 
 
 async def _receive(websocket: WebSocket, timeout: float) -> dict[str, Any] | None:
@@ -135,7 +203,7 @@ async def _loop(
                 future.exception()
 
 
-@socket_router.websocket("/socket")
+@token_router.websocket("/socket")
 async def device_socket(websocket: WebSocket) -> None:
     token = service.bearer_token(websocket.headers.get("authorization"))
     device = await store.by_token_hash(service.hash_token(token)) if token else None

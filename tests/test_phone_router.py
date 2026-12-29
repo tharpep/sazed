@@ -10,6 +10,7 @@ from app.agent import writer
 from app.agent.loop import CONFIRMED
 from app.automations.models import DEFAULT_TIMEZONE
 from app.main import app as whole_app
+from app.notes import saved as saved_notes
 from app.notes.client import NotesError
 from app.routers import phone
 
@@ -51,8 +52,8 @@ def notes(monkeypatch):
         seen["looks"] += 1
 
     monkeypatch.setattr(phone.client, "capture", capture)
-    monkeypatch.setattr(phone, "file_note", file_note)
-    monkeypatch.setattr(phone, "look_soon", look_soon)
+    monkeypatch.setattr(saved_notes, "file_note", file_note)
+    monkeypatch.setattr(saved_notes, "look_soon", look_soon)
     return seen
 
 
@@ -106,7 +107,7 @@ def test_a_link_saved_before_says_when_and_where(client, notes, monkeypatch, cap
         def now(cls, tz=None):
             return cls(2026, 12, 28, tzinfo=tz)
 
-    monkeypatch.setattr(phone, "datetime", Clock)
+    monkeypatch.setattr(saved_notes, "datetime", Clock)
     notes["answers"] = [{**SAVED, "captured": captured, "topic": topic, "repeat": True}]
     resp = client.post("/note", json={"text": "https://example.com"})
     assert (resp.status_code, resp.text) == (200, f"You already saved this on {said}")
@@ -122,7 +123,7 @@ def test_a_failed_filing_still_says_saved(client, notes, monkeypatch):
     async def broken(path):
         raise RuntimeError("model down")
 
-    monkeypatch.setattr(phone, "file_note", broken)
+    monkeypatch.setattr(saved_notes, "file_note", broken)
     assert client.post("/note", json={"text": "x"}).text == "Saved to your notes."
 
 

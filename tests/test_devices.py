@@ -143,7 +143,7 @@ def fake(monkeypatch) -> FakeStore:
 @pytest.fixture
 def client(fake) -> TestClient:
     app = FastAPI()
-    app.include_router(router.socket_router, prefix="/devices")
+    app.include_router(router.token_router, prefix="/devices")
     app.include_router(router.router, prefix="/devices")
     return TestClient(app)
 
@@ -228,7 +228,7 @@ def test_approve_unknown_is_404(client):
     assert client.post(f"/devices/{uuid.uuid4()}/approve").status_code == 404
 
 
-def test_main_mounts_the_socket_without_the_api_key_and_the_rest_with_it(monkeypatch):
+def test_main_mounts_only_the_token_routes_without_the_api_key(monkeypatch):
     from app.config import settings
     from app.main import app
 
@@ -247,7 +247,9 @@ def test_main_mounts_the_socket_without_the_api_key_and_the_rest_with_it(monkeyp
         if path.startswith("/devices")
         for method in operations
     }
-    assert mounted == rest
+    assert mounted == rest | {("POST", "/devices/note")}
+    refused = client.post("/devices/note", json={}, headers={"X-API-Key": "secret"})
+    assert (refused.status_code, refused.json()["detail"]) == (401, "Unknown device")
     for method, path in rest:
         resp = client.request(method, path.replace("{device_id}", str(uuid.uuid4())))
         assert resp.status_code == 401, (method, path)

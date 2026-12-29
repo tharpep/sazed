@@ -69,6 +69,12 @@ async def capture(content: str, source: str, capture_id: str) -> dict:
     )
 
 
+async def attach(picture: str, capture_id: str, n: int = 1) -> str:
+    """Store one base64 picture for a note about to be captured, and return its path."""
+    body = {"capture_id": capture_id, "n": n, "data": picture}
+    return (await _call("post", "/attachments", json=body))["path"]
+
+
 async def links_due(limit: int) -> list[dict]:
     """The saved links to open now, each with whether its picture is still wanted."""
     return (await _call("get", "/links/due", params={"limit": limit}))["links"]
