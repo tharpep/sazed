@@ -168,7 +168,7 @@ def pushes(monkeypatch) -> list[tuple]:
 @pytest.fixture
 def client(fake) -> TestClient:
     app = FastAPI()
-    app.include_router(router.socket_router, prefix="/devices")
+    app.include_router(router.token_router, prefix="/devices")
     app.include_router(router.router, prefix="/devices")
     return TestClient(app)
 

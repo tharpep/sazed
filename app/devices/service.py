@@ -174,9 +174,9 @@ class SendError(Exception):
         self.detail = detail
 
 
-def url_problem(url: str) -> str | None:
-    if len(url) > URL_MAX:
-        return f"url is longer than {URL_MAX} characters"
+def url_problem(url: str, longest: int = URL_MAX) -> str | None:
+    if len(url) > longest:
+        return f"url is longer than {longest} characters"
     try:
         parts = urlsplit(url)
         hostname = parts.hostname

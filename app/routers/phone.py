@@ -3,8 +3,6 @@
 import asyncio
 import logging
 import uuid
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import PlainTextResponse
@@ -15,8 +13,7 @@ from app.agent.loop import CONFIRMED, run_turn
 from app.automations.models import DEFAULT_TIMEZONE
 from app.notes import client
 from app.notes.client import NotesError
-from app.notes.links import look_soon
-from app.notes.service import file_note
+from app.notes.saved import file_then_look, first_saved
 
 router = APIRouter(default_response_class=PlainTextResponse)
 logger = logging.getLogger(__name__)
@@ -52,23 +49,6 @@ async def _sent_text(request: Request) -> str:
     return text.strip() if isinstance(text, str) else ""
 
 
-async def _file(path: str) -> None:
-    try:
-        await file_note(path)
-    except Exception:
-        logger.warning("A phone note stays in the inbox for the sweep", exc_info=True)
-    look_soon()
-
-
-def _saved_before(first: dict) -> str:
-    """Says when, and under which topic, a link was first saved."""
-    zone = ZoneInfo(DEFAULT_TIMEZONE)
-    when = datetime.fromisoformat(first["captured"]).astimezone(zone)
-    year = f", {when.year}" if when.year != datetime.now(zone).year else ""
-    under = f", under {first['topic']}" if first.get("topic") else ""
-    return f"You already saved this on {when:%B} {when.day}{year}{under}."
-
-
 @router.post("/note")
 async def save_note(request: Request, background: BackgroundTasks) -> PlainTextResponse:
     text = await _sent_text(request)
@@ -91,8 +71,8 @@ async def save_note(request: Request, background: BackgroundTasks) -> PlainTextR
             logger.exception("A phone note was not confirmed")
         else:
             if saved.get("repeat"):
-                return _say(_saved_before(saved))
-            background.add_task(_file, saved["path"])
+                return _say(f"You already saved this on {first_saved(saved)}.")
+            background.add_task(file_then_look, saved["path"])
             return _say("Saved to your notes.")
         unsure = True
     return _say("I couldn't confirm that was saved. Check your notes before sending it again.", 502)
