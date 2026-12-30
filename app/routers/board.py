@@ -1,9 +1,12 @@
 """The board (plans/13): every card in one read, plus the projects and workstreams above them."""
 
 import uuid
+from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.board import actions, command, dispatch, live, plan_map, plans, projects, service
@@ -33,6 +36,7 @@ class ProjectUpdate(BaseModel):
     repos: list[str] | None = Field(None, max_length=10)
     plan: str | None = Field(None, max_length=200)
     latest_update: str | None = Field(None, max_length=1200)
+    note_seen: datetime | None = None
 
 
 class WorkstreamCreate(BaseModel):
@@ -61,6 +65,11 @@ def _fields(body: BaseModel) -> dict:
 def _error(e: projects.ProjectError) -> HTTPException:
     missing = str(e).startswith("no ")
     return HTTPException(404 if missing else 422, str(e))
+
+
+def stale_note(e: projects.StaleNote) -> JSONResponse:
+    newer = {"detail": str(e), "latest_update": e.text, "latest_update_at": e.at}
+    return JSONResponse(jsonable_encoder(newer), status_code=409)
 
 
 @router.get("")
@@ -97,8 +106,13 @@ async def get_project(slug: str, v2: ShapeV2):
 
 @router.patch("/projects/{slug}")
 async def update_project(slug: str, body: ProjectUpdate):
+    fields = body.model_dump(exclude_none=True, exclude={"note_seen"})
+    if not fields:
+        raise HTTPException(422, "Nothing to update")
     try:
-        return await projects.update_project(slug, **_fields(body))
+        return await projects.update_project(slug, note_seen=body.note_seen, **fields)
+    except projects.StaleNote as e:
+        return stale_note(e)
     except projects.ProjectError as e:
         raise _error(e) from e
 
