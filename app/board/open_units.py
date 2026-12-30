@@ -88,6 +88,7 @@ def work_units(
         if w["kind"] == "job":
             started = datetime.fromtimestamp(now.timestamp() - w["elapsed_s"], UTC)
             times = [e["at"] for e in job_events.get(w["job_id"], [])]
+            last = max(times, default=started)
             yield {
                 "kind": "job",
                 "id": w["job_id"],
@@ -95,7 +96,8 @@ def work_units(
                 "doing": w["steps"][0] if w["steps"] else None,
                 "status": w["status"],
                 "started": started,
-                "last": max(times, default=started),
+                "last": last,
+                "last_step": last,
                 "pulse": pulse(times, now),
                 "has_activity_data": "job_events" not in failed,
             }
@@ -111,6 +113,7 @@ def work_units(
                 "status": "running",
                 "started": started,
                 "last": max(map(moment, times), default=w["heartbeat_at"] or started),
+                "last_step": max(map(moment, times), default=w["heartbeat_at"]),
                 "pulse": pulse(times, now),
                 "has_activity_data": "dispatch_steps" not in failed,
             }
@@ -123,6 +126,7 @@ def work_units(
             "status": "running",
             "started": r["started_at"],
             "last": r["started_at"],
+            "last_step": None,
             "pulse": [0] * PULSE_BUCKETS,
             "has_activity_data": False,
         }
@@ -158,8 +162,8 @@ def _source(
         return "hooks" if hooked else None
     if _ended(report, ended_at):
         return None
-    listed_at = report["device_heard_at" if report["open"] else "heard_at"]
-    ahead = view is not None and view["last_heard_at"] > listed_at + REPORT_SLACK
+    seen_at = report["device_heard_at" if report["open"] else "closed_at"]
+    ahead = view is not None and view["last_heard_at"] > seen_at + REPORT_SLACK
     if report["open"] and (now - report["device_heard_at"] <= REPORT_SLACK or not ahead):
         return "report"
     return "hooks" if ahead and hooked else None
@@ -272,7 +276,7 @@ def build(
                 )
             )
     for w in work_units(command, job_events, dispatch_steps, automation_runs, now, failed):
-        last = None if w["kind"] == "automation" else w["last"]
+        last = w["last_step"]
         if w["kind"] == "job" and job_last is not None:
             last = job_last.get(w["id"], w["started"])
         rows.append(

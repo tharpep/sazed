@@ -13,5 +13,6 @@ CREATE TABLE IF NOT EXISTS open_sessions (
     started_at   TIMESTAMPTZ,
     since        TIMESTAMPTZ,
     heard_at     TIMESTAMPTZ NOT NULL,
-    open         BOOLEAN NOT NULL
+    open         BOOLEAN NOT NULL,
+    closed_at    TIMESTAMPTZ            -- the frame that first left it out; NULL while open
 );

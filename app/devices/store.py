@@ -103,7 +103,8 @@ _UPSERT_OPEN = """
         started_at = EXCLUDED.started_at,
         since = CASE WHEN o.status <> EXCLUDED.status OR NOT o.open THEN NOW() ELSE o.since END,
         heard_at = NOW(),
-        open = TRUE
+        open = TRUE,
+        closed_at = NULL
 """
 
 
@@ -136,7 +137,7 @@ async def set_open_sessions(
             ],
         )
         await conn.execute(
-            "UPDATE open_sessions SET open = FALSE"
+            "UPDATE open_sessions SET open = FALSE, closed_at = NOW()"
             " WHERE device_id = $1 AND open AND session_id <> ALL($2::text[])",
             device_id,
             [r["id"] for r in rows],

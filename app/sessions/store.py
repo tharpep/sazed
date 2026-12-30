@@ -213,7 +213,8 @@ async def open_reports(hours: int) -> list[dict[str, Any]]:
     rows = await get_pool().fetch(
         """
         SELECT o.session_id, o.device_id, o.name, o.status, o.waiting_for, o.started_at, o.since,
-               o.heard_at, o.open, d.name AS device_name, d.sessions_at AS device_heard_at
+               o.heard_at, o.open, o.closed_at, d.name AS device_name,
+               d.sessions_at AS device_heard_at
         FROM open_sessions o
         JOIN devices d ON d.id = o.device_id
         WHERE o.heard_at > NOW() - make_interval(hours => $1)
