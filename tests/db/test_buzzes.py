@@ -995,7 +995,7 @@ async def test_one_waiting_is_sent_as_itself(api, db, clock, gateway, morning):
     assert (sent["buzz_id"], sent["kind"]) == (buzz_id, "run_failed")
     assert (sent["title"], sent["message"]) == ("Brief failed", "boom")
     assert sent["refs"]["automation"] == "1"
-    assert _url_of(sent) == url or _url_of(sent).endswith(f"/buzzes/{buzz_id}/go")
+    assert _url_of(sent) == f"/api/buzzes/{buzz_id}/go"
     row = await _row(db, buzz_id)
     assert (row["state"], row["buzzed_at"], row["at"]) == ("buzzed", SEVEN, NIGHT)
 
@@ -1031,9 +1031,26 @@ async def test_several_waiting_go_as_one_message(api, db, clock, gateway, mornin
     [sent] = gateway.phone
     assert sent["title"] == "2 things from the night"
     assert sorted(sent["message"].splitlines()) == ["App down", "Brief failed"]
-    assert _url_of(sent).endswith("?page=system.buzzes")
     assert sent["buzz_id"] in ids
+    assert _url_of(sent) == f"/api/buzzes/{sent['buzz_id']}/go?all=1"
     assert [(r["state"], r["buzzed_at"]) for r in await _rows(db)] == [("buzzed", SEVEN)] * 2
+
+
+async def test_opening_the_morning_message_opens_every_one_in_it(api, db, clock, gateway, morning):
+    clock.at = datetime(2026, 12, 28, 14, 0, tzinfo=NY)
+    other = (await _decide(api, clock, title="Earlier"))["id"]
+    clock.at = NIGHT
+    for kind in ("merge_call", "deploy_failed"):
+        await _decide(api, clock, kind, [f"{kind}:a"])
+    await _at_seven(clock, morning)
+
+    buzz_id = gateway.phone[-1]["buzz_id"]
+    response = await api.get(f"/buzzes/{buzz_id}/go", params={"all": 1})
+
+    assert (response.status_code, response.headers["location"]) == (302, "/?page=system.buzzes")
+    opened = {str(r["id"]): r["opened_at"] is not None for r in await _rows(db)}
+    assert opened.pop(other) is False
+    assert list(opened.values()) == [True, True]
 
 
 async def test_a_long_night_fits_the_gateways_1024_characters(api, db, clock, gateway, morning):
