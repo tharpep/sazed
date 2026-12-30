@@ -37,7 +37,7 @@ class Unknown(Exception):
 
 
 class Refused(Exception):
-    """This buzz can't be corrected or undone."""
+    """This buzz can't be corrected or undone, or is no longer what the page showed."""
 
 
 def now() -> datetime:
@@ -89,7 +89,9 @@ async def decide(
         changed_at = changed[kind_id]["changed_at"] if kind_id in changed else None
         row = await store.last_incident(conn, kind_id, notice.subjects)
         last = rule.Incident(**dict(row)) if row else None
-        buzzed = await store.newest_buzzed(conn, kind_id, changed_at, rule.MUTE_AFTER)
+        buzzed = await store.newest_buzzed(
+            conn, kind_id, changed_at, at - rule.LOOKED, rule.MUTE_AFTER
+        )
         left_alone = takewhile(lambda r: not r["dealt_with"], buzzed)
         verdict = rule.decide(kind, notice, last, len(list(left_alone)), _local(at))
         if verdict.mute:
@@ -155,12 +157,22 @@ async def _one(buzz_id: uuid.UUID) -> AsyncIterator[tuple[Connection, Record]]:
 
 
 async def unsent(buzz_id: uuid.UUID) -> bool:
-    """Remove a buzz the gateway could not send, so that asking again answers afresh."""
+    """Keep a buzz the gateway could not send, to send it from here; False if it won't be sent."""
     async with _one(buzz_id) as (conn, row):
-        if row["state"] != "buzzed" or row["opened_at"] is not None:
-            return False
-        await store.delete(conn, buzz_id)
-        return True
+        if row["state"] == "buzzed" and row["opened_at"] is None:
+            if row["cleared_at"] is not None:
+                await store.take_back(conn, buzz_id, "held", rule.FIXED_UNSENT)
+                return False
+            await store.take_back(conn, buzz_id, "waiting", rule.UNREACHED)
+            return True
+        return row["state"] == "waiting"
+
+
+async def opened(buzz_id: uuid.UUID) -> None:
+    """Mark it opened from the page."""
+    if await store.find(buzz_id) is None:
+        raise Unknown
+    await store.mark_opened(buzz_id, now())
 
 
 async def go(buzz_id: uuid.UUID, whole_message: bool) -> str:
@@ -178,33 +190,36 @@ async def go(buzz_id: uuid.UUID, whole_message: bool) -> str:
 def _can_correct(row: Record, at: datetime) -> bool:
     if row["state"] == "waiting":
         return row["seen_at"] is None or _local(at) < rule.quiet_ends(_local(row["at"]))
-    return row["why"] not in (rule.SEEN, rule.FIXED)
+    return row["why"] not in (rule.SEEN, rule.FIXED, rule.FIXED_UNSENT)
 
 
-def _view(row: Record, at: datetime) -> dict[str, Any]:
+def _view(row: Record, kind: KindState, at: datetime) -> dict[str, Any]:
     refs = json.loads(row["refs"])
     opens = next((f"{screen}:{refs[ref]}" for ref, screen in _OPENS if refs.get(ref)), None)
     correction = json.loads(row["correction"]) if row["correction"] else None
+    off = row["state"] == "waiting" and not kind.on
     return {
         "id": str(row["id"]),
-        "at": _local(row["last_at"]),
+        "at": _local(row["buzzed_at"] or row["last_at"]),
         "title": row["title"],
-        "why": row["why"],
+        "why": rule.held_off(kind) if off else row["why"],
         "kind": row["kind"],
         "times": row["times"],
-        "state": row["state"],
+        "state": "held" if off else row["state"],
         "open": opens,
         "url": f"/api/buzzes/{row['id']}/go" if row["url"] else None,
         "message": row["message"],
         "corrected": correction["sentence"] if correction else None,
-        "can_correct": _can_correct(row, at),
+        "can_correct": not off and _can_correct(row, at),
     }
 
 
 async def week() -> dict[str, Any]:
     at = now()
     changed = await store.changed_kinds()
-    views = [_view(row, at) for row in await store.since(at - LISTED)]
+    rows = await store.since(at - LISTED)
+    views = [_view(row, _state(row["kind"], changed), at) for row in rows]
+    views.sort(key=lambda v: v["at"], reverse=True)
     lists = {s: [v for v in views if v["state"] == s] for s in ("waiting", "buzzed", "held")}
     lists["held"].sort(key=lambda v: _state(v["kind"], changed).group != "broke")
     states = [_state(kind_id, changed) for kind_id in KINDS]
@@ -242,11 +257,11 @@ async def change_kind(kind_id: str, changes: dict[str, Any]) -> None:
         await _set_kind(conn, kind, at)
 
 
-async def correct(buzz_id: uuid.UUID) -> None:
+async def correct(buzz_id: uuid.UUID, shown: str | None) -> None:
     """Keep a waiting one from buzzing, hold a buzzed one's kind back, or let a held one's buzz."""
     async with _one(buzz_id) as (conn, row):
         at = now()
-        if row["correction"] or not _can_correct(row, at):
+        if row["correction"] or not _can_correct(row, at) or shown not in (None, row["state"]):
             raise Refused
         if row["state"] == "waiting":
             await store.mark_seen(conn, buzz_id, at, {"sentence": WONT, "waiting": True})
@@ -290,20 +305,26 @@ async def undo(buzz_id: uuid.UUID) -> None:
         await _set_kind(conn, kind, at)
 
 
-async def to_send() -> list[Record]:
-    """What still waits, after holding what was seen and every kind that is now off."""
-    await store.hold_seen(rule.SEEN)
+async def to_send(at: datetime) -> list[Record]:
+    """What may go out now, what broke first; once quiet ends, holds what was seen or turned off."""
     changed = await store.changed_kinds()
+    if rule.is_quiet(at):
+        rows = await store.waiting_to_send()
+        return [r for r in rows if (k := _state(r["kind"], changed)).on and k.at_night]
+    await store.hold_seen(rule.SEEN)
     for kind in (_state(kind_id, changed) for kind_id in changed):
         if not kind.on:
             await store.hold_waiting(kind.id, rule.held_off(kind))
-    return await store.waiting_to_send()
+    rows = await store.waiting_to_send()
+    return sorted(rows, key=lambda r: KINDS[r["kind"]].group != "broke")
 
 
 async def sent(rows: list[Record]) -> None:
     """The gateway took what waited."""
     at = now()
     changed = await store.changed_kinds()
-    for row in rows:
-        why = rule.reason(_state(row["kind"], changed))
-        await store.mark_sent(row["id"], at, f"{why}. Waited from {_local(row['at']):%H:%M}")
+    whys = [
+        f"{rule.reason(_state(row['kind'], changed))}. Waited from {_local(row['at']):%H:%M}"
+        for row in rows
+    ]
+    await store.mark_sent([(row["id"], why) for row, why in zip(rows, whys, strict=True)], at)

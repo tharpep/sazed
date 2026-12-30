@@ -121,6 +121,7 @@ async def _check(job: dict[str, Any]) -> None:
     runs = [r.get("url") for r in ci.get("runs", [])]
     if state == "success":
         await _settle(job, {"ci_state": "success", "ci_runs": runs})
+        await service.clear_failure(job)
         await service.notify_simple(
             "merge_call",
             f"PR #{meta.get('pr_number')} ready · {params['repo'].split('/')[-1]}",

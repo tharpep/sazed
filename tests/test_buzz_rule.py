@@ -41,7 +41,7 @@ KINDS = [
     ("deploy_failed", "A deploy failed", "broke", True, "worse", False, True,
      "Once, until one works again"),
     ("spend_warning", "Spending is high", "broke", True, None, False, False,
-     "Once a day at most"),
+     "Each time it passes a limit"),
     ("bill", "A bill is due", "date", True, None, False, False, "At 09:00 the day before"),
     ("task", "A task is due", "date", True, None, False, False, "At 09:00 on the day"),
     ("job_done", "A job finished", "never", False, None, False, False, "Every time"),
@@ -242,13 +242,13 @@ def test_a_kind_without_a_repeat_rule_buzzes_despite_an_earlier_one(kind_id):
     assert _decide(kind_id, last=_last(NOON - MINUTE))[0] == "buzzed"
 
 
-@pytest.mark.parametrize("ago", [MINUTE, 12 * HOUR, 24 * HOUR - MINUTE])
+@pytest.mark.parametrize("ago", [MINUTE, 12 * HOUR, 18 * HOUR - MINUTE])
 def test_daily_is_held_within_a_day_of_the_last_buzz(ago):
     got = _decide("run_failed", repeats="daily", last=_last(NOON - ago))
     assert got == _held(LAST_DAY)
 
 
-@pytest.mark.parametrize("ago", [24 * HOUR, 72 * HOUR])
+@pytest.mark.parametrize("ago", [18 * HOUR, 72 * HOUR])
 def test_daily_buzzes_again_a_day_after_the_last_buzz(ago):
     got = _decide("run_failed", repeats="daily", last=_last(NOON - ago))
     assert got == _buzzed(BROKE)
@@ -275,8 +275,8 @@ def test_daily_after_a_day_still_waits_at_night():
     assert got == _waiting()
 
 
-def test_a_day_is_24_real_hours_when_the_clocks_go_forward():
-    before = datetime(2027, 3, 13, 12, 0, tzinfo=NY)
+def test_daily_counts_real_hours_when_the_clocks_go_forward():
+    before = datetime(2027, 3, 13, 17, 30, tzinfo=NY)
     after = datetime(2027, 3, 14, 12, 0, tzinfo=NY)
     got = _decide("run_failed", repeats="daily", last=_last(before), now=after)
     assert got == _held(LAST_DAY)

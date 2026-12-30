@@ -138,7 +138,7 @@ async def _execute(
         await store.finish_run(
             run_id, status, output=text[:8000], session_id=session_id, delivered=delivered
         )
-        if status in ("success", "needs_approval"):
+        if status in ("success", "needs_approval", "skipped"):
             await buzzes.cleared(["run_failed"], f"automation:{automation['id']}")
         if status == "needs_approval" and session_id is not None:
             await _settle_held(session_id)

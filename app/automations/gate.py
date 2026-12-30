@@ -104,8 +104,9 @@ async def send_pushover(
     async def send(sent: dict[str, Any]) -> bool:
         return await notices.notify_simple(kind, sent["title"], sent["message"], refs)
 
+    once_approved = "asked" if kind == "routine" else kind
     return await _checked(
-        "send_notification", args, ctx, send, held_args={"kind": kind, "refs": refs}
+        "send_notification", args, ctx, send, held_args={"kind": once_approved, "refs": refs}
     )
 
 

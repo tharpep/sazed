@@ -11,7 +11,8 @@ LOCAL = ZoneInfo("America/New_York")
 QUIET_FROM = 23
 QUIET_UNTIL = 7
 MUTE_AFTER = 3
-DAY = timedelta(hours=24)
+DAILY = timedelta(hours=18)
+LOOKED = timedelta(hours=1)
 
 MUTED = "Muted itself. You left the last 3 alone"
 OFF = "You turned this off"
@@ -23,6 +24,8 @@ LAST_DAY = "It buzzed in the last day"
 QUIET = "Came in while quiet"
 SEEN = "You saw it before 07:00"
 FIXED = "Fixed itself before 07:00"
+FIXED_UNSENT = "Fixed itself before your phone could be reached"
+UNREACHED = "Your phone couldn't be reached. Trying again"
 _REASONS = {
     "needs": "Something needs you",
     "broke": "Something broke",
@@ -102,7 +105,7 @@ def _repeat(kind: KindState, notice: Notice, last: Incident, now: datetime) -> s
             return NO_WORSE
         return STILL_FAILING + last.at.astimezone(now.tzinfo).strftime("%A")
     if kind.repeats == "daily":
-        if last.state == "waiting" or now.astimezone(UTC) - last.buzzed_at.astimezone(UTC) < DAY:
+        if last.state == "waiting" or now.astimezone(UTC) - last.buzzed_at.astimezone(UTC) < DAILY:
             return LAST_DAY
     return None
 

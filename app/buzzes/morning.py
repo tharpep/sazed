@@ -15,30 +15,43 @@ logger = logging.getLogger(__name__)
 
 CHECK_SECONDS = 60
 DATES_HOUR = 9
+MESSAGE_MAX = 300
 
 _task: asyncio.Task | None = None
 
 
+def _listed(titles: list[str]) -> str:
+    """The titles one to a line, ending in how many more there are when they don't fit."""
+    for shown in range(len(titles), 0, -1):
+        more = [f"and {len(titles) - shown} more"] if shown < len(titles) else []
+        text = "\n".join([*titles[:shown], *more])
+        if len(text) <= MESSAGE_MAX:
+            return text
+    return f"{len(titles)} things"
+
+
 async def send_waiting(at: datetime) -> None:
-    """Once quiet is over, send what waited as one message; also drops month-old rows."""
+    """Send what waited as one message once it may buzz; also drops month-old rows."""
     await store.prune(at - service.KEPT)
-    if rule.is_quiet(at):
-        return
-    rows = await service.to_send()
+    rows = await service.to_send(at)
     if not rows:
         return
     first = rows[0]
+    kind = first["kind"]
     go = f"/api/buzzes/{first['id']}/go"
     if len(rows) == 1:
         title, body = first["title"], first["message"]
         refs = {k: v for k, v in json.loads(first["refs"]).items() if k != "url"}
         url = go if first["url"] else None
     else:
-        title = f"{len(rows)} things from the night"
-        body = "\n".join(row["title"] for row in rows)
+        kind = "asked"
+        title = f"{len(rows)} things that waited"
+        if at.hour == rule.QUIET_UNTIL:
+            title = f"{len(rows)} things from the night"
+        body = _listed([row["title"] for row in rows])
         refs = {}
         url = f"{go}?all=1"
-    if await notify_simple(first["kind"], title, body, refs, url=url, buzz_id=str(first["id"])):
+    if await notify_simple(kind, title, body, refs, url=url, buzz_id=str(first["id"])):
         await service.sent(rows)
 
 
@@ -55,6 +68,12 @@ async def _read(path: str) -> Any:
 Due = tuple[NoticeKind, str, str, str]
 
 
+def _amount(bill: dict[str, Any]) -> str:
+    if bill["amount"] is None:
+        return ""
+    return f"{'About ' if bill['variable_amount'] else ''}${bill['amount']:.2f}. "
+
+
 async def _bills(today: date) -> list[Due]:
     """(kind, subject, title, message) for each bill due tomorrow."""
     tomorrow = (today + timedelta(days=1)).isoformat()
@@ -63,9 +82,9 @@ async def _bills(today: date) -> list[Due]:
             "bill",
             f"bill:{b['id']}:{tomorrow}",
             f"{b['name']} is due tomorrow",
-            f"{'About ' if b['variable_amount'] else ''}${b['amount']:.2f}, due {tomorrow}.",
+            f"{_amount(b)}Due {tomorrow}.",
         )
-        for b in await _read("/finance/upcoming")
+        for b in await _read("/finance/upcoming?unpriced=true")
         if b["due_date"] == tomorrow
     ]
 
@@ -96,7 +115,7 @@ async def _send_date(kind: NoticeKind, subject: str, title: str, body: str) -> b
 
 async def send_dates(at: datetime) -> bool:
     """From 09:00, send tomorrow's bills and today's tasks; True when the day needs no more."""
-    if at.hour < DATES_HOUR:
+    if at.hour < DATES_HOUR or rule.is_quiet(at):
         return False
     done = True
     for source in (_bills, _tasks):
@@ -140,3 +159,4 @@ async def start() -> None:
 async def stop() -> None:
     if _task is not None:
         _task.cancel()
+        await asyncio.gather(_task, return_exceptions=True)

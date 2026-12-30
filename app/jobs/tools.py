@@ -85,9 +85,9 @@ async def _wait_or_hand_off(job: dict[str, Any]) -> str:
             {
                 "job_id": str(job["id"]),
                 "status": "running",
-                "note": "Still working. When it finishes or asks a question, Pryce gets a "
-                "Pushover and a note is added to this conversation; job_status fetches the "
-                "result (or the question) when asked.",
+                "note": "Still working. When it finishes, a note is added to this conversation; a "
+                "question or a failure also goes to Pryce's phone. job_status fetches the result "
+                "(or the question) when asked.",
             }
         )
     return _report(done or await store.get_job(job["id"]))

@@ -32,7 +32,7 @@ _TABLE = (
     ("deploy_failed", "A deploy failed", "broke", True, "worse", False, True,
      "Once, until one works again"),
     ("spend_warning", "Spending is high", "broke", True, None, False, False,
-     "Once a day at most"),
+     "Each time it passes a limit"),
     ("bill", "A bill is due", "date", True, None, False, False, "At 09:00 the day before"),
     ("task", "A task is due", "date", True, None, False, False, "At 09:00 on the day"),
     ("job_done", "A job finished", "never", False, None, False, False, "Every time"),

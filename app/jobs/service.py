@@ -7,7 +7,6 @@ import asyncio
 import json
 import logging
 import re
-import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -16,6 +15,7 @@ import httpx
 
 from app import policy
 from app.agent import conversation, writer
+from app.buzzes import service as buzzes
 from app.config import settings
 from app.db import get_pool
 from app.http_client import get_client
@@ -611,9 +611,11 @@ async def resume_job(job_id: uuid.UUID, requested_by: str) -> dict:
     if job["status"] != "paused":
         raise JobError("only a paused job can be resumed")
     reason = ((job.get("meta") or {}).get("pause_reason") or "stopped").replace("_", " ")
-    return await create_follow_up(
+    resumed = await create_follow_up(
         job_id, _RESUME_INSTRUCTION.format(reason=reason), requested_by, approved=True
     )
+    await clear_failure(job)
+    return resumed
 
 
 async def wait_for(job_id: uuid.UUID, seconds: float) -> dict[str, Any] | None:
@@ -685,15 +687,13 @@ def notice_subjects(job: dict[str, Any]) -> list[str]:
     """What a job's notice is about: its pull request when it has one, else the job."""
     number = (job.get("meta") or {}).get("pr_number")
     repo = (job.get("params") or {}).get("repo")
-    return [f"pr:{repo}#{number}"] if number and repo else [f"job:{job['id']}"]
+    return [f"pr:{repo}#{number}".lower()] if number and repo else [f"job:{job['id']}"]
 
 
-FAILURE_WINDOW_S = 15 * 60
-_failure_push_at: float | None = None
-
-
-def _clock() -> float:
-    return time.monotonic()
+async def clear_failure(job: dict[str, Any]) -> None:
+    """What this job is about works again, so its next failure is news."""
+    for subject in notice_subjects(job):
+        await buzzes.cleared(["run_failed"], subject)
 
 
 async def _notify(job: dict[str, Any]) -> bool:
@@ -1005,22 +1005,16 @@ def should_notify(job: dict[str, Any]) -> bool:
 async def on_finished(job: dict[str, Any]) -> None:
     """Everything that follows a job settling (final, or paused on a question); each step fails
     on its own."""
-    global _failure_push_at
     await _save_to_kb(job)
     await learning.record(job)
     if (job.get("requested_by") or "").startswith(store.BAKEOFF_PREFIX):
         # One ping when the last arm settles, instead of one per arm.
         await _notify_bakeoff_done(job["requested_by"].removeprefix(store.BAKEOFF_PREFIX))
         return
+    if job["status"] == "succeeded" and not (job.get("meta") or {}).get("pr_draft"):
+        await clear_failure(job)
     if should_notify(job):
-        if job["status"] not in ("failed", "timed_out"):
-            await _notify(job)
-        elif _failure_push_at is not None and _clock() - _failure_push_at < FAILURE_WINDOW_S:
-            logger.info("Held back the failure push for job %s (one per window)", job["id"])
-        else:
-            previous, _failure_push_at = _failure_push_at, _clock()
-            if not await _notify(job):
-                _failure_push_at = previous
+        await _notify(job)
         _schedule_session_note(job)
 
 

@@ -223,6 +223,7 @@ def test_main_mounts_exactly_the_buzz_routes():
         ("POST", "/buzzes/clear"),
         ("GET", "/buzzes/{id}/go"),
         ("POST", "/buzzes/{id}/unsent"),
+        ("POST", "/buzzes/{id}/opened"),
         ("POST", "/buzzes/{id}/correct"),
         ("DELETE", "/buzzes/{id}/correct"),
         ("PATCH", "/buzzes/kinds/{id}"),
@@ -236,11 +237,13 @@ def test_every_buzz_route_needs_the_api_key(client, store, monkeypatch):
         client.post("/buzzes/decide", json=NOTICE),
         client.post("/buzzes/clear", json={"kinds": ["run_failed"], "subject": "x"}),
         client.get(f"/buzzes/{UNKNOWN}/go", follow_redirects=False),
+        client.post(f"/buzzes/{UNKNOWN}/unsent"),
+        client.post(f"/buzzes/{UNKNOWN}/opened"),
         client.post(f"/buzzes/{UNKNOWN}/correct"),
         client.delete(f"/buzzes/{UNKNOWN}/correct"),
         client.patch("/buzzes/kinds/run_failed", json={"on": False}),
     ]
-    assert [r.status_code for r in refused] == [401] * 7
+    assert [r.status_code for r in refused] == [401] * 9
     assert store.used == []
 
 

@@ -67,19 +67,20 @@ async def last_incident(conn: Connection, kind: str, subjects: list[str]) -> Rec
 
 
 async def newest_buzzed(
-    conn: Connection, kind: str, changed_at: datetime | None, limit: int
+    conn: Connection, kind: str, changed_at: datetime | None, before: datetime, limit: int
 ) -> list[Record]:
     """The last few times this kind reached the phone; what went out at 07:00 together is one."""
     return await conn.fetch(
         "SELECT bool_or(opened_at IS NOT NULL OR cleared_at IS NOT NULL"
         " OR correction IS NOT NULL) AS dealt_with FROM buzzes"
-        " WHERE kind = $1 AND buzzed_at IS NOT NULL"
+        " WHERE kind = $1 AND buzzed_at <= $4"
         " AND ($2::timestamptz IS NULL OR buzzed_at >= $2)"
         " GROUP BY buzzed_at, CASE WHEN at = buzzed_at THEN id END"
         " ORDER BY buzzed_at DESC LIMIT $3",
         kind,
         changed_at,
         limit,
+        before,
     )
 
 
@@ -184,8 +185,13 @@ async def mark_message_opened(buzz_id: uuid.UUID, sent_at: datetime | None, at: 
     )
 
 
-async def delete(conn: Connection, buzz_id: uuid.UUID) -> None:
-    await conn.execute("DELETE FROM buzzes WHERE id = $1", buzz_id)
+async def take_back(conn: Connection, buzz_id: uuid.UUID, state: str, why: str) -> None:
+    await conn.execute(
+        "UPDATE buzzes SET state = $2, buzzed_at = NULL, why = $3 WHERE id = $1",
+        buzz_id,
+        state,
+        why,
+    )
 
 
 async def mark_seen(
@@ -244,13 +250,15 @@ async def waiting_to_send() -> list[Record]:
     )
 
 
-async def mark_sent(buzz_id: uuid.UUID, at: datetime, why: str) -> None:
+async def mark_sent(sent: list[tuple[uuid.UUID, str]], at: datetime) -> None:
+    """All of one message's rows at once, whatever was tapped or cleared while it went out."""
     await get_pool().execute(
-        "UPDATE buzzes SET state = 'buzzed', buzzed_at = $2, why = $3"
-        " WHERE id = $1 AND state = 'waiting'",
-        buzz_id,
+        "UPDATE buzzes AS b SET state = 'buzzed', buzzed_at = $3, why = s.why, seen_at = NULL,"
+        " correction = NULL FROM unnest($1::uuid[], $2::text[]) AS s (id, why)"
+        " WHERE b.id = s.id AND b.buzzed_at IS NULL",
+        [buzz_id for buzz_id, _ in sent],
+        [why for _, why in sent],
         at,
-        why,
     )
 
 

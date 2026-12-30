@@ -41,8 +41,12 @@ class Cleared(BaseModel):
     cleared: int
 
 
-class Removed(BaseModel):
-    removed: bool
+class Unsent(BaseModel):
+    waiting: bool
+
+
+class CorrectIn(BaseModel):
+    state: Literal["waiting", "buzzed", "held"] | None = None
 
 
 class KindChange(BaseModel):
@@ -131,14 +135,19 @@ async def go(buzz_id: uuid.UUID, all: bool = False) -> RedirectResponse:
     return RedirectResponse(await _found(service.go(buzz_id, all)), status_code=302)
 
 
-@router.post("/{buzz_id}/unsent", response_model=Removed)
-async def unsent(buzz_id: uuid.UUID) -> Removed:
-    return Removed(removed=await _found(service.unsent(buzz_id)))
+@router.post("/{buzz_id}/unsent", response_model=Unsent)
+async def unsent(buzz_id: uuid.UUID) -> Unsent:
+    return Unsent(waiting=await _found(service.unsent(buzz_id)))
+
+
+@router.post("/{buzz_id}/opened", status_code=204)
+async def opened(buzz_id: uuid.UUID) -> None:
+    await _found(service.opened(buzz_id))
 
 
 @router.post("/{buzz_id}/correct", response_model=Buzzes)
-async def correct(buzz_id: uuid.UUID) -> dict[str, Any]:
-    await _found(service.correct(buzz_id))
+async def correct(buzz_id: uuid.UUID, body: CorrectIn | None = None) -> dict[str, Any]:
+    await _found(service.correct(buzz_id, body and body.state))
     return await service.week()
 
 

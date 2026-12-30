@@ -131,7 +131,7 @@ async def route_github(ev: policy.GithubEvent) -> dict[str, Any]:
     closed = []
     if ev.event == "pull_request" and ev.action == "closed" and ev.merged:
         closed = await backlog_store.close_for_merged_pr(ev.repo, ev.number)
-        await buzzes.cleared(["merge_call", "run_failed"], f"pr:{ev.repo}#{ev.number}")
+        await buzzes.cleared(["merge_call", "run_failed"], f"pr:{ev.repo}#{ev.number}".lower())
     facts = await _facts(ev)
     decision = policy.decide(ev, facts)
     refs: dict[str, Any] = {}
