@@ -114,15 +114,20 @@ async def list_comments(slug: str) -> list[dict[str, Any]]:
     return [_view(r) for r in rows]
 
 
-async def post(slug: str, *, on: Mapping[str, str], text: str, reader: str) -> dict[str, Any]:
+async def post(
+    slug: str, *, on: Mapping[str, str], text: str, reader: str, id: uuid.UUID | None = None
+) -> dict[str, Any]:
+    """Store a comment, or give back the one already stored under the sender's `id`."""
     if on["kind"] == "project" and on["id"] != slug:
         raise CommentError("a comment on the project takes the project's slug as its id", 422)
     pid = await _project_id(slug)
-    comment_id = await get_pool().fetchval(
+    comment_id = id or uuid.uuid4()
+    await get_pool().execute(
         """
-        INSERT INTO project_comments (project_id, on_kind, on_id, on_name, text, reader, state)
-        VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id
+        INSERT INTO project_comments (id, project_id, on_kind, on_id, on_name, text, reader, state)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING
         """,
+        comment_id,
         pid,
         on["kind"],
         on["id"],
@@ -131,7 +136,12 @@ async def post(slug: str, *, on: Mapping[str, str], text: str, reader: str) -> d
         reader,
         _waiting(reader),
     )
-    return _woken(_view(await get_pool().fetchrow(_SELECT + "WHERE c.id = $1", comment_id)))
+    row = await get_pool().fetchrow(
+        _SELECT + "WHERE c.id = $1 AND c.project_id = $2", comment_id, pid
+    )
+    if row is None:
+        raise CommentError("that id belongs to a comment on another project")
+    return _woken(_view(row))
 
 
 async def change(

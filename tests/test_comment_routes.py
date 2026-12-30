@@ -117,6 +117,7 @@ async def test_the_card_route_still_answers_beside_the_comment_routes(api):
         NEW | {"text": "a\x00b"},
         NEW | {"on": ON | {"name": "a\x00b"}},
         NEW | {"on": {"kind": "project", "id": "another", "name": "Another"}},
+        NEW | {"id": "not-a-uuid"},
     ],
     ids=[
         "nothing",
@@ -133,6 +134,7 @@ async def test_the_card_route_still_answers_beside_the_comment_routes(api):
         "a NUL in the text",
         "a NUL in the name",
         "a project that is not this one",
+        "an id that is not a uuid",
     ],
 )
 async def test_a_badly_formed_comment_is_422(api, body):

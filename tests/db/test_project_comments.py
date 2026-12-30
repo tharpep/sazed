@@ -215,6 +215,28 @@ async def test_a_comments_text_is_stored_whole_at_its_limits(base, http, text):
     assert (await stored(base, view["id"]))["text"] == text
 
 
+async def test_a_comment_sent_twice_under_one_id_is_stored_once(base, http):
+    await project(base)
+    sent = {"id": str(uuid.uuid4()), "on": ON, "text": "Why?", "reader": "sazed"}
+    first = await http.post(f"/board/projects/{SLUG}/comments", json=sent)
+    await set_row(base, sent["id"], state="done", answer="It holds the pins.")
+    again = await http.post(f"/board/projects/{SLUG}/comments", json=sent)
+    assert (first.status_code, again.status_code) == (201, 201)
+    assert first.json()["id"] == again.json()["id"] == sent["id"]
+    assert again.json()["answer"] == "It holds the pins."
+    assert len(await listed(http)) == 1
+
+
+async def test_an_id_used_on_another_project_is_refused(base, http):
+    await project(base)
+    await project(base, "river-map")
+    sent = {"id": (await post(http))["id"], "on": ON, "text": "Why?", "reader": "sazed"}
+    await assert_refused(
+        base, sent["id"], http.post("/board/projects/river-map/comments", json=sent)
+    )
+    assert await listed(http, "river-map") == []
+
+
 async def test_an_unknown_project_is_404_and_nothing_is_written(base, http):
     await project(base)
     assert (await http.get("/board/projects/ghost/comments")).status_code == 404

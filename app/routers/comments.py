@@ -31,6 +31,7 @@ class On(BaseModel):
 
 
 class CommentIn(BaseModel):
+    id: uuid.UUID | None = None
     on: On
     text: Text
     reader: Reader
