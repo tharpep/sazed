@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from app.board import plan_map
+from app.board.store import OFF_BOARD
 
 MAX_STOP_STEPS = 14
 STALLED_AFTER = timedelta(days=7)
@@ -12,9 +13,9 @@ STALLED_AFTER = timedelta(days=7)
 _OPEN_STATUSES = tuple(s for s in plan_map.STATUSES if s not in ("done", "dropped"))
 
 
-def _common_part(ids: list[str], by_id: dict[str, Any], parts: set[str]) -> list[str]:
+def _common_part(ids: list[str], carried: dict[str, str]) -> list[str]:
     """The part most of these cards carry, the first card winning a tie."""
-    found = Counter(by_id[i]["part"] for i in ids if by_id[i]["part"] in parts)
+    found = Counter(carried[i] for i in ids if i in carried)
     return [found.most_common(1)[0][0]] if found else []
 
 
@@ -37,7 +38,7 @@ def _step(sid: str, title: str, status: str, cards: list[str], **fields: Any) ->
 
 
 def _workstream_steps(
-    workstreams: list[dict[str, Any]], by_id: dict[str, Any], parts: set[str]
+    workstreams: list[dict[str, Any]], by_id: dict[str, Any], carried: dict[str, str]
 ) -> list[dict[str, Any]]:
     open_ones = [w for w in workstreams if w["state"] == "open"]
     open_ids = {w["id"] for w in open_ones}
@@ -52,7 +53,7 @@ def _workstream_steps(
                 cards,
                 note=ws["summary"],
                 waits_for=[d for d in ws["depends_on"] if d in open_ids],
-                parts=_common_part(cards, by_id, parts),
+                parts=_common_part(cards, carried),
                 done=ws["progress"]["done"],
                 total=ws["progress"]["total"],
             )
@@ -92,10 +93,12 @@ def _stop_cards(stop: dict[str, Any], by_id: dict[str, Any]) -> list[str]:
     return [c["id"] for c in stop["resolved"]["cards"] if c["id"] in by_id]
 
 
-def _stop_parts(stop: dict[str, Any], by_id: dict[str, Any], parts: set[str]) -> list[str]:
+def _stop_parts(
+    stop: dict[str, Any], by_id: dict[str, Any], parts: set[str], carried: dict[str, str]
+) -> list[str]:
     if stop.get("part") in parts:
         return [stop["part"]]
-    return _common_part(_stop_cards(stop, by_id), by_id, parts)
+    return _common_part(_stop_cards(stop, by_id), carried)
 
 
 def _lane_cards(stops: list[dict[str, Any]], by_id: dict[str, Any]) -> list[str]:
@@ -107,7 +110,11 @@ def _by_lane(m: dict[str, Any]) -> list[tuple[dict[str, Any], list[dict[str, Any
 
 
 def _stop_steps(
-    m: dict[str, Any], ordered: list[dict[str, Any]], by_id: dict[str, Any], parts: set[str]
+    m: dict[str, Any],
+    ordered: list[dict[str, Any]],
+    by_id: dict[str, Any],
+    parts: set[str],
+    carried: dict[str, str],
 ) -> list[dict[str, Any]]:
     open_ids = {s["id"] for s in ordered}
     steps = []
@@ -119,6 +126,7 @@ def _stop_steps(
         ]
         needs = stop.get("needs") or None
         progress = stop["resolved"]["progress"]
+        parked = sum(c["stage"] == "parked" for c in stop["resolved"]["cards"])
         steps.append(
             _step(
                 stop["id"],
@@ -130,15 +138,17 @@ def _stop_steps(
                 needs=needs,
                 later=bool(needs and waits),
                 waits_for=waits,
-                parts=_stop_parts(stop, by_id, parts),
+                parts=_stop_parts(stop, by_id, parts, carried),
                 done=progress["done"],
-                total=progress["total"],
+                total=progress["total"] - parked,
             )
         )
     return steps
 
 
-def _lane_steps(m: dict[str, Any], by_id: dict[str, Any], parts: set[str]) -> list[dict[str, Any]]:
+def _lane_steps(
+    m: dict[str, Any], by_id: dict[str, Any], parts: set[str], carried: dict[str, str]
+) -> list[dict[str, Any]]:
     steps = []
     for lane, stops in _by_lane(m):
         waiting = [s for s in stops if _is_open(s)]
@@ -153,7 +163,9 @@ def _lane_steps(m: dict[str, Any], by_id: dict[str, Any], parts: set[str]) -> li
                 _lane_cards(stops, by_id),
                 sub=lane.get("sub", ""),
                 needs=next((s["needs"] for s in waiting if s.get("needs")), None),
-                parts=list(dict.fromkeys(p for s in stops for p in _stop_parts(s, by_id, parts))),
+                parts=list(
+                    dict.fromkeys(p for s in stops for p in _stop_parts(s, by_id, parts, carried))
+                ),
                 done=statuses.count("done"),
                 total=len(statuses) - statuses.count("dropped"),
             )
@@ -201,11 +213,13 @@ def build(
     """The body of GET /board/projects/{slug}/map; `plan` is the road's resolved plan map."""
     the_map = project["map"]
     parts = {p["id"] for p in the_map["parts"]} if the_map else set()
-    by_id = {c["id"]: c for c in cards if c["stage"] not in plan_map.DROPPED}
+    by_id = {c["id"]: c for c in cards if c["stage"] not in OFF_BOARD}
+    own = {c["id"] for ws in workstreams for c in ws["cards"]}
+    carried = {i: c["part"] for i, c in by_id.items() if i in own and c["part"] in parts}
     done_lanes: list[tuple[dict[str, Any], list[str]]] = []
     stop_part: dict[str, str] = {}
     if plan is None:
-        steps = _workstream_steps(workstreams, by_id, parts)
+        steps = _workstream_steps(workstreams, by_id, carried)
     else:
         m = plan["map"]
         ordered = _road_order(m)
@@ -214,9 +228,9 @@ def build(
                 for card_id in _stop_cards(stop, by_id):
                     stop_part.setdefault(card_id, stop["part"])
         if len(ordered) <= MAX_STOP_STEPS:
-            steps = _stop_steps(m, ordered, by_id, parts)
+            steps = _stop_steps(m, ordered, by_id, parts, carried)
         else:
-            steps = _lane_steps(m, by_id, parts)
+            steps = _lane_steps(m, by_id, parts, carried)
             done_lanes = [
                 (lane, _lane_cards(stops, by_id))
                 for lane, stops in _by_lane(m)
@@ -229,9 +243,17 @@ def build(
         for card_id in step["cards"]:
             on_step.setdefault(card_id, step["id"])
     past = _past(workstreams, done_lanes, by_id)
-    own = {c["id"] for ws in workstreams for c in ws["cards"]}
     wanted = own.union(*(entry["cards"] for entry in [*steps, *past]))
     listed, problems = [], []
+    road = the_map.get("road") if the_map else None
+    if road and (plan is None or plan["slug"] != road):
+        problems.append(f'road names plan "{road}", which does not exist or has no map')
+    if the_map and plan:
+        problems += [
+            f'stop "{s["id"]}" names part "{s["part"]}", which the map does not have'
+            for s in plan["map"]["stops"]
+            if s.get("part") and s["part"] not in parts
+        ]
     for card in cards:
         card_id = card["id"]
         if card_id not in wanted or card_id not in by_id:
@@ -247,7 +269,7 @@ def build(
                 "stage": card["stage"],
                 "status": _card_status(card, now),
                 "done_at": card["done_at"],
-                "part": part if part in parts else stop_part.get(card_id),
+                "part": carried.get(card_id) or stop_part.get(card_id),
                 "step": on_step.get(card_id),
             }
         )

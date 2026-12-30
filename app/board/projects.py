@@ -272,7 +272,8 @@ async def get_map(slug: str) -> dict[str, Any]:
     _stamp_moves(cards, moves)
     streams = (await _workstreams([row["id"]])).get(row["id"], [])
     ladder = rollup.workstreams(streams, _by_workstream(cards))
-    plan = await _road((row["map"] or {}).get("road") or row["plan"], cards)
+    road = (row["map"] or {}).get("road")
+    plan = await _road(road, cards) or await _road(row["plan"], cards)
     return project_map.build(row, cards, ladder, plan, datetime.now(UTC))
 
 

@@ -38,6 +38,12 @@ def similar(a: str, b: str) -> bool:
     return overlap >= 0.75 or SequenceMatcher(None, a.lower(), b.lower()).ratio() >= 0.82
 
 
+_PART_KEPT_WITHIN_A_PROJECT = (
+    "part = CASE WHEN (SELECT project_id FROM workstreams WHERE id = backlog_items.workstream_id) "
+    "IS NOT DISTINCT FROM (SELECT project_id FROM workstreams WHERE id = ${n}) THEN part END"
+)
+
+
 def _row(rec) -> dict[str, Any]:
     d = dict(rec)
     if isinstance(d.get("sources"), str):
@@ -180,6 +186,8 @@ async def update_item(item_id: uuid.UUID, **fields: Any) -> dict[str, Any] | Non
             raise ValueError(f"can't update {key}")
         args.append(value)
         sets.append(f"{key} = ${len(args)}")
+        if key == "workstream_id" and "part" not in fields:
+            sets.append(_PART_KEPT_WITHIN_A_PROJECT.format(n=len(args)))
     if "status" in fields and fields["status"] in ("approved", "dismissed", "done"):
         sets.append("decided_at = NOW()")
     if "title" in fields:

@@ -38,13 +38,14 @@ def _list(value: Any, what: str, limit: int) -> list[Any]:
     return value
 
 
-def _part(value: Any) -> str:
+def _part(value: Any, place: int) -> str:
     """One part's own fields; how it sits among the others is checked once all ids are known."""
     pid = value.get("id") if isinstance(value, dict) else None
-    named = f"part {pid!r}" if isinstance(pid, str) else "a part"
-    part = _object(value, named, _PART_KEYS)
     if not isinstance(pid, str) or not _ID.fullmatch(pid):
-        raise MapError(f"{named}: an id is 1 to 40 of a-z, 0-9 and -")
+        shown = f", not {pid!r}" if isinstance(pid, str) else ""
+        raise MapError(f"part {place} in the list needs an id of 1 to 40 of a-z, 0-9 and -{shown}")
+    named = f"part {pid!r}"
+    part = _object(value, named, _PART_KEYS)
     plan_map._text(part.get("name"), f"{named} name", 40, required=True)
     plan_map._text(part.get("what"), f"{named} what", 80, required=True)
     if "at" in part:
@@ -71,14 +72,18 @@ def _chains(parts: list[dict[str, Any]]) -> dict[str, list[str]]:
     """Each part's id to itself and everything that holds it, nearest first."""
     holder = {p["id"]: p.get("in") for p in parts}
     for part in parts:
-        if "in" in part and (not isinstance(part["in"], str) or part["in"] not in holder):
-            raise MapError(f"part {part['id']!r} is in a part that does not exist")
+        if "in" not in part:
+            continue
+        if not isinstance(part["in"], str):
+            raise MapError(f"part {part['id']!r}: in must be another part's id")
+        if part["in"] not in holder:
+            raise MapError(f"part {part['id']!r} is in {part['in']!r}, which does not exist")
     chains: dict[str, list[str]] = {}
     for pid in holder:
         chain = [pid]
         while (up := holder[chain[-1]]) is not None:
             if up in chain:
-                raise MapError(f"part {pid!r} is inside itself")
+                raise MapError(f"part {up!r} is inside itself")
             chain.append(up)
         if len(chain) > MAX_LEVELS:
             raise MapError(f"part {pid!r} is more than {MAX_LEVELS} levels deep")
@@ -113,8 +118,8 @@ def validate(m: Any) -> None:
     if not parts:
         raise MapError("a map needs at least one part")
     seen: set[str] = set()
-    for part in parts:
-        pid = _part(part)
+    for place, part in enumerate(parts, start=1):
+        pid = _part(part, place)
         if pid in seen:
             raise MapError(f"two parts share the id {pid!r}")
         seen.add(pid)
