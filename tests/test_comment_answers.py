@@ -320,6 +320,11 @@ def test_planning_a_card_placed_and_one_filed_leaves_the_map_alone():
     )
 
 
+def test_a_title_cut_at_a_space_ends_at_the_word_before():
+    made = planned(file_card("a" * 199 + " and more"))
+    assert made.changes[0]["card"]["title"] == "a" * 199
+
+
 @pytest.mark.parametrize("named", ["Trail Signs", "trail-signs"], ids=["by name", "by id"])
 def test_a_later_change_names_an_added_box(named):
     made = planned(add_box("Trail Signs"), move_box("sign", named), place("4e5f6a7b", named))

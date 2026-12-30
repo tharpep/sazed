@@ -1479,6 +1479,37 @@ async def test_a_pick_left_twice_by_restarts_keeps_its_question(db, world, model
     assert (await view(comment_id))["answer"] == "Which box?"
 
 
+async def after_a_pick(model: Model) -> str:
+    """A comment whose question he picked from and Sazed answered."""
+    asked = await answered(model, answer="", ask=QUESTION)
+    await comments.change(uuid.UUID(asked["id"]), picked="Paths")
+    model.reply = reply()
+    await answer_next()
+    return asked["id"]
+
+
+async def test_an_answered_pick_that_fails_when_sent_again_says_so(db, world, model):
+    comment_id = await after_a_pick(model)
+    await comments.change(uuid.UUID(comment_id), reader="sazed")
+    model.error = TimeoutError()
+    await answer_next()
+    found = await view(comment_id)
+    assert (found["state"], found["answer"]) == ("failed", FAILED_ANSWER)
+    model.error = None
+    await asked_again(model, comment_id)
+    assert not model.calls[-1][1].get("earlier")
+
+
+async def test_an_answered_pick_left_twice_by_restarts_says_so(db, world, model, homelab):
+    comment_id = await after_a_pick(model)
+    since = datetime.now(UTC) - timedelta(minutes=6)
+    left = {"state": "working", "taken_by": "sazed again", "updated_at": since}
+    await set_row(db, comment_id, **left)
+    await homelab()
+    await ended(db, comment_id, "failed")
+    assert (await view(comment_id))["answer"] == FAILED_ANSWER
+
+
 @pytest.mark.parametrize("had_asked", [False, True], ids=["plain", "after a pick"])
 async def test_a_finished_comment_asked_again_sends_no_earlier(db, world, model, had_asked):
     first = await answered(model, **({"answer": "", "ask": QUESTION} if had_asked else {}))

@@ -63,6 +63,10 @@ def no_question(row: Mapping[str, Any]) -> str | None:
     return None if row["picked"] is None else PICK_ANSWERED
 
 
+def pick_unanswered(row: Mapping[str, Any]) -> bool:
+    return row["picked"] is not None and row["choices"] != PICK_ANSWERED
+
+
 def _woken(view: dict[str, Any]) -> dict[str, Any]:
     """The view, with Sazed woken when the comment now waits for it."""
     from app.board import comment_answers
@@ -163,8 +167,7 @@ async def change(
         if reader or picked is not None:
             fields |= {"state": _waiting(reader or row["reader"]), "taken_by": None}
         if closed and row["reader"] == "sazed" and row["state"] in ("reading", "working"):
-            unread_pick = row["picked"] is not None and row["choices"] != PICK_ANSWERED
-            stands = row["answer"] is not None and not unread_pick
+            stands = row["answer"] is not None and not pick_unanswered(row)
             fields |= {"state": "done" if stands else "sent", "taken_by": None}
         view = await save(conn, comment_id, fields)
     return _woken(view)

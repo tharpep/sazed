@@ -201,7 +201,7 @@ def _short_id(card: Mapping[str, Any]) -> str:
 
 
 def _words(value: str | None, limit: int | None = None) -> str:
-    return (value or "").replace("\x00", "").strip()[:limit]
+    return (value or "").replace("\x00", "").strip()[:limit].rstrip()
 
 
 def _check(answer: Any) -> None:
@@ -501,7 +501,8 @@ async def _recover() -> None:
         """
         UPDATE project_comments SET
             state = CASE WHEN taken_by = $1 THEN 'failed' ELSE 'sent' END,
-            answer = CASE WHEN taken_by = $1 AND picked IS NULL THEN $2 ELSE answer END,
+            answer = CASE WHEN taken_by = $1 AND (picked IS NULL OR choices = 'null'::jsonb)
+                          THEN $2 ELSE answer END,
             choices = CASE WHEN taken_by = $1 AND picked IS NULL THEN NULL ELSE choices END,
             updated_at = NOW()
         WHERE reader = 'sazed' AND state IN ('reading', 'working') AND closed_at IS NULL
@@ -555,8 +556,8 @@ async def _begin(claim: Mapping[str, Any]) -> dict[str, Any] | None:
 def _failed(row: Mapping[str, Any]) -> dict[str, Any]:
     """A failed comment's fields; a question he has picked from stays for the next try."""
     fields = {"state": "failed", "press": None}
-    if row["picked"] is None:
-        fields |= {"answer": FAILED, "choices": None}
+    if not comments.pick_unanswered(row):
+        fields |= {"answer": FAILED, "choices": comments.no_question(row)}
     return fields
 
 
