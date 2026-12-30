@@ -7,7 +7,8 @@ import pytest
 from app.board import live
 from tests.open_rows import ago, helper, report
 from tests.test_board_live import NOW, assemble, command, session
-from tests.test_board_live_summary import Stores, clock, ended_session
+from tests.test_board_live_summary import JOB_A, JOB_B, Stores, clock, ended_session
+from tests.test_board_live_summary import job as live_job
 from tests.test_board_live_summary import session as live_session
 
 NEW_KEYS = {"open", "computers"}
@@ -141,10 +142,31 @@ async def test_a_closed_report_with_later_hooks_is_open_and_not_recent(stores):
     assert payload["recent"] == []
 
 
+async def test_a_closed_report_with_hooks_before_the_computers_last_frame_is_open(stores):
+    stores.command["sessions"] = [live_session("s1") | {"last_heard_at": before(100)}]
+    stores.reports = [reported(is_open=False, heard=600, device=5)]
+
+    payload = await live.summary()
+
+    assert open_ids(payload) == ["s1"]
+    assert payload["recent"] == []
+
+
+async def test_a_nameless_hook_session_listed_just_after_its_end_is_recent_not_open(stores):
+    stores.reports = [reported(heard=5)]
+    stores.ended_sessions = [ended_session("s1", 35, repo=None, branch=None)]
+
+    payload = await live.summary()
+
+    assert open_ids(payload) == []
+    assert recent(payload) == [("s1", "Trail map runner setup", before(35))]
+
+
 @pytest.mark.parametrize(
     ("report_fields", "ended"),
     [
         pytest.param({"heard": 5}, 2, id="before-the-next-frame"),
+        pytest.param({"heard": 5}, 35, id="listed-30s-after-the-end"),
         pytest.param({"heard": 600, "is_open": False}, 590, id="after-the-report-closed"),
     ],
 )
@@ -198,3 +220,32 @@ async def test_a_nameless_closed_report_is_recent_only_with_a_card_or_a_repo(sto
     payload = await live.summary()
 
     assert [e["title"] for e in payload["recent"]] == ([title] if title else [])
+
+
+async def test_a_jobs_last_step_is_its_newest_event_however_old_else_its_start(stores):
+    stores.command["working"] = [
+        live_job(JOB_A, "Job A") | {"elapsed_s": 3600},
+        live_job(JOB_B, "Job B") | {"elapsed_s": 1800},
+    ]
+    stores.job_events = {JOB_A: [{"at": before(1200)}, {"at": before(900)}]}
+
+    payload = await live.summary()
+
+    rows = {u["id"]: (u["last_step_at"], u["pulse"]) for u in payload["open"]}
+    assert rows == {
+        JOB_A: (before(900).isoformat(), [0] * 12),
+        JOB_B: (before(1800).isoformat(), [0] * 12),
+    }
+    [ids] = stores.last_event_calls
+    assert sorted(map(str, ids)) == sorted([JOB_A, JOB_B])
+    assert payload["degraded"] == []
+
+
+async def test_a_failed_last_event_read_is_named_job_events(stores):
+    stores.command["working"] = [live_job(JOB_A, "Job A")]
+    stores.failing = {"last_event_times"}
+
+    payload = await live.summary()
+
+    assert payload["degraded"] == ["job_events"]
+    assert open_ids(payload) == [JOB_A]

@@ -31,6 +31,8 @@ SOURCES = [
     "projects",
     "plans",
     "recent",
+    "open_sessions",
+    "helpers",
 ]
 MID_BUCKET = datetime(2026, 12, 23, 12, 0, 10, tzinfo=UTC)
 RECENT_SOURCES = ["recent_jobs", "recent_runs", "recent_sessions", "recent_dispatch"]
@@ -201,6 +203,7 @@ class Stores:
         self.computers: list[dict] = []
         self.report_hours: list[int] = []
         self.helper_calls: list[tuple[list[str], float]] = []
+        self.last_event_calls: list[list[uuid.UUID]] = []
 
         def check(name: str) -> None:
             if name in self.failing:
@@ -222,7 +225,16 @@ class Stores:
                 Row(uuid.UUID(j), e["at"])
                 for j, events in self.job_events.items()
                 for e in events
-                if uuid.UUID(j) in job_ids
+                if uuid.UUID(j) in job_ids and e["at"] >= since
+            ]
+
+        async def last_event_times(job_ids):
+            check("last_event_times")
+            self.last_event_calls.append(list(job_ids))
+            return [
+                Row(uuid.UUID(j), max(e["at"] for e in events))
+                for j, events in self.job_events.items()
+                if events and uuid.UUID(j) in job_ids
             ]
 
         async def get_recent_events(job_id, limit):
@@ -297,9 +309,10 @@ class Stores:
             check("computers")
             return self.computers
 
-        monkeypatch.setattr(live.sessions, "open_reports", open_reports, raising=False)
-        monkeypatch.setattr(live.sessions, "helpers", helpers, raising=False)
-        monkeypatch.setattr(live.sessions, "computers", computers, raising=False)
+        monkeypatch.setattr(live.sessions, "open_reports", open_reports)
+        monkeypatch.setattr(live.sessions, "helpers", helpers)
+        monkeypatch.setattr(live.sessions, "computers", computers)
+        monkeypatch.setattr(live.jobs, "last_event_times", last_event_times, raising=False)
         monkeypatch.setattr(clock, "at", MID_BUCKET)
         monkeypatch.setattr(live, "_now", clock.now)
         monkeypatch.setattr(live.command, "summary", command_summary)
@@ -567,7 +580,7 @@ async def test_an_empty_command_summary_still_gives_a_payload(stores):
     payload = await live.summary()
 
     assert stores.events_since_calls[0][0] == []
-    assert set(payload) - {"open", "computers"} == {
+    assert set(payload) == {
         "now",
         "pulse_end",
         "needs_you",
@@ -578,7 +591,11 @@ async def test_an_empty_command_summary_still_gives_a_payload(stores):
         "projects",
         "maps",
         "degraded",
+        "computers",
+        "open",
     }
+    assert payload["open"] == []
+    assert payload["computers"] == []
     assert payload["recent"] == []
     assert payload["paused_sessions"] == 0
     assert payload["last_event_at"] is None

@@ -94,17 +94,47 @@ BY_HOOKS = ("working", None)
         pytest.param({"is_open": False, "heard": 600}, None, None, id="closed-no-hooks"),
         pytest.param(
             {"is_open": False, "heard": 900, "device": 600},
-            {"heard": 541},
+            {"heard": 841},
             None,
-            id="closed-hooks-59s-after-the-computer",
+            id="closed-hooks-59s-after-it-was-last-listed",
         ),
         pytest.param(
             {"is_open": False, "heard": 900, "device": 600},
-            {"heard": 539},
+            {"heard": 840},
+            None,
+            id="closed-hooks-60s-after-it-was-last-listed",
+        ),
+        pytest.param(
+            {"is_open": False, "heard": 900, "device": 600},
+            {"heard": 839},
             BY_HOOKS,
-            id="closed-hooks-61s-after-the-computer",
+            id="closed-hooks-61s-after-it-was-last-listed",
+        ),
+        pytest.param(
+            {"is_open": False, "heard": 900, "device": 5},
+            {"heard": 30},
+            BY_HOOKS,
+            id="closed-hooks-long-after-listing-but-before-the-computers-last-frame",
+        ),
+        pytest.param(
+            {"is_open": False, "heard": 600, "device": 5},
+            {"heard": 598},
+            None,
+            id="closed-and-its-hooks-stopped-with-it",
         ),
         pytest.param({}, {"state": "ended", "ended": 2, "heard": 2}, None, id="ended-after-report"),
+        pytest.param(
+            {}, {"state": "ended", "ended": 35, "heard": 35}, None, id="listed-30s-after-the-end"
+        ),
+        pytest.param(
+            {}, {"state": "ended", "ended": 65, "heard": 65}, None, id="listed-60s-after-the-end"
+        ),
+        pytest.param(
+            {},
+            {"state": "ended", "ended": 66, "heard": 66},
+            BY_REPORT,
+            id="listed-61s-after-the-end",
+        ),
         pytest.param(
             {"is_open": False, "heard": 600},
             {"state": "ended", "ended": 100, "heard": 100},
@@ -125,6 +155,36 @@ def test_which_source_decides(reported, hooked, expected):
     )
 
     assert [(r["state"], r["computer"]) for r in rows] == ([expected] if expected else [])
+
+
+ENDS = [
+    pytest.param(35, True, id="listed-30s-after-the-end"),
+    pytest.param(65, True, id="listed-60s-after-the-end"),
+    pytest.param(66, False, id="listed-61s-after-the-end"),
+]
+
+
+@pytest.mark.parametrize(("ended", "closed"), ENDS)
+def test_an_end_the_command_no_longer_lists_closes_a_report_heard_up_to_60s_later(ended, closed):
+    rows = build(reports=[report(heard=5)], ended={"s1": ago(ended)})
+
+    assert [r["id"] for r in rows] == ([] if closed else ["s1"])
+
+
+@pytest.mark.parametrize(("ended", "closed"), ENDS)
+def test_recent_takes_an_unlisted_open_report_once_its_end_closes_it(ended, closed):
+    from app.board import open_units
+
+    rows = open_units.recent(
+        [],
+        command={"sessions": []},
+        reports=[report(heard=5)],
+        ended={"s1": ago(ended)},
+        listed=set(),
+    )
+
+    expected = [("s1", "Trail map runner setup", ago(ended))] if closed else []
+    assert [(r["id"], r["title"], r["finished_at"]) for r in rows] == expected
 
 
 ASKING = {"asking": question()}
@@ -205,6 +265,13 @@ def test_asks(waiting_for, asked, asks):
             300,
             id="oldest-going-helper",
         ),
+        pytest.param(
+            {"status": "idle"},
+            {},
+            [helper("pruned", started=None, first=900, last=10), helper("new", started=300)],
+            900,
+            id="oldest-going-helper-had-its-start-pruned",
+        ),
     ],
 )
 def test_since(reported, hooked, helpers, since):
@@ -260,7 +327,22 @@ def test_doing(text, source, doing):
         pytest.param([helper(stopped=100, last=50)], [], id="stopped-then-handed-back"),
         pytest.param([helper(started=100, stopped=200)], [("Explore", 100)], id="restarted"),
         pytest.param([helper(started=None, stopped=100)], [], id="stop-with-no-start"),
-        pytest.param([helper(started=None, last=40)], [("Explore", 40)], id="no-start-no-stop"),
+        pytest.param(
+            [helper(started=None, first=900, last=40)],
+            [("Explore", 900)],
+            id="start-pruned-since-its-oldest-kept-step",
+        ),
+        pytest.param(
+            [helper(started=100, first=500)], [("Explore", 100)], id="start-beats-an-older-step"
+        ),
+        pytest.param(
+            [
+                helper("b", started=300),
+                helper("a", agent_type="Plan", started=None, first=900, last=10),
+            ],
+            [("Plan", 900), ("Explore", 300)],
+            id="pruned-start-sorts-by-its-oldest-step",
+        ),
         pytest.param(
             [helper(started=3600, last=29 * 60)], [("Explore", 3600)], id="heard-29-min-ago"
         ),

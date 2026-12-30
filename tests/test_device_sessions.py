@@ -132,7 +132,7 @@ async def test_record_hands_the_rows_to_the_store_and_says_what_it_says(monkeypa
     async def touch(device_id, conn_id):
         return True
 
-    monkeypatch.setattr(service.store, "set_open_sessions", set_open_sessions, raising=False)
+    monkeypatch.setattr(service.store, "set_open_sessions", set_open_sessions)
     monkeypatch.setattr(service.store, "touch", touch)
     device_id, conn_id = uuid.uuid4(), uuid.uuid4()
 

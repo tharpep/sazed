@@ -190,14 +190,72 @@ async def test_helpers_gives_each_subagent_heard_since_with_its_start_stop_and_l
             seconds_ago(r["started_ts"]),
             seconds_ago(r["stopped_ts"]),
             seconds_ago(r["last_ts"]),
+            seconds_ago(r["first_ts"]),
         )
         for r in rows
     } == {
-        "again": ("s1", "Plan", 600, 800, 600),
-        "back": ("s1", "Explore", 300, 200, 100),
-        "lost": ("s1", None, None, 50, 50),
+        "again": ("s1", "Plan", 600, 800, 600, 900),
+        "back": ("s1", "Explore", 300, 200, 100, 300),
+        "lost": ("s1", None, None, 50, 50, 50),
     }
     assert len(rows) == 3
+
+
+async def test_helpers_first_ts_is_the_oldest_kept_step_once_the_start_is_pruned(db):
+    now = time.time()
+    kept = sessions.STEPS_PER_AGENT
+    agent = {"session_id": "s1", "agent_id": "long", "agent_type": "Explore"}
+    start = agent | {"seq": 1, "ts": now - 1000, "kind": "agent_start"}
+    tools = [
+        agent | {"seq": n + 2, "ts": now - 900 + n, "kind": "tool", "tool": "Bash"}
+        for n in range(kept)
+    ]
+
+    await service.ingest([start, *tools])
+
+    [row] = await sessions.helpers(["s1"], now - 1800)
+    assert (row["started_ts"], row["stopped_ts"]) == (None, None)
+    assert round(now - row["first_ts"]) == 900
+    assert round(now - row["last_ts"]) == 900 - (kept - 1)
+
+
+@pytest.mark.parametrize(
+    ("status", "hooked", "set_at_once"),
+    [
+        pytest.param("waiting", False, True, id="waiting-with-no-hook-record"),
+        pytest.param("waiting", True, False, id="waiting-with-a-hook-record"),
+        pytest.param("busy", False, False, id="busy"),
+    ],
+)
+async def test_since_is_set_on_insert_only_for_a_wait_with_no_hook_record(
+    db, status, hooked, set_at_once
+):
+    device_id, conn_id = await _device()
+    if hooked:
+        step = {"session_id": "s1", "seq": 1, "ts": time.time(), "kind": "tool", "tool": "Bash"}
+        await service.ingest([step])
+    assert (await sessions.get("s1") is not None) is hooked
+
+    await devices.set_open_sessions(device_id, conn_id, [_row("s1", status)])
+
+    row = (await _reports())["s1"]
+    assert row["since"] == (row["heard_at"] if set_at_once else None)
+
+
+async def test_a_newer_report_takes_a_session_over_and_the_older_computer_cannot_close_it(db):
+    pc, pc_conn = await _device("PC")
+    laptop, laptop_conn = await _device("Laptop")
+    await devices.set_open_sessions(pc, pc_conn, [_row("s1")])
+
+    await devices.set_open_sessions(laptop, laptop_conn, [_row("s1")])
+    taken = (await _reports())["s1"]
+    assert (taken["device_id"], taken["device_name"], taken["open"]) == (laptop, "Laptop", True)
+
+    await devices.set_open_sessions(pc, pc_conn, [])
+
+    after = (await _reports())["s1"]
+    assert (after["device_id"], after["open"]) == (laptop, True)
+    assert after["heard_at"] == taken["heard_at"]
 
 
 async def test_computers_are_the_approved_devices_that_sent_a_frame_in_the_window(db):

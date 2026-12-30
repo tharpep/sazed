@@ -97,12 +97,15 @@ def helper(
     started: float | None = 300,
     stopped: float | None = None,
     last: float | None = None,
+    first: float | None = None,
     now: datetime = NOW,
 ) -> dict:
     """A `sessions.store.helpers` row, times given as seconds ago. `last` defaults to the newer of
-    the start and the stop."""
+    the start and the stop, `first` to the oldest time given."""
     if last is None:
         last = min(t for t in (started, stopped) if t is not None)
+    if first is None:
+        first = max(t for t in (started, stopped, last) if t is not None)
     return {
         "session_id": session_id,
         "agent_id": agent_id,
@@ -110,4 +113,5 @@ def helper(
         "started_ts": None if started is None else ts(started, now),
         "stopped_ts": None if stopped is None else ts(stopped, now),
         "last_ts": ts(last, now),
+        "first_ts": ts(first, now),
     }
