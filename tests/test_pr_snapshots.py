@@ -221,6 +221,21 @@ async def test_a_new_head_starts_the_wait_for_checks_again(watched):
     assert (await look(minutes=16))[0] == "doing"
 
 
+async def test_no_checks_keeps_its_since_until_a_new_head_or_a_check(watched):
+    seen, look = watched
+    await look()
+    first = seen["row"]["checks"]["since"]
+    await look(minutes=5)
+    kept = seen["row"]["checks"]["since"]
+    assert kept == _aged(first, timedelta(minutes=5))
+    seen["head"] = "def5678"
+    await look(minutes=5)
+    assert seen["row"]["checks"]["since"] > _aged(kept, timedelta(minutes=5))
+    seen["ci"] = {"state": "success", "runs": [{"name": "test", "conclusion": "success"}]}
+    await look()
+    assert "since" not in seen["row"]["checks"]
+
+
 @pytest.mark.parametrize(
     "change",
     [{"ci": {"state": "mystery", "runs": []}}, {"head": None}],
