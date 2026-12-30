@@ -36,9 +36,10 @@ class Listed(list):
         projects: list[dict[str, Any]],
         cards: dict[str, dict[str, Any]],
         moved: dict[str, datetime],
+        parts: dict[str, list[dict[str, str]]],
     ) -> None:
         super().__init__(projects)
-        self.cards, self.moved = cards, moved
+        self.cards, self.moved, self.parts = cards, moved, parts
 
 
 async def _rows(include_closed: bool) -> list[dict[str, Any]]:
@@ -204,6 +205,7 @@ async def _build(
     step_of = {c["id"]: c.get("workstream_id") for c in cards}
     now = datetime.now(UTC)
     result = []
+    parts: dict[str, list[dict[str, str]]] = {}
     for row in rows:
         steps = rollup.workstreams(streams.get(row["id"], []), by_ws)
         moved = [
@@ -230,11 +232,13 @@ async def _build(
                 step_of=step_of,
                 part_of=project_road.card_parts(the_map, road, steps, cards) if the_map else {},
             )
+            if the_map:
+                parts[row["slug"]] = [{"id": p["id"], "name": p["name"]} for p in the_map["parts"]]
         if not with_cards:
             for step in steps:
                 step.pop("cards")
         result.append(project)
-    return Listed(result, by_id, moved_by_id)
+    return Listed(result, by_id, moved_by_id, parts)
 
 
 def _stamp_moves(cards: list[dict[str, Any]], moves: dict[uuid.UUID, datetime]) -> None:
