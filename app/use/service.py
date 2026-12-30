@@ -1,5 +1,6 @@
 """What gets used: page opens, notes saved and buzzes, by New York week."""
 
+import asyncio
 import logging
 import re
 from collections import Counter
@@ -17,6 +18,7 @@ LOCAL = ZoneInfo("America/New_York")
 DEVICES = ("phone", "pc", "wall")
 OWN_FOLDERS = ["inbox", "notes"]
 NOTES_AT_ONCE = 200
+NOTES_WAIT_S = 6
 SOURCES = {"iphone": "share", "pc": "key"}
 WAYS = ("share", "key", "typed", "link")
 BUZZ_STEPS = ("reached", "opened", "wrong")
@@ -73,8 +75,9 @@ async def _saved(start: date) -> list[tuple[date, str]]:
 
 async def _notes(today: date, start: date, before: date) -> dict[str, Any] | None:
     try:
-        saved = await _saved(before)
-    except (NotesError, ValueError):
+        async with asyncio.timeout(NOTES_WAIT_S):
+            saved = await _saved(before)
+    except (NotesError, TimeoutError, ValueError):
         logger.warning("Use counts go without the notes", exc_info=True)
         return None
 

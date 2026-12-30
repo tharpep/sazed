@@ -497,6 +497,20 @@ async def test_the_rest_still_comes_when_the_notes_service_fails(api, db, notes,
     assert (body["from"], body["to"]) == ("2026-12-30", "2026-12-30")
 
 
+async def test_a_notes_service_that_never_answers_does_not_hold_up_the_rest(api, db, monkeypatch):
+    async def hang(**_):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("app.use.service.notes.list_notes", hang)
+    monkeypatch.setattr("app.use.service.NOTES_WAIT_S", 0.05)
+    await counted(db, TODAY)
+
+    body = await asyncio.wait_for(week(api), 5)
+
+    assert body["notes"] is None
+    assert body["opens"]["now"] == {"work:board": zeros(phone=1)}
+
+
 async def test_reached_is_what_buzzed_in_the_week_and_opened_is_those_of_them_opened(api, db):
     await buzz(db, dec(29), opened=dec(29, 13))
     await buzz(db, dec(28))
@@ -577,16 +591,16 @@ async def test_a_buzz_corrected_and_then_undone_is_not_wrong(api):
     assert (await week(api))["buzzes"]["now"] == {"reached": 1, "opened": 0, "wrong": 0}
 
 
-async def asked_for(db, state: str, kind: str = "run_failed") -> uuid.UUID:
+async def asked_for(db, state: str, kind: str = "run_failed", day: int = 29) -> uuid.UUID:
     buzz_id = uuid.uuid4()
     await db.execute(
         "INSERT INTO buzzes (id, at, last_at, kind, title, message, state, why, buzzed_at)"
         " VALUES ($1, $2, $2, $3, 'Invented run failed', 'boom', $4, 'invented', $5)",
         buzz_id,
-        dec(29),
+        dec(day),
         kind,
         state,
-        dec(29) if state == "buzzed" else None,
+        dec(day) if state == "buzzed" else None,
     )
     return buzz_id
 
@@ -603,6 +617,17 @@ async def test_one_press_that_marks_every_row_of_a_kind_and_state_is_wrong_once(
     await press_wrong(api, rows[0])
 
     assert (await week(api))["buzzes"]["now"]["wrong"] == 1
+
+
+async def test_one_press_that_marks_rows_of_both_weeks_counts_in_the_newest_rows_week(api, db):
+    await asked_for(db, "buzzed", day=10)
+    await asked_for(db, "buzzed", day=20)
+    newest = await asked_for(db, "buzzed", day=29)
+
+    await press_wrong(api, newest)
+
+    found = (await week(api))["buzzes"]
+    assert (found["now"]["wrong"], found["before"]["wrong"]) == (1, 0)
 
 
 async def test_a_press_on_each_of_two_kinds_is_wrong_twice(api, db):
