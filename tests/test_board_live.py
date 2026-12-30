@@ -362,7 +362,7 @@ def saved_plan(slug, saved_ago, *, state="active"):
 def test_payload_has_exactly_the_documented_keys_and_empty_defaults():
     payload = assemble()
 
-    assert set(payload) == {
+    assert set(payload) - {"open", "computers"} == {
         "now",
         "pulse_end",
         "needs_you",

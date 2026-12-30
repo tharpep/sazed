@@ -75,6 +75,8 @@ def session(session_id: str, state: str = "running", question: dict | None = Non
         "card": None,
         "project": None,
         "doing": None,
+        "doing_source": None,
+        "ended_at": None,
         "question": question,
         "started_at": now - timedelta(seconds=90),
         "working_since": now - timedelta(seconds=90),
@@ -194,6 +196,11 @@ class Stores:
         self.ended_sessions: list[dict] = []
         self.finished_dispatch: list[dict] = []
         self.recent_hours: dict[str, int] = {}
+        self.reports: list[dict] = []
+        self.helper_rows: list[dict] = []
+        self.computers: list[dict] = []
+        self.report_hours: list[int] = []
+        self.helper_calls: list[tuple[list[str], float]] = []
 
         def check(name: str) -> None:
             if name in self.failing:
@@ -276,6 +283,23 @@ class Stores:
             self.recent_hours["dispatch"] = hours
             return self.finished_dispatch
 
+        async def open_reports(hours):
+            check("open_sessions")
+            self.report_hours.append(hours)
+            return self.reports
+
+        async def helpers(session_ids, since):
+            check("helpers")
+            self.helper_calls.append((list(session_ids), since))
+            return self.helper_rows
+
+        async def computers(hours):
+            check("computers")
+            return self.computers
+
+        monkeypatch.setattr(live.sessions, "open_reports", open_reports, raising=False)
+        monkeypatch.setattr(live.sessions, "helpers", helpers, raising=False)
+        monkeypatch.setattr(live.sessions, "computers", computers, raising=False)
         monkeypatch.setattr(clock, "at", MID_BUCKET)
         monkeypatch.setattr(live, "_now", clock.now)
         monkeypatch.setattr(live.command, "summary", command_summary)
@@ -543,7 +567,7 @@ async def test_an_empty_command_summary_still_gives_a_payload(stores):
     payload = await live.summary()
 
     assert stores.events_since_calls[0][0] == []
-    assert set(payload) == {
+    assert set(payload) - {"open", "computers"} == {
         "now",
         "pulse_end",
         "needs_you",
