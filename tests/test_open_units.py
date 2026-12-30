@@ -58,6 +58,7 @@ def test_a_session_with_a_report_and_hooks_is_one_full_row():
         "helpers": [{"name": "Explore", "since": iso(300)}],
         "pulse": ONE_STEP,
         "computer": "PC",
+        "project": None,
     }
 
 
@@ -76,6 +77,7 @@ def test_a_session_only_the_computer_reports_has_no_hook_fields():
         "helpers": [],
         "pulse": None,
         "computer": "PC",
+        "project": None,
     }
 
 
@@ -432,6 +434,7 @@ def test_jobs_dispatch_runs_and_automations_are_working_rows():
             "helpers": [],
             "pulse": pulse,
             "computer": None,
+            "project": None,
         }
 
     assert {r["id"]: r for r in units()} == {

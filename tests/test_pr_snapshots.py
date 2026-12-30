@@ -162,6 +162,33 @@ def test_the_merge_call_for_a_session_linked_card(pr, stage, why):
     assert stages.item_stage(_linked(), None, pr=pr) == (stage, why)
 
 
+@pytest.mark.parametrize("checks", ["none", None])
+@pytest.mark.parametrize("verdict", ["approve", "approve_with_nits"])
+def test_a_reviewed_pr_with_no_checks_at_all_is_ready_to_merge(checks, verdict):
+    found = stages.item_stage(_linked(), None, pr=_pr(checks=checks, verdict=verdict))
+    assert found == ("needs_me", "Ready to merge")
+
+
+@pytest.mark.parametrize(
+    "pr, why",
+    [
+        (_pr(checks=None), "No checks reported yet"),
+        (_pr(checks="none", verdict="request_changes"), "Review asked for changes"),
+        (_pr(checks="failing", verdict="approve"), "Checks failing"),
+        (_pr(checks="running", verdict="approve"), "Checks running"),
+        (_pr(state="draft", checks="none", verdict="approve"), "Draft PR"),
+        (_pr(state="merged", checks="none", verdict="approve"), "PR merged"),
+        (_pr(state="closed", checks="none", verdict="approve"), "PR closed without merging"),
+        (
+            _pr(checks=None, verdict="approve", fetched=None),
+            "Being built in a terminal session",
+        ),
+    ],
+)
+def test_the_review_alone_makes_nothing_else_a_merge(pr, why):
+    assert stages.item_stage(_linked(), None, pr=pr) == ("doing", why)
+
+
 def test_a_done_linked_card_stays_done_whatever_its_pr():
     assert stages.item_stage(_linked("done"), None, pr=_pr())[0] == "done"
 

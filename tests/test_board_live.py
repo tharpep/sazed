@@ -249,6 +249,7 @@ def needs_card(
         "job_id": "job-9",
         "job_status": "needs_input",
         "question": asking,
+        "workstream_id": None,
     }
 
 
@@ -277,6 +278,8 @@ def plan_card(title="Design the feed", *, updated_ago=7200):
         "updated_at": ago(updated_ago),
         "repo": "sazed",
         "plan_id": "plan-id-1",
+        "plan_active": True,
+        "workstream_id": None,
     }
 
 
@@ -337,7 +340,7 @@ def step(position, title, status, *, done=0, in_flight=0, needs_me=0, upcoming=0
     }
 
 
-def project(slug, title, steps, *, tier="active"):
+def project(slug, title, steps, *, tier="active", waits=()):
     return {
         "id": f"id-{slug}",
         "slug": slug,
@@ -345,6 +348,21 @@ def project(slug, title, steps, *, tier="active"):
         "state": "active" if tier else "paused",
         "tier": tier,
         "workstreams": steps,
+        "waits": list(waits),
+    }
+
+
+def say_wait(text="Choose a colour"):
+    """A wait that needs no card: a road stop asking Pryce for something."""
+    return {
+        "kind": "say",
+        "card_id": None,
+        "step": "gate",
+        "part": None,
+        "title": "Open the gate",
+        "short": None,
+        "text": text,
+        "since": None,
     }
 
 
@@ -434,7 +452,8 @@ def test_each_needs_you_entry_has_the_documented_keys():
 
     assert payload["needs_you"]
     for entry in payload["needs_you"]:
-        assert set(entry) == {"kind", "title", "source", "since", "ref", "blocking"}
+        keys = {"kind", "title", "source", "since", "ref", "blocking", "act", "project", "part"}
+        assert set(entry) == keys
         assert isinstance(entry["blocking"], bool)
         assert isinstance(entry["title"], str)
         assert isinstance(entry["ref"], dict)
@@ -1180,7 +1199,7 @@ def test_a_step_waiting_on_pryce_is_the_current_step_and_the_project_needs_you()
         step(2, "Feed", "needs_me", done=1, needs_me=1, upcoming=1),
         step(3, "Panel", "planned", upcoming=3),
     ]
-    payload = assemble(projects=[project("board", "Board", steps)])
+    payload = assemble(projects=[project("board", "Board", steps, waits=[say_wait()])])
 
     (entry,) = payload["projects"]
     assert entry["state"] == "needs_you"
@@ -1192,7 +1211,7 @@ def test_a_needs_me_step_beats_an_earlier_next_step():
         step(1, "Early", "next", upcoming=2),
         step(2, "Late", "needs_me", needs_me=1),
     ]
-    payload = assemble(projects=[project("board", "Board", steps)])
+    payload = assemble(projects=[project("board", "Board", steps, waits=[say_wait()])])
 
     (entry,) = payload["projects"]
     assert entry["state"] == "needs_you"
@@ -1210,7 +1229,7 @@ def test_the_first_needs_me_or_in_flight_step_by_position_is_current():
     ]
     payload = assemble(
         projects=[
-            project("a", "A", needs_first),
+            project("a", "A", needs_first, waits=[say_wait()]),
             project("b", "B", running_first),
         ]
     )
@@ -1222,7 +1241,7 @@ def test_the_first_needs_me_or_in_flight_step_by_position_is_current():
 
 def test_a_step_with_cards_in_flight_and_waiting_needs_you():
     steps = [step(1, "Feed", "needs_me", in_flight=2, needs_me=1, upcoming=1)]
-    payload = assemble(projects=[project("board", "Board", steps)])
+    payload = assemble(projects=[project("board", "Board", steps, waits=[say_wait()])])
 
     assert payload["projects"][0]["state"] == "needs_you"
 
