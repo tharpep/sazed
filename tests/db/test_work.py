@@ -474,19 +474,64 @@ async def test_a_label_older_than_30_minutes_holds_nothing(db, http):
 
 
 @pytest.mark.parametrize(
-    "mine",
+    ("mine", "label"),
     [
-        {"session": "walk-1", "branch": "feature/walk-2"},
-        {"session": "walk-2", "branch": "feature/walk-1"},
+        ({"session": "walk-1", "branch": "feature/walk-2"}, "walk-1"),
+        ({"branch": "feature/walk-1"}, "Claude session"),
     ],
-    ids=["same label", "same branch"],
+    ids=["same label", "no label, same branch"],
 )
-async def test_the_holder_takes_its_own_card_again(db, http, mine):
+async def test_the_holder_takes_its_own_card_again(db, http, mine, label):
     own = await taken_by_walk_one(http, db)
     got = await start(http, card=own, **mine)
     assert (got["taken"], got["not_taken"]) == (True, None)
     row = await stored(db, own)
-    assert (row["session_label"], row["session_branch"]) == (mine["session"], mine["branch"])
+    assert (row["session_label"], row["session_branch"]) == (label, mine["branch"])
+
+
+async def test_the_same_branch_under_another_label_is_held(db, http):
+    own = await taken_by_walk_one(http, db)
+    before = await stored(db, own)
+    got = await start(http, card=own, session="walk-2", branch="feature/walk-1")
+    assert got["taken"] is False and got["not_taken"]
+    assert got["held_by"]["session"] == "walk-1"
+    assert await stored(db, own) == before
+
+
+async def test_a_caller_naming_nothing_is_held_off_by_its_own_take(db, http):
+    _, own = await garden(db)
+    assert (await start(http, card=own))["taken"] is True
+    got = await start(http, card=own)
+    assert got["taken"] is False and got["not_taken"]
+
+
+TRUNKS = ["main", "master"]
+
+
+@pytest.mark.parametrize("reporting", [False, True], ids=["labelled card", "reporting session"])
+@pytest.mark.parametrize("trunk", TRUNKS)
+async def test_a_trunk_branch_identifies_no_session(db, http, trunk, reporting):
+    ws, _ = await garden(db)
+    held = {} if reporting else {"session_label": "walk-1", "session_branch": trunk}
+    own = await card(db, ws, "Fill the pond", **held)
+    if reporting:
+        await report(db, card_id=own, branch=trunk)
+    before = await stored(db, own)
+    got = await start(http, card=own, branch=trunk)
+    assert got["taken"] is False and got["held_by"]
+    assert await stored(db, own) == before
+
+
+@pytest.mark.parametrize("had", [None, "feature/old"], ids=["no branch yet", "has a branch"])
+@pytest.mark.parametrize("trunk", TRUNKS)
+async def test_a_trunk_branch_is_never_stored_as_the_cards(db, http, trunk, had):
+    ws, _ = await garden(db)
+    own = await card(db, ws, "Fill the pond", session_branch=had)
+    got = await start(http, card=own, session="walk-1", branch=trunk)
+    kept = had or autolink.suggested_branch(key(own), "Fill the pond")
+    assert got["taken"] is True
+    assert got["card"]["branch"] == kept
+    assert (await stored(db, own))["session_branch"] == kept
 
 
 async def test_take_over_takes_a_held_card(db, http):
@@ -546,11 +591,35 @@ async def test_a_session_that_is_gone_holds_nothing(db, http, gone):
     assert (got["taken"], got["not_taken"]) == (True, None)
 
 
-async def test_a_reporting_session_on_this_calls_branch_is_this_session(db, http):
+@pytest.mark.parametrize(
+    ("mine", "taken"),
+    [({"branch": "feature/walk-2"}, True), (SECOND, False)],
+    ids=["no label", "a label"],
+)
+async def test_a_reporting_sessions_branch_counts_only_without_a_label(db, http, mine, taken):
     _, own = await garden(db)
     await report(db, card_id=own, branch="feature/walk-2")
-    got = await start(http, card=own, **SECOND)
-    assert (got["taken"], got["not_taken"]) == (True, None)
+    got = await start(http, card=own, **mine)
+    assert got["taken"] is taken
+
+
+@pytest.mark.parametrize(
+    "calls",
+    [
+        [
+            {"session": "walk-a", "branch": "feature/shared"},
+            {"session": "walk-b", "branch": "feature/shared"},
+        ],
+        [{"branch": "main"}, {"branch": "main"}],
+    ],
+    ids=["one branch, two labels", "main, no label"],
+)
+async def test_two_starts_the_update_must_tell_apart_take_once(db, http, calls):
+    ws, _ = await garden(db)
+    for n in range(8):
+        own = await card(db, ws, f"Plant row {n}")
+        both = await asyncio.gather(*(start(http, card=own, **sent) for sent in calls))
+        assert sorted(got["taken"] for got in both) == [False, True]
 
 
 async def test_two_starts_at_once_give_the_card_to_exactly_one(db, http):
@@ -600,6 +669,19 @@ async def test_a_card_picks_among_a_repos_projects(db, http):
     await project("orchard", repos=[REPO])
     got = await start(http, card=own, repo=REPO)
     assert (got["project"]["slug"], got["taken"]) == ("garden", True)
+
+
+async def test_a_stepless_card_in_a_shared_repo_is_told_to_name_the_project(db, http):
+    for slug in ("garden", "orchard"):
+        await project(slug, repos=[REPO])
+    own = await card(db, None, "Maybe a bench", rank=1)
+    before = await stored(db, own)
+    got = await start(http, card=own, repo=REPO, session="walk-1")
+    assert set(got) == {"projects", "taken", "not_taken"}
+    assert {p["slug"] for p in got["projects"]} == {"garden", "orchard"}
+    assert got["taken"] is False
+    assert "project" in got["not_taken"].lower()
+    assert await stored(db, own) == before
 
 
 async def test_only_active_projects_answer_for_a_repo(db, http):
@@ -757,6 +839,127 @@ async def test_a_shipped_card_gives_up_its_rank(db, http):
     second = await card(db, ws, "Second", rank=2)
     assert (await finish(http, top, "shipped")).status_code == 200
     assert (await stored(db, second))["rank"] == 1
+
+
+async def test_renumbering_does_not_renew_a_labels_30_minutes(db, http):
+    ws, _ = await garden(db)
+    top = await card(db, ws, "First", rank=1)
+    held = await linked(db, ws, rank=2)
+    await age(db, held, minutes=31)
+    before = (await stored(db, held))["updated_at"]
+    assert (await finish(http, top, "shipped")).status_code == 200
+    row = await stored(db, held)
+    assert (row["rank"], row["updated_at"]) == (1, before)
+    assert (await start(http, card=held, **SECOND))["taken"] is True
+
+
+NEEDS = {
+    "shipped": {},
+    "in_review": {"pr": f"{REPO}#7"},
+    "paused": {"note": "At the hinge."},
+    "dropped": {"note": "No dog."},
+}
+
+
+async def refused(db, http, card_id: str, outcome: str, **sent) -> None:
+    """A finish that answers 409 with a reason and writes nothing."""
+    await projects.update_project("garden", latest_update="Beds are dug.")
+    before = await stored(db, card_id), await stored_project(db)
+    response = await finish(
+        http, card_id, outcome, project_note="Gate is up.", **NEEDS[outcome], **sent
+    )
+    assert response.status_code == 409, response.text
+    assert isinstance(response.json()["detail"], str) and response.json()["detail"]
+    assert (await stored(db, card_id), await stored_project(db)) == before
+
+
+@pytest.mark.parametrize("minutes", [0, 31], ids=["fresh label", "old label"])
+@pytest.mark.parametrize("outcome", ["paused", "in_review"])
+async def test_another_sessions_card_is_not_paused_or_sent_to_review(db, http, outcome, minutes):
+    ws, _ = await garden(db)
+    own = await linked(db, ws)
+    await age(db, own, minutes=minutes)
+    await refused(db, http, own, outcome, session="walk-2")
+
+
+@pytest.mark.parametrize(
+    ("outcome", "label", "sent"),
+    [
+        ("paused", "walk-1", {"session": "walk-1"}),
+        ("in_review", "walk-1", {"session": "walk-1"}),
+        ("paused", "walk-1", {}),
+        ("in_review", "walk-1", {}),
+        ("paused", None, {"session": "walk-2"}),
+        ("shipped", "walk-1", {"session": "walk-2"}),
+        ("dropped", "walk-1", {"session": "walk-2"}),
+    ],
+)
+async def test_the_label_check_refuses_nothing_else(db, http, outcome, label, sent):
+    ws, _ = await garden(db)
+    own = await card(db, ws, "Fill the pond", session_label=label)
+    response = await finish(http, own, outcome, **NEEDS[outcome], **sent)
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("sent", [{}, {"session": "walk-1"}], ids=["no session", "own session"])
+@pytest.mark.parametrize("outcome", ["paused", "in_review", "dropped"])
+async def test_a_done_card_is_only_finished_as_shipped(db, http, outcome, sent):
+    ws, _ = await garden(db)
+    own = await linked(db, ws, status="done", decided_at=datetime.now(UTC))
+    await refused(db, http, own, outcome, **sent)
+
+
+async def test_shipping_a_done_card_writes_the_project_note_and_nothing_else(db, http):
+    ws, _ = await garden(db)
+    await projects.update_project("garden", latest_update="Beds are dug.")
+    own = await linked(db, ws, status="done", note="Oak.", decided_at=datetime.now(UTC))
+    before = await stored(db, own)
+    response = await finish(
+        http,
+        own,
+        "shipped",
+        session="walk-2",
+        pr=f"{REPO}#7",
+        note="Again.",
+        project_note="Gate is up.",
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["replaced"]["text"] == "Beds are dug."
+    assert (await stored_project(db))["latest_update"] == "Gate is up."
+    assert await stored(db, own) == before
+
+
+async def test_a_drop_racing_a_ship_never_leaves_the_card_dismissed(db, http):
+    ws, _ = await garden(db)
+    for n in range(8):
+        own = await linked(db, ws, f"Row {n}")
+        outcomes = ["shipped", "dropped"] if n % 2 else ["dropped", "shipped"]
+        both = await asyncio.gather(*(finish(http, own, o, **NEEDS[o]) for o in outcomes))
+        codes = {o: r.status_code for o, r in zip(outcomes, both, strict=True)}
+        assert codes["shipped"] == 200 and codes["dropped"] in (200, 409)
+        assert (await stored(db, own))["status"] == "done"
+
+
+@pytest.mark.parametrize("outcome", ["paused", "dropped"])
+@pytest.mark.parametrize(
+    ("old", "kept"),
+    [(None, "Stopped at the hinge."), ("Oak.", "Oak.\nStopped at the hinge.")],
+    ids=["first note", "after the old one"],
+)
+async def test_a_finish_note_is_added_to_the_cards(db, http, outcome, old, kept):
+    ws, _ = await garden(db)
+    own = await linked(db, ws, note=old)
+    response = await finish(http, own, outcome, note="Stopped at the hinge.")
+    assert response.status_code == 200, response.text
+    assert (await stored(db, own))["note"] == kept
+
+
+async def test_a_long_card_note_is_cut_from_its_oldest_end(db, http):
+    ws, _ = await garden(db)
+    old, new = "a" * 100 + "b" * 3890, "c" * 100
+    own = await linked(db, ws, note=old)
+    assert (await finish(http, own, "paused", note=new)).status_code == 200
+    assert (await stored(db, own))["note"] == f"{old}\n{new}"[-4000:]
 
 
 @pytest.mark.parametrize("pr", [f"{REPO}#7", f"https://github.com/{REPO}/pull/7"])
