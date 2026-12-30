@@ -460,6 +460,25 @@ def test_result_from_the_owning_socket_marks_done_or_failed(client, fake):
     assert fake.commands[bad["id"]]["result"] == {"ok": False, "error": "e" * 200}
 
 
+def test_a_results_error_loses_nuls_and_lone_surrogates():
+    command_id = uuid.uuid4()
+    frame = {"type": "result", "id": str(command_id), "ok": False, "error": "no\x00 lock \ud800"}
+    assert service.frame_result(frame) == (command_id, False, "no lock ?")
+
+
+def test_the_socket_stores_a_results_error_without_nuls_or_lone_surrogates(client, fake):
+    row = fake.add()
+    command = fake.add_command(row["id"])
+    frame = {"type": "result", "id": str(command["id"]), "ok": False, "error": "no\x00 lock \ud800"}
+    with client.websocket_connect("/devices/socket", headers=_auth(row)) as ws:
+        ws.send_json(HELLO)
+        ws.receive_json()
+        ws.receive_json()
+        ws.send_text(json.dumps(frame))
+    assert fake.commands[command["id"]]["status"] == "failed"
+    assert fake.commands[command["id"]]["result"] == {"ok": False, "error": "no lock ?"}
+
+
 def test_result_for_another_devices_or_an_unsent_command_is_ignored(client, fake):
     row = fake.add()
     other = fake.add("Other")

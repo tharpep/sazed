@@ -935,6 +935,45 @@ def test_a_stops_part_must_be_a_part_id(bad):
     invalid(with_stop(part=bad))
 
 
+UNSTORABLE = {"a NUL": "\x00", "a high surrogate": "\ud800", "a low surrogate": "\udfff"}
+CANT_HOLD = "can't hold a NUL or a lone surrogate"
+
+PLACES = {
+    "stop title": (lambda m, t: m["stops"][0].update(title=t), "stop 'triage' title"),
+    "stop sub": (lambda m, t: m["stops"][0].update(sub=t), None),
+    "stop note": (lambda m, t: m["stops"][0].update(note=t), None),
+    "stop needs": (lambda m, t: m["stops"][0].update(needs=t), None),
+    "lane name": (lambda m, t: m["lanes"][0].update(name=t), "a lane name"),
+    "lane sub": (lambda m, t: m["lanes"][0].update(sub=t), None),
+    "edge label": (lambda m, t: m["edges"][0].update(label=t), "an edge label"),
+    "extra value on the map": (lambda m, t: m.update(theme=t), "a map"),
+    "extra key on the map": (lambda m, t: m.update({t: 1}), "a map"),
+    "extra value on a lane": (lambda m, t: m["lanes"][0].update(colour=t), "a map"),
+    "extra value on an edge": (lambda m, t: m["edges"][0].update(style=t), "a map"),
+    "extra key on a stop": (lambda m, t: m["stops"][0].update({t: 1}), "a map"),
+    "nested extra value": (lambda m, t: m["stops"][0].update(meta={"x": [t]}), "a map"),
+    "nested extra key": (lambda m, t: m["stops"][0].update(meta=[{t: None}]), "a map"),
+}
+
+
+@pytest.mark.parametrize("bad", UNSTORABLE.values(), ids=UNSTORABLE.keys())
+@pytest.mark.parametrize(("put", "place"), PLACES.values(), ids=PLACES.keys())
+def test_text_postgres_cannot_hold_is_refused_wherever_it_is(put, place, bad):
+    m = base()
+    put(m, f"a{bad}b")
+    message = str(invalid(m))
+    assert message.endswith(CANT_HOLD), message
+    if place:
+        assert message == f"{place} {CANT_HOLD}"
+
+
+@pytest.mark.parametrize(("put", "place"), PLACES.values(), ids=PLACES.keys())
+def test_other_unusual_text_is_still_accepted_in_the_same_places(put, place):
+    m = base()
+    put(m, "a\n\t\U0001f332 é b")
+    assert plan_map.validate(m) is None
+
+
 def needy(links=None, cards=(), status=None) -> str:
     m = stop_with(links, status)
     m["stops"][0]["needs"] = "a yes"
