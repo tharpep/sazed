@@ -656,7 +656,7 @@ def test_a_steps_parts_come_from_the_stop_or_else_its_cards(own, carried, expect
     assert steps(out)["gate"]["parts"] == expected
 
 
-def test_a_lane_has_every_part_of_its_stops_once_each_in_order():
+def test_a_lane_has_every_part_of_its_open_stops_once_each_in_order():
     cards = [card(1, ws=1, part="you")]
     made = [
         stop("clear", "paths", status="done", part="base"),
@@ -668,7 +668,7 @@ def test_a_lane_has_every_part_of_its_stops_once_each_in_order():
     ]
     plan = road_plan(made, lanes=("paths", "huts"), cards=cards)
     out = build(cards=cards, streams=[ws(1)], plan=plan)
-    assert steps(out)["paths"]["parts"] == ["base", "you", "place"]
+    assert steps(out)["paths"]["parts"] == ["you", "place"]
     assert steps(out)["huts"]["parts"] == []
 
 
