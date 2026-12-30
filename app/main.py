@@ -52,6 +52,7 @@ from app.routers import (
     phone,
     procedures,
     record,
+    routines,
     sessions,
     think,
     tools,
@@ -173,6 +174,9 @@ app.include_router(
 )
 app.include_router(
     home.router, prefix="/home", tags=["home"], dependencies=[Depends(verify_api_key)]
+)
+app.include_router(
+    routines.router, prefix="/routines", tags=["routines"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
     journal.router, prefix="/journal", tags=["journal"], dependencies=[Depends(verify_api_key)]
