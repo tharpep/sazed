@@ -3,14 +3,15 @@
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.encoders import jsonable_encoder
 
 from app import db
 from app.board import lines as lines_module
-from app.board import projects
+from app.board import live, projects, service, views
 
 NOW = datetime(2026, 12, 9, 17, 0, tzinfo=UTC)
 HOUR, DAY = timedelta(hours=1), timedelta(days=1)
@@ -58,8 +59,10 @@ def card(
     session=None,
     short=None,
     made=30 * DAY,
+    reason="",
 ) -> dict:
-    """A board card. `ago` is how long since it moved, `done` how long since it finished."""
+    """A board card. `ago` is how long since it moved, `done` how long since it finished,
+    `reason` the board's words for its stage."""
     approval = None
     if approved or changed:
         approval = {"at": NOW - DAY, "by": "pryce", "changed_since": changed}
@@ -73,6 +76,7 @@ def card(
         "title": title or f"Do the {key}",
         "short": short,
         "stage": stage,
+        "next": reason,
         "created_at": NOW - made,
         "updated_at": NOW - (done if done is not None else ago),
         "done_at": NOW - done if done is not None else None,
@@ -86,8 +90,10 @@ def card(
     }
 
 
-def step(key, *cards, state="open", status="next", position=1, title=None) -> dict:
+def step(key, *cards, state="open", status="next", position=1, title=None, parked=0) -> dict:
+    """A rolled-up step; `parked` counts its parked cards, which are not among its cards."""
     return {
+        "parked": parked,
         "id": sid(key),
         "title": title or f"Step {key}",
         "position": position,
@@ -206,9 +212,15 @@ def test_a_pull_request_closed_without_merging_is_closed_after_a_merged_one():
     is_next(of(shut()), "close", "shut")
 
 
-def test_a_merged_card_is_closed_only_once_it_has_been_still_for_two_days():
-    is_next(of(merged(ago=2 * DAY + timedelta(seconds=1))), "close", "merged")
-    assert of(merged(ago=2 * DAY))["next"]["act"] == "wait"
+@pytest.mark.parametrize("ago", [timedelta(), HOUR, 2 * DAY, STALE], ids=str)
+@pytest.mark.parametrize("make, key", [(merged, "merged"), (shut, "shut")])
+def test_a_merged_or_closed_card_is_to_be_closed_at_once(make, key, ago):
+    is_next(of(make(ago=ago)), "close", key)
+
+
+def test_cards_just_merged_and_closed_are_not_waited_for():
+    is_next(of(merged(ago=HOUR), shut(ago=HOUR)), "close", "merged")
+    is_next(of(fresh(), merged(ago=HOUR)), "close", "merged")
 
 
 def test_it_waits_before_it_closes_a_finished_step():
@@ -304,6 +316,26 @@ def test_a_card_in_a_blocked_step_is_offered_when_it_is_all_there_is():
 def test_a_card_in_a_dropped_step_is_never_offered():
     gone = step("gone", card("a", rank=1, approved=True), state="dropped")
     assert read(project(gone))["next"]["act"] == "finish"
+
+
+@pytest.mark.parametrize("make", [merge, question, failing, draft, begun, merged, shut, card])
+def test_a_card_in_a_dropped_step_shows_in_neither_next_nor_half_done(make):
+    dead = make("dead")
+    gone = step("gone", dead, state="dropped", position=1)
+    live = step("live", card("live"), position=2)
+    out = read(project(gone, live), road=[dead["id"]])
+    is_next(out, "ask", "live")
+    assert (out["half"], out["group"]) == (None, "open")
+    alone = read(project(gone), road=[dead["id"]])
+    assert (alone["next"]["act"], alone["next"]["card_id"]) == ("finish", None)
+    assert (alone["half"], alone["group"]) == (None, "open")
+
+
+def test_half_done_does_not_count_a_dropped_steps_cards():
+    gone = step("gone", merge("a"), begun("b"), state="dropped", position=1)
+    live = step("live", merge("c", rank=1), fresh("d"), position=2)
+    out = read(project(gone, live))["half"]
+    assert (out["card_id"], out["count"], out["moving"]) == (cid("d"), 1, 1)
 
 
 def _pairs(*cases):
@@ -437,11 +469,27 @@ def test_a_reviewed_draft_is_not_to_merge():
     ],
 )
 def test_a_card_that_needs_pryce_never_says_merge_when_it_cannot_be_merged(pull):
-    is_next(of(card("a", "needs_me", pull=pull)), "answer", "a")
+    is_next(of(card("a", "needs_me", pull=pull, reason="Ready to merge")), "answer", "a")
 
 
-def test_a_card_that_needs_pryce_and_has_a_pull_request_is_a_merge():
-    is_next(of(card("a", "needs_me", pull=pr())), "merge", "a")
+def test_a_card_ready_to_merge_is_a_merge():
+    is_next(of(card("a", "needs_me", pull=pr(), reason="Ready to merge")), "merge", "a")
+
+
+@pytest.mark.parametrize("verdict", [None, "approve"])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Approve the job",
+        "Answer its question",
+        "The job stopped; retry or dismiss it",
+        "CI still failing after the fix-ups",
+        "No CI result; check the PR",
+    ],
+)
+def test_a_card_that_needs_pryce_for_anything_else_is_answered(reason, verdict):
+    asked = card("a", "needs_me", pull=pr(verdict=verdict), reason=reason)
+    is_next(of(asked), "answer", "a")
 
 
 @pytest.mark.parametrize(
@@ -664,20 +712,61 @@ def test_a_paused_or_parked_project_rests_and_reads_by_the_same_rules(fields, ca
 
 
 @pytest.mark.parametrize(
-    "steps",
-    [[], [step("gone", state="dropped")]],
+    "steps, act, text",
+    [
+        ([], "split", "No steps yet"),
+        ([step("gone", state="dropped")], "finish", "Nothing left"),
+    ],
     ids=["no_steps", "only_a_dropped_step"],
 )
-def test_a_project_with_nothing_in_it_has_nothing_but_finishing(steps):
+def test_a_project_with_nothing_in_it_is_split_or_finished(steps, act, text):
     out = read(project(*steps))
     assert (out["landed"], out["half"], out["group"]) == (None, None, "open")
     assert out["next"] == {
-        "text": "Nothing left",
-        "act": "finish",
+        "text": text,
+        "act": act,
         "card_id": None,
         "workstream_id": None,
         "since": None,
     }
+
+
+def dateless(found: dict) -> dict:
+    return found | {"updated_at": None, "created_at": None, "done_at": None}
+
+
+@pytest.mark.parametrize(
+    "make, act",
+    [
+        (merge, "merge"),
+        (question, "answer"),
+        (failing, "fix"),
+        (begun, "resume"),
+        (card, "ask"),
+        (merged, "close"),
+    ],
+)
+def test_a_card_with_no_dates_is_read_and_says_no_since(make, act):
+    out = of(dateless(make("a")))
+    is_next(out, act, "a")
+    assert out["next"]["since"] is None
+
+
+def test_half_done_with_no_dates_says_no_since():
+    out = of(merge("top", rank=1), dateless(begun("a")))["half"]
+    assert (out["card_id"], out["since"]) == (cid("a"), None)
+
+
+def test_half_done_takes_its_since_from_the_cards_that_have_a_date():
+    out = of(merge("top", rank=1), dateless(begun("a")), begun("b", ago=6 * DAY))["half"]
+    assert out["since"] == "2026-12-03"
+
+
+def test_cards_with_no_dates_do_not_fail_among_dated_ones():
+    cards = [dateless(card("a")), card("b"), dateless(card("c", "done"))]
+    out = of(*cards)
+    assert out["next"]["act"] == "ask"
+    assert out["landed"] is None
 
 
 def test_a_project_with_one_empty_step_is_to_be_split():
@@ -782,6 +871,61 @@ def test_a_steps_text_is_its_trimmed_title():
     assert read(project(full))["next"]["text"] == "The pond"
 
 
+def parked_next(*steps) -> tuple:
+    out = read(project(*steps))["next"]
+    assert (out["card_id"], out["since"]) == (None, None)
+    return out["act"], out["text"], out["workstream_id"]
+
+
+@pytest.mark.parametrize(
+    "cards, state",
+    [([], "open"), ([card("a", "done", done=DAY)], "open"), ([], "done")],
+    ids=["not_split", "not_close_step", "not_finish"],
+)
+def test_a_step_holding_parked_cards_is_to_be_unparked(cards, state):
+    one = step("a", *cards, state=state, parked=1)
+    assert parked_next(one) == ("unpark", "1 parked card", sid("a"))
+
+
+def test_parked_cards_are_counted_and_name_their_step_only_when_in_one():
+    assert parked_next(step("a", parked=3)) == ("unpark", "3 parked cards", sid("a"))
+    spread = [step("a", parked=1), step("b", parked=2, position=2)]
+    assert parked_next(*spread) == ("unpark", "3 parked cards", None)
+
+
+@pytest.mark.parametrize(
+    "cards, act",
+    [([card("a")], "ask"), ([fresh()], "wait"), ([merged()], "close"), ([begun()], "resume")],
+    ids=["ask", "wait", "close", "resume"],
+)
+def test_unparking_is_offered_only_when_nothing_else_applies(cards, act):
+    assert read(project(step("one", *cards, parked=2)))["next"]["act"] == act
+
+
+@pytest.mark.parametrize(
+    "cards, act", [([], "split"), ([card("a", "done", done=DAY)], "close_step")]
+)
+def test_a_step_with_nothing_parked_is_still_split_or_closed_beside_one_that_has(cards, act):
+    held = step("held", card("b", "done", done=DAY), parked=1, position=1)
+    clean = step("clean", *cards, position=2, status="planned")
+    out = read(project(held, clean))["next"]
+    assert (out["act"], out["workstream_id"]) == (act, sid("clean"))
+
+
+def test_parked_cards_in_a_dropped_step_are_not_offered():
+    gone = step("gone", state="dropped", parked=2, position=1)
+    closed = step("closed", state="done", position=2)
+    assert read(project(gone, closed))["next"]["act"] == "finish"
+    held = step("held", parked=1, position=3)
+    assert parked_next(gone, held) == ("unpark", "1 parked card", sid("held"))
+
+
+def test_the_project_summary_sazed_reads_keeps_the_lines():
+    found = {"slug": "garden", "title": "Garden", "lines": of(merge()), "workstreams": []}
+    [brief] = views.projects_view([found], "summary")["projects"]
+    assert brief["lines"] == found["lines"]
+
+
 class CountingPool:
     """Answers the project and workstream reads, nothing else, and counts every question."""
 
@@ -879,3 +1023,96 @@ async def test_reading_many_projects_asks_no_more_than_reading_two(monkeypatch):
     listed = await projects.list_projects()
     assert [p["lines"]["next"]["card_id"] for p in listed] == [cid(f"card-{i}") for i in range(25)]
     assert many.asked == two.asked
+
+
+def day_of(moment: datetime) -> str:
+    return moment.astimezone(ZoneInfo("America/New_York")).date().isoformat()
+
+
+@pytest.mark.parametrize(
+    "edited, logged, still_since",
+    [
+        pytest.param(HOUR, 9 * DAY, 9 * DAY, id="an_edit_is_not_a_move"),
+        pytest.param(9 * DAY, HOUR, None, id="a_logged_move_without_an_edit"),
+        pytest.param(9 * DAY, None, 9 * DAY, id="not_in_the_log_and_old"),
+        pytest.param(HOUR, None, None, id="not_in_the_log_and_new"),
+    ],
+)
+async def test_a_cards_last_move_comes_from_the_move_log(monkeypatch, edited, logged, still_since):
+    pool = reading(monkeypatch)
+    now = datetime.now(UTC)
+    found = card("a", "doing") | {
+        "updated_at": now - edited,
+        "workstream_id": str(pool.steps[0]["id"]),
+    }
+    pool.cards[:] = [found]
+    moves = {uuid.UUID(found["id"].removeprefix("item:")): now - logged} if logged else {}
+    monkeypatch.setattr(projects.board_store, "last_moves", AsyncMock(return_value=moves))
+    [listed] = await projects.list_projects()
+    for out in (listed["lines"], (await projects.get_project("p0"))["lines"]):
+        if still_since:
+            assert (out["next"]["act"], out["group"]) == ("resume", "stopped")
+            assert out["next"]["since"] == day_of(now - still_since)
+        else:
+            assert (out["next"]["act"], out["group"]) == ("wait", "moving")
+
+
+def item(key: str, workstream_id: uuid.UUID, made: datetime) -> dict:
+    """A backlog row as the board's item read returns it."""
+    empty = (
+        "effort impact rank job_id plan_id plan_section plan_version part opening "
+        "session_label session_branch pr_repo pr_number decided_at"
+    )
+    return dict.fromkeys(empty.split()) | {
+        "id": uuid.uuid5(_IDS, key),
+        "type": "planned",
+        "status": "shortlisted",
+        "title": key,
+        "repos": [],
+        "workstream_id": workstream_id,
+        "created_at": made,
+        "updated_at": datetime.now(UTC),
+    }
+
+
+def filed(monkeypatch, *ages) -> None:
+    """One project whose cards are read from item rows, each filed `ages` ago."""
+    pool = CountingPool(1, "active")
+    now = datetime.now(UTC)
+    rows = [item(key, pool.steps[0]["id"], now - age) for key, age in ages]
+    monkeypatch.setattr(db, "_pool", pool)
+    store = service.store
+    monkeypatch.setattr(store, "items", AsyncMock(return_value=rows))
+    for owner, name, value in (
+        (store, "chains", {}),
+        (store, "active_jobs", []),
+        (store, "pr_snapshots", {}),
+        (store, "last_moves", {}),
+        (service.events, "states", {}),
+        (service.sessions_store, "recent", []),
+    ):
+        monkeypatch.setattr(owner, name, AsyncMock(return_value=value))
+
+
+@pytest.mark.parametrize(
+    "ages",
+    [[("older", 20 * DAY), ("newer", DAY)], [("newer", DAY), ("older", 20 * DAY)]],
+    ids=["older_first", "newer_first"],
+)
+async def test_the_filing_date_reaches_the_lines_and_not_the_boards_cards(monkeypatch, ages):
+    filed(monkeypatch, *ages)
+    [listed] = await projects.list_projects()
+    assert listed["lines"]["next"]["card_id"] == cid("older")
+    cards = (await projects.board())["cards"]
+    assert len(cards) == 2
+    assert not any("created_at" in c for c in cards)
+
+
+async def test_the_live_board_reads_projects_without_working_out_their_lines(monkeypatch):
+    reading(monkeypatch)
+    monkeypatch.setattr(live.record, "confirmations_pending", AsyncMock(return_value=0))
+    worked_out = Mock(wraps=lines_module.lines)
+    monkeypatch.setattr(lines_module, "lines", worked_out)
+    out = await live.summary()
+    assert [p["slug"] for p in out["projects"]] == ["p0"]
+    assert worked_out.call_count == 0

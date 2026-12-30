@@ -10,7 +10,8 @@ import pytest
 from fastapi import FastAPI
 
 from app import db as app_db
-from app.board import plans, projects
+from app.backlog import store as backlog_store
+from app.board import plans, projects, service
 from app.routers import board as board_router
 
 _CLEAR = (
@@ -138,20 +139,26 @@ async def test_of_two_equal_cards_the_one_filed_first_is_next(db, http):
     assert (await lines(http, "garden"))["next"]["card_id"] == older
 
 
-async def walks(slug: str, linked: str) -> None:
-    """A plan whose map has one stop, on the card `linked`."""
+async def walks(slug: str, *links: str) -> None:
+    """A plan whose map has one stop, on `links`; its body has a section `gate`."""
     await plans.create(
         slug=slug,
         title="The next walks",
-        body="# The next walks\n\nWhat gets built next.\n",
+        body="# The next walks\n\nWhat gets built next.\n\n## The gate {#gate}\n\nHang it.\n",
         author="pryce",
         reason="first draft",
     )
-    stop = {"id": "gate", "lane": "main", "title": "Open the gate", "links": [linked]}
+    stop = {"id": "gate", "lane": "main", "title": "Open the gate", "links": list(links)}
     drawn = {"lanes": [{"id": "main", "name": "Main"}], "stops": [stop], "edges": []}
     await plans.patch_map(
         slug, ops=[{"op": "put_map", "map": drawn}], author="pryce", reason="draw the road"
     )
+
+
+async def draw(slug: str, road: str) -> None:
+    """Give the project a map of its own whose road is the plan `road`."""
+    part = {"id": "place", "name": "Places", "what": "Where things are"}
+    await projects.save_map(slug, {"parts": [part], "links": [], "road": road}, 0)
 
 
 async def mapped(db, slug: str, *, own_map: bool) -> tuple[str, str]:
@@ -161,8 +168,7 @@ async def mapped(db, slug: str, *, own_map: bool) -> tuple[str, str]:
     road = await card(db, ws, "On the road")
     await walks(f"{slug}-walks", road)
     if own_map:
-        part = {"id": "place", "name": "Places", "what": "Where things are"}
-        await projects.save_map(slug, {"parts": [part], "links": [], "road": f"{slug}-walks"}, 0)
+        await draw(slug, f"{slug}-walks")
     return ranked, road
 
 
@@ -181,9 +187,108 @@ async def test_empty_and_paused_projects_get_lines_too(db, http):
     await project("shelved", state="paused")
     bare = await lines(http, "bare")
     assert (bare["group"], bare["landed"], bare["half"]) == ("open", None, None)
-    assert bare["next"]["act"] == "finish"
+    assert bare["next"] == {
+        "text": "No steps yet",
+        "act": "split",
+        "card_id": None,
+        "workstream_id": None,
+        "since": None,
+    }
     shelved = await lines(http, "shelved")
     assert (shelved["group"], shelved["next"]["act"]) == ("rest", "split")
+
+
+def key(card_id: str) -> uuid.UUID:
+    return uuid.UUID(card_id.removeprefix("item:"))
+
+
+async def test_closing_the_top_ranked_card_moves_no_other_projects_card(db, http):
+    ws = await project("garden")
+    other = await project("orchard")
+    stopped = ago(days=9)
+    top = await card(db, other, "Prune the trees", rank=1)
+    begun = await card(db, ws, "Hang the gate", session_label="work", rank=2, updated_at=stopped)
+    await db.execute(
+        "INSERT INTO card_events (item_id, at, kind, actor) VALUES ($1, $2, 'started', 'pryce')",
+        key(begun),
+        stopped,
+    )
+    before = await lines(http, "garden")
+    assert before["group"] == "stopped"
+    assert (before["next"]["act"], before["next"]["card_id"]) == ("resume", begun)
+    assert before["next"]["since"] == day(stopped)
+    await db.execute(
+        "UPDATE backlog_items SET status = 'done', decided_at = NOW() WHERE id = $1", key(top)
+    )
+    await backlog_store.normalize_ranks()
+    shifted = await db.fetchrow(
+        "SELECT rank, updated_at FROM backlog_items WHERE id = $1", key(begun)
+    )
+    assert shifted["rank"] == 1 and shifted["updated_at"] > stopped
+    assert await lines(http, "garden") == before
+
+
+async def test_parked_cards_are_offered_when_nothing_else_is_left(db, http):
+    ws = await project("garden")
+    await card(db, ws, "Dig the bed", status="done", decided_at=ago(days=1))
+    await card(db, ws, "Build the shed", status="parked")
+    await card(db, await project("orchard"), "Plant a pear", status="parked")
+    assert (await lines(http, "garden"))["next"] == {
+        "text": "1 parked card",
+        "act": "unpark",
+        "card_id": None,
+        "workstream_id": str(ws),
+        "since": None,
+    }
+    later = await projects.create_workstream("garden", title="A second walk")
+    for title in ("Paint the fence", "Lay the path"):
+        await card(db, uuid.UUID(later["id"]), title, status="parked")
+    found = (await lines(http, "garden"))["next"]
+    assert (found["act"], found["text"]) == ("unpark", "3 parked cards")
+    assert found["workstream_id"] is None
+    shown = (await http.get("/board/projects/garden")).json()
+    assert [c["title"] for w in shown["workstreams"] for c in w["cards"]] == ["Dig the bed"]
+
+
+async def test_a_road_passes_over_another_projects_card(db, http):
+    theirs = await card(db, await project("orchard"), "Prune the trees")
+    garden, meadow = await project("garden"), await project("meadow")
+    await card(db, garden, "Ranked in the garden", rank=1)
+    own = await card(db, garden, "On the road")
+    ranked = await card(db, meadow, "Ranked in the meadow", rank=2)
+    await card(db, meadow, "Unranked")
+    await walks("garden-walks", theirs, own)
+    await walks("meadow-walks", theirs)
+    await draw("garden", "garden-walks")
+    await draw("meadow", "meadow-walks")
+    assert (await lines(http, "garden"))["next"]["card_id"] == own
+    assert (await lines(http, "meadow"))["next"]["card_id"] == ranked
+
+
+async def test_a_deleted_road_plan_leaves_the_best_ranked_card(db, http):
+    ranked, _ = await mapped(db, "garden", own_map=True)
+    await db.execute("DELETE FROM plans WHERE slug = 'garden-walks'")
+    assert (await lines(http, "garden"))["next"]["card_id"] == ranked
+
+
+async def test_two_plans_sharing_a_section_id_keep_their_own_cards(db, http):
+    own, open_cards = {}, {}
+    for slug in ("garden", "orchard"):
+        ws = await project(slug)
+        await card(db, ws, f"Ranked in the {slug}", rank=1 if slug == "garden" else 2)
+        await walks(f"{slug}-walks", "section:gate")
+        await draw(slug, f"{slug}-walks")
+        plan_id = await db.fetchval("SELECT id FROM plans WHERE slug = $1", f"{slug}-walks")
+        bound = {"plan_id": plan_id, "plan_section": "gate", "plan_version": 1}
+        open_cards[slug] = await card(db, ws, f"Gate of the {slug}", **bound)
+        parked = await card(db, ws, f"Latch of the {slug}", status="parked", **bound)
+        own[f"{slug}-walks"] = {open_cards[slug], parked}
+    maps = await plans.current_maps(list(own), await service.cards(all_done=True))
+    for slug, cards in own.items():
+        [stop] = maps[slug]["stops"]
+        assert {c["id"] for c in stop["resolved"]["cards"]} == cards
+    for slug, card_id in open_cards.items():
+        assert (await lines(http, slug))["next"]["card_id"] == card_id
 
 
 class Counted:
