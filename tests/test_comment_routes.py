@@ -114,6 +114,9 @@ async def test_the_card_route_still_answers_beside_the_comment_routes(api):
         NEW | {"reader": "pryce"},
         NEW | {"text": ""},
         NEW | {"text": "a" * 2001},
+        NEW | {"text": "a\x00b"},
+        NEW | {"on": ON | {"name": "a\x00b"}},
+        NEW | {"on": {"kind": "project", "id": "another", "name": "Another"}},
     ],
     ids=[
         "nothing",
@@ -127,6 +130,9 @@ async def test_the_card_route_still_answers_beside_the_comment_routes(api):
         "a reader that is neither",
         "empty text",
         "text over 2,000",
+        "a NUL in the text",
+        "a NUL in the name",
+        "a project that is not this one",
     ],
 )
 async def test_a_badly_formed_comment_is_422(api, body):
@@ -152,6 +158,8 @@ async def test_each_thing_a_comment_can_be_on_gets_past_validation(api, kind):
         {"picked": "a" * 201},
         {"reader": "pryce"},
         {"closed": "perhaps"},
+        {},
+        {"picked": "a\x00b"},
     ],
     ids=[
         "empty text",
@@ -159,6 +167,8 @@ async def test_each_thing_a_comment_can_be_on_gets_past_validation(api, kind):
         "a pick over 200",
         "a reader that is neither",
         "closed is not a yes or no",
+        "nothing",
+        "a NUL in the pick",
     ],
 )
 async def test_a_badly_formed_change_is_422(api, body):
@@ -186,6 +196,8 @@ async def test_a_change_at_its_limits_gets_past_validation(api, body):
         REPLY | {"state": "asks", "choices": ["a", "b", "c", "d", "e"]},
         REPLY | {"state": "asks", "choices": ["a" * 61]},
         REPLY | {"state": "asks", "choices": "yes"},
+        REPLY | {"state": "asks", "choices": ["a\x00b"]},
+        REPLY | {"state": "done", "choices": ["Keep"]},
     ],
     ids=[
         "no by",
@@ -199,6 +211,8 @@ async def test_a_change_at_its_limits_gets_past_validation(api, body):
         "five choices",
         "a choice over 60",
         "choices that are not a list",
+        "a NUL in a choice",
+        "choices without a question",
     ],
 )
 async def test_a_badly_formed_answer_is_422(api, body):

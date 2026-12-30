@@ -1,10 +1,10 @@
 """Comments on a project's page: Pryce posts, changes and closes them, a Claude session answers."""
 
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.board import comments
 
@@ -49,6 +49,12 @@ class Answer(BaseModel):
     state: Literal["done", "asks", "failed"]
     choices: list[_words(60)] | None = Field(None, max_length=4)
     press: _words(100) | None = None
+
+    @model_validator(mode="after")
+    def _only_a_question_has_choices(self) -> Self:
+        if self.choices and self.state != "asks":
+            raise ValueError("choices go with state asks")
+        return self
 
 
 def _error(e: comments.CommentError) -> HTTPException:

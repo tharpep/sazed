@@ -371,11 +371,11 @@ async def test_a_pick_on_a_comment_that_asks_nothing_is_409(base, http, reader, 
         ("sazed", "done", "claude"),
         ("sazed", "failed", "claude"),
         ("claude", "done", "sazed"),
+        ("sazed", "failed", "sazed"),
+        ("claude", "done", "claude"),
     ],
 )
-async def test_a_comment_handed_to_the_other_reader_is_unread_by_them(
-    base, http, reader, state, to
-):
+async def test_a_comment_handed_over_or_asked_again_is_unread(base, http, reader, state, to):
     await project(base)
     comment_id = await make(base, http, reader, state)
     response = await patch(http, comment_id, reader=to)
@@ -391,6 +391,7 @@ async def test_a_comment_handed_to_the_other_reader_is_unread_by_them(
         ("claude", "reading", "sazed"),
         ("sazed", "reading", "claude"),
         ("sazed", "working", "claude"),
+        ("sazed", "working", "sazed"),
     ],
 )
 async def test_a_comment_being_read_or_worked_on_cannot_change_reader(
@@ -458,6 +459,31 @@ async def test_an_open_comment_can_be_answered_again(base, http, state):
     response = await answer(http, comment_id, answer="A better one.")
     assert response.status_code == 200, response.text
     assert (response.json()["state"], response.json()["answer"]) == ("done", "A better one.")
+
+
+@pytest.mark.parametrize("body", [{"text": "Else"}, {"picked": "Keep"}, {"reader": "sazed"}])
+async def test_a_closed_comment_takes_no_change_but_reopening(base, http, body):
+    await project(base)
+    state = "kept" if "text" in body else "asks"
+    comment_id = await make(base, http, "claude", state, closed_at=ago(minutes=1))
+    await assert_refused(base, comment_id, patch(http, comment_id, **body))
+    assert (await patch(http, comment_id, closed=False, **body)).status_code == 200
+
+
+@pytest.mark.parametrize("late", ["done", "asks"])
+async def test_a_late_answer_does_not_bury_an_unread_pick(base, http, late):
+    await project(base)
+    comment_id = await make(base, http, "claude", "asks", choices=json.dumps(["Keep", "Drop"]))
+    assert (await patch(http, comment_id, picked="Drop")).status_code == 200
+    await assert_refused(base, comment_id, answer(http, comment_id, state=late))
+
+
+async def test_a_new_question_clears_the_old_pick(base, http):
+    await project(base)
+    comment_id = await make(base, http, "claude", "reading", picked="Drop")
+    response = await answer(http, comment_id, state="asks", choices=["Now", "Later"])
+    assert response.status_code == 200, response.text
+    assert response.json()["picked"] is None
 
 
 async def test_an_answer_keeps_its_choices_and_the_card_to_open(base, http):
@@ -551,7 +577,7 @@ async def test_a_session_given_the_comments_marks_the_kept_ones_reading(base, ht
     assert given(found) == sorted([ids["kept"], ids["reading"]])
     after = await everything(base, ids)
     assert (after["kept"]["state"], after["kept"]["taken_by"]) == ("reading", "session two")
-    assert after["reading"]["state"] == "reading"
+    assert after["reading"] == before["reading"]
     for name in set(ids) - {"kept", "reading"}:
         assert after[name] == before[name], name
     assert given(await comments.open_for_claude(pid)) == given(found)

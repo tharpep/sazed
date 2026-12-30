@@ -121,11 +121,10 @@ async def change(
     """Pryce's side: all of the change is made, or a CommentError says why none of it is."""
     async with get_pool().acquire() as conn, conn.transaction():
         row = await _locked(conn, comment_id)
-        other = reader if reader != row["reader"] else None
-        edits = other is not None or picked is not None or text is not None
+        edits = reader is not None or picked is not None or text is not None
         if edits and row["closed_at"] is not None and closed is not False:
             raise CommentError("the comment is closed")
-        if other and row["state"] in ("reading", "working"):
+        if reader and row["state"] in ("reading", "working"):
             raise CommentError(f"{row['reader']} is {row['state']} this comment")
         if picked is not None and row["state"] != "asks":
             raise CommentError("the comment is not asking anything")
@@ -139,10 +138,10 @@ async def change(
             fields["text"] = text
         if picked is not None:
             fields["picked"] = picked
-        if other:
-            fields["reader"] = other
-        if other or picked is not None:
-            fields |= {"state": _waiting(other or row["reader"]), "taken_by": None}
+        if reader:
+            fields["reader"] = reader
+        if reader or picked is not None:
+            fields |= {"state": _waiting(reader or row["reader"]), "taken_by": None}
         return await _save(conn, comment_id, fields)
 
 
@@ -162,6 +161,8 @@ async def answer(
             raise CommentError("the comment is for Sazed to answer")
         if row["closed_at"] is not None:
             raise CommentError("the comment is closed")
+        if row["state"] == "kept" and row["picked"] is not None:
+            raise CommentError(f"Pryce answered {row['picked']!r} since; read the comment again")
         fields = {
             "taken_by": by,
             "answer": answer,
