@@ -1,7 +1,7 @@
 """GET /board/live: the one payload the console's live board panel polls.
 
-`pulse` and `assemble` are pure, so these tests drive them with plain dicts shaped like the
-real inputs: `command.summary()`, `sessions.service.view()`, `command.working_view()`,
+`open_units.pulse` and `assemble` are pure, so these tests drive them with plain dicts shaped
+like the real inputs: `command.summary()`, `sessions.service.view()`, `command.working_view()`,
 `projects.list_projects()` and `plans.list_plans()`.
 """
 
@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.board import live
+from app.board import live, open_units
 from app.routers import board as router
 
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
@@ -30,17 +30,17 @@ def iso(value: str) -> datetime:
 
 
 def test_pulse_defaults_to_twelve_empty_buckets():
-    assert live.pulse([], NOW) == [0] * 12
+    assert open_units.pulse([], NOW) == [0] * 12
 
 
 def test_pulse_counts_oldest_first_in_the_default_window():
-    result = live.pulse([NOW_TS - 290, NOW_TS - 5], NOW)
+    result = open_units.pulse([NOW_TS - 290, NOW_TS - 5], NOW)
 
     assert result == [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
 
 
 def test_pulse_buckets_split_just_either_side_of_an_edge():
-    result = live.pulse([NOW_TS - 275.5, NOW_TS - 274.5], NOW)
+    result = open_units.pulse([NOW_TS - 275.5, NOW_TS - 274.5], NOW)
 
     assert result[0] == 1
     assert result[1] == 1
@@ -48,14 +48,14 @@ def test_pulse_buckets_split_just_either_side_of_an_edge():
 
 
 def test_pulse_counts_every_timestamp_in_a_bucket():
-    result = live.pulse([NOW_TS - 3, NOW_TS - 4, NOW_TS - 20], NOW)
+    result = open_units.pulse([NOW_TS - 3, NOW_TS - 4, NOW_TS - 20], NOW)
 
     assert result[-1] == 3
     assert sum(result) == 3
 
 
 def test_pulse_accepts_floats_and_aware_datetimes_together():
-    result = live.pulse([NOW_TS - 10, ago(12), ago(140)], NOW)
+    result = open_units.pulse([NOW_TS - 10, ago(12), ago(140)], NOW)
 
     assert result[-1] == 2
     assert result[6] == 1
@@ -63,27 +63,27 @@ def test_pulse_accepts_floats_and_aware_datetimes_together():
 
 
 def test_pulse_ignores_a_timestamp_before_the_window():
-    assert live.pulse([NOW_TS - 301, ago(3600)], NOW) == [0] * 12
+    assert open_units.pulse([NOW_TS - 301, ago(3600)], NOW) == [0] * 12
 
 
 def test_pulse_ignores_a_timestamp_in_the_future():
-    assert live.pulse([NOW_TS + 1, NOW + timedelta(hours=1)], NOW) == [0] * 12
+    assert open_units.pulse([NOW_TS + 1, NOW + timedelta(hours=1)], NOW) == [0] * 12
 
 
 def test_pulse_takes_its_bucket_count_and_width():
-    result = live.pulse([NOW_TS - 35, NOW_TS - 5], NOW, buckets=4, width_s=10)
+    result = open_units.pulse([NOW_TS - 35, NOW_TS - 5], NOW, buckets=4, width_s=10)
 
     assert result == [1, 0, 0, 1]
 
 
 def test_pulse_with_a_custom_window_drops_what_the_default_would_keep():
-    assert live.pulse([NOW_TS - 100], NOW, buckets=4, width_s=10) == [0, 0, 0, 0]
+    assert open_units.pulse([NOW_TS - 100], NOW, buckets=4, width_s=10) == [0, 0, 0, 0]
 
 
 def test_pulse_ends_its_newest_bucket_at_the_next_25_second_boundary():
     now = NOW + timedelta(seconds=7)
 
-    result = live.pulse([NOW_TS + 3, NOW_TS - 1, NOW_TS - 26], now)
+    result = open_units.pulse([NOW_TS + 3, NOW_TS - 1, NOW_TS - 26], now)
 
     assert result == [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1]
 
@@ -91,21 +91,21 @@ def test_pulse_ends_its_newest_bucket_at_the_next_25_second_boundary():
 def test_pulse_keeps_a_timestamp_in_the_part_of_the_newest_bucket_that_is_not_yet_over():
     now = NOW + timedelta(seconds=7)
 
-    assert live.pulse([NOW_TS + 6], now)[-1] == 1
-    assert live.pulse([NOW_TS + 7], now)[-1] == 1
+    assert open_units.pulse([NOW_TS + 6], now)[-1] == 1
+    assert open_units.pulse([NOW_TS + 7], now)[-1] == 1
 
 
 def test_pulse_still_ignores_a_timestamp_after_now_inside_the_newest_bucket():
     now = NOW + timedelta(seconds=7)
 
-    assert live.pulse([NOW_TS + 8, NOW_TS + 20, NOW + timedelta(seconds=24)], now) == [0] * 12
+    assert open_units.pulse([NOW_TS + 8, NOW_TS + 20, NOW + timedelta(seconds=24)], now) == [0] * 12
 
 
 def test_pulse_polls_five_seconds_apart_in_one_bucket_see_the_same_bars():
     events = [NOW_TS - 160, NOW_TS - 21, NOW_TS - 1, NOW_TS + 1]
 
-    first = live.pulse(events, NOW + timedelta(seconds=2))
-    second = live.pulse(events, NOW + timedelta(seconds=7))
+    first = open_units.pulse(events, NOW + timedelta(seconds=2))
+    second = open_units.pulse(events, NOW + timedelta(seconds=7))
 
     assert first == second
     assert sum(first) == 4
@@ -114,8 +114,8 @@ def test_pulse_polls_five_seconds_apart_in_one_bucket_see_the_same_bars():
 def test_pulse_crossing_a_boundary_shifts_every_bar_one_bucket_older():
     events = [NOW_TS - 100, NOW_TS - 30, NOW_TS + 10]
 
-    before = live.pulse(events, NOW + timedelta(seconds=24))
-    after = live.pulse(events, NOW + timedelta(seconds=26))
+    before = open_units.pulse(events, NOW + timedelta(seconds=24))
+    after = open_units.pulse(events, NOW + timedelta(seconds=26))
 
     assert before[0] == 0
     assert after == before[1:] + [0]
@@ -123,7 +123,7 @@ def test_pulse_crossing_a_boundary_shifts_every_bar_one_bucket_older():
 
 
 def test_pulse_boundary_follows_a_fractional_now():
-    result = live.pulse([NOW_TS], NOW + timedelta(milliseconds=1))
+    result = open_units.pulse([NOW_TS], NOW + timedelta(milliseconds=1))
 
     assert result[10] == 1
     assert sum(result) == 1
@@ -132,7 +132,7 @@ def test_pulse_boundary_follows_a_fractional_now():
 def test_pulse_window_stays_twelve_buckets_from_the_boundary():
     now = NOW + timedelta(seconds=7)
 
-    result = live.pulse([NOW_TS - 275, NOW_TS - 274], now)
+    result = open_units.pulse([NOW_TS - 275, NOW_TS - 274], now)
 
     assert len(result) == 12
     assert result[0] == 1
@@ -142,7 +142,7 @@ def test_pulse_window_stays_twelve_buckets_from_the_boundary():
 def test_pulse_boundary_uses_the_width_it_is_given():
     now = NOW + timedelta(seconds=3)
 
-    result = live.pulse([NOW_TS - 1], now, buckets=4, width_s=10)
+    result = open_units.pulse([NOW_TS - 1], now, buckets=4, width_s=10)
 
     assert result == [0, 0, 1, 0]
 
@@ -314,8 +314,12 @@ def assemble(**over):
     return live.assemble(**(inputs | over))
 
 
-def running_by_id(payload):
-    return {u["id"]: u for u in payload["running"]}
+def open_by_id(payload):
+    return {u["id"]: u for u in payload["open"]}
+
+
+def states(payload):
+    return {u["id"]: u["state"] for u in payload["open"]}
 
 
 def step(position, title, status, *, done=0, in_flight=0, needs_me=0, upcoming=0):
@@ -365,12 +369,8 @@ def test_payload_has_exactly_the_documented_keys_and_empty_defaults():
 
     assert set(payload) == {
         "now",
-        "pulse_end",
         "needs_you",
-        "running",
-        "paused_sessions",
         "recent",
-        "last_event_at",
         "projects",
         "maps",
         "degraded",
@@ -380,13 +380,9 @@ def test_payload_has_exactly_the_documented_keys_and_empty_defaults():
     assert payload["open"] == []
     assert payload["computers"] == []
     assert iso(payload["now"]) == NOW
-    assert iso(payload["pulse_end"]) == NOW
     assert payload["degraded"] == []
     assert payload["needs_you"] == []
-    assert payload["running"] == []
-    assert payload["paused_sessions"] == 0
     assert payload["recent"] == []
-    assert payload["last_event_at"] is None
     assert payload["projects"] == []
     assert payload["maps"] == []
 
@@ -615,7 +611,7 @@ def test_confirmations_add_one_entry_only_above_zero():
     assert entry["since"] is None
 
 
-def test_running_includes_live_sessions_working_jobs_dispatch_tasks_and_automation_runs():
+def test_open_includes_live_sessions_working_jobs_dispatch_tasks_and_automation_runs():
     payload = assemble(
         command=command(
             sessions=[session("sess-1")],
@@ -624,170 +620,110 @@ def test_running_includes_live_sessions_working_jobs_dispatch_tasks_and_automati
         automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(120)}],
     )
 
-    assert sorted(u["kind"] for u in payload["running"]) == [
+    assert sorted(u["kind"] for u in payload["open"]) == [
         "automation",
         "dispatch",
         "job",
         "session",
     ]
-    assert len({u["id"] for u in payload["running"]}) == 4
+    assert len(open_by_id(payload)) == 4
+    assert {u["state"] for u in payload["open"]} == {"working"}
 
 
-def test_each_running_unit_has_the_documented_keys_and_a_twelve_bucket_pulse():
-    payload = assemble(
-        command=command(sessions=[session()], working=[job(), dispatch_task()]),
-        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(120)}],
-    )
-
-    assert len(payload["running"]) == 4
-    for unit in payload["running"]:
-        assert set(unit) == {
-            "kind",
-            "id",
-            "title",
-            "project",
-            "doing",
-            "elapsed_s",
-            "quiet",
-            "quiet_s",
-            "status",
-            "pulse",
-            "has_activity_data",
-        }
-        assert isinstance(unit["has_activity_data"], bool)
-        assert isinstance(unit["elapsed_s"], int)
-        assert isinstance(unit["quiet_s"], int)
-        assert isinstance(unit["quiet"], bool)
-        assert len(unit["pulse"]) == 12
-        assert all(isinstance(n, int) for n in unit["pulse"])
-
-
-def test_a_session_unit_carries_its_id_doing_status_and_elapsed_time():
+def test_a_session_row_carries_its_id_doing_and_when_it_began_and_was_last_heard():
     payload = assemble(
         command=command(
             sessions=[session("sess-1", doing="editing the router", started_ago=600, heard_ago=10)]
         )
     )
 
-    (unit,) = payload["running"]
-    assert unit["kind"] == "session"
-    assert unit["id"] == "sess-1"
-    assert unit["doing"] == "editing the router"
-    assert unit["status"] == "running"
-    assert unit["elapsed_s"] == 600
-    assert unit["quiet"] is False
-    assert unit["quiet_s"] == 10
+    (row,) = payload["open"]
+    assert (row["kind"], row["id"], row["state"]) == ("session", "sess-1", "working")
+    assert row["doing"] == "Editing the router"
+    assert iso(row["since"]) == ago(600)
+    assert iso(row["last_step_at"]) == ago(10)
 
 
-def test_an_ended_session_is_not_running():
+def test_an_ended_session_is_not_open():
     payload = assemble(
         command=command(sessions=[session("live-1"), session("done-1", state="ended")])
     )
 
-    assert [u["id"] for u in payload["running"]] == ["live-1"]
+    assert [u["id"] for u in payload["open"]] == ["live-1"]
 
 
 def test_a_session_is_titled_by_its_linked_card():
     card = {"id": "item:x", "title": "Live board feed", "stage": "doing", "next": "In progress"}
     payload = assemble(command=command(sessions=[session(card=card)]))
 
-    assert payload["running"][0]["title"] == "Live board feed"
+    assert payload["open"][0]["title"] == "Live board feed"
 
 
 def test_a_session_counts_from_when_it_began_working_and_not_from_its_first_start():
     weeks_old = session(started_ago=23 * 86_400, working_ago=1200)
     payload = assemble(command=command(sessions=[weeks_old]))
 
-    assert payload["running"][0]["elapsed_s"] == 1200
+    assert iso(payload["open"][0]["since"]) == ago(1200)
 
 
-def test_a_session_whose_card_closed_is_titled_by_repo_and_branch_and_keeps_its_project():
+def test_a_session_whose_card_closed_is_titled_by_repo_and_branch():
     card = {"id": "item:x", "title": "Shipped already", "stage": "done", "next": "Done"}
-    working = session(card=card, project={"slug": "board", "title": "The board"})
-    payload = assemble(command=command(sessions=[working]))
+    payload = assemble(command=command(sessions=[session(card=card)]))
 
-    assert payload["running"][0]["title"] == "sazed feature/live"
-    assert payload["running"][0]["project"] == "board"
+    assert payload["open"][0]["title"] == "sazed feature/live"
 
 
-def test_a_running_session_with_no_name_still_shows():
+def test_a_session_with_no_name_still_shows():
     payload = assemble(command=command(sessions=[session(repo=None, branch=None)]))
 
-    assert payload["running"][0]["title"] == "session"
+    assert payload["open"][0]["title"] == "New session"
 
 
 def test_a_session_without_a_card_is_titled_by_repo_and_branch():
     payload = assemble(command=command(sessions=[session(repo="sazed", branch="feature/live")]))
 
-    title = payload["running"][0]["title"]
+    title = payload["open"][0]["title"]
     assert "sazed" in title
     assert "feature/live" in title
 
 
-def test_a_session_names_its_project():
-    session_in_project = session(project={"slug": "board", "title": "The board"})
-    payload = assemble(command=command(sessions=[session_in_project, session("sess-2")]))
-
-    by_id = running_by_id(payload)
-    assert by_id["sess-1"]["project"] in {"board", "The board"}
-    assert by_id["sess-2"]["project"] is None
-
-
-def test_a_session_silent_too_long_is_quiet():
+def test_a_session_silent_too_long_stays_working_and_says_when_it_was_last_heard():
     payload = assemble(command=command(sessions=[session(status="not_heard_from", heard_ago=1800)]))
 
-    (unit,) = payload["running"]
-    assert unit["quiet"] is True
-    assert unit["quiet_s"] == 1800
-    assert unit["status"] == "not_heard_from"
+    (row,) = payload["open"]
+    assert row["state"] == "working"
+    assert iso(row["last_step_at"]) == ago(1800)
 
 
-def test_a_running_session_asking_pryce_is_a_need_and_not_a_running_unit():
+def test_a_running_session_asking_pryce_is_a_need_and_not_working():
     asking = session("ask-1", state="running", heard_ago=2 * 3600, asking=question())
     payload = assemble(command=command(sessions=[asking]))
 
-    assert "ask-1" not in running_by_id(payload)
+    (row,) = payload["open"]
+    assert (row["state"], row["asks"]) == ("needs_you", "Which branch should I use?")
     assert [n["kind"] for n in payload["needs_you"]] == ["question"]
-    assert payload["paused_sessions"] == 0
 
 
-def test_only_not_heard_from_makes_a_unit_quiet():
-    payload = assemble(
-        command=command(
-            sessions=[session("a"), session("b", status="not_heard_from", heard_ago=2000)],
-            working=[job("job-1", elapsed_s=99_999)],
-        ),
-        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(86_400)}],
-    )
-
-    quiet = {u["id"] for u in payload["running"] if u["quiet"]}
-    assert quiet == {"b"}
-
-
-def test_a_job_unit_carries_its_job_id_title_status_and_elapsed_time():
+def test_a_job_row_carries_its_job_id_title_and_when_it_started():
     payload = assemble(command=command(working=[job("job-1", title="Review the PR", elapsed_s=90)]))
 
-    (unit,) = payload["running"]
-    assert unit["kind"] == "job"
-    assert unit["id"] == "job-1"
-    assert unit["title"] == "Review the PR"
-    assert unit["status"] == "running"
-    assert unit["elapsed_s"] == 90
-    assert unit["project"] is None
-    assert unit["quiet"] is False
+    (row,) = payload["open"]
+    assert (row["kind"], row["id"], row["title"]) == ("job", "job-1", "Review the PR")
+    assert row["state"] == "working"
+    assert iso(row["since"]) == ago(90)
 
 
-def test_a_dispatch_task_is_a_running_unit_with_its_title_and_elapsed_time():
+def test_a_dispatch_task_is_an_open_row_with_its_title_and_start():
     payload = assemble(
         command=command(working=[dispatch_task("plan-a", "t1", title="Write the store")]),
     )
 
-    (unit,) = payload["running"]
-    assert unit["kind"] == "dispatch"
-    assert unit["title"] == "Write the store"
-    assert unit["elapsed_s"] == 40
-    assert isinstance(unit["id"], str)
-    assert unit["id"]
+    (row,) = payload["open"]
+    assert row["kind"] == "dispatch"
+    assert row["title"] == "Write the store"
+    assert iso(row["since"]) == ago(40)
+    assert isinstance(row["id"], str)
+    assert row["id"]
 
 
 def test_two_dispatch_tasks_get_distinct_ids():
@@ -795,21 +731,19 @@ def test_two_dispatch_tasks_get_distinct_ids():
         command=command(working=[dispatch_task("plan-a", "t1"), dispatch_task("plan-a", "t2")])
     )
 
-    assert len({u["id"] for u in payload["running"]}) == 2
+    assert len(open_by_id(payload)) == 2
 
 
-def test_an_automation_run_is_a_unit_with_its_name_and_a_flat_pulse():
+def test_an_automation_run_is_a_row_with_its_name_and_no_pulse():
     payload = assemble(
         automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(120)}]
     )
 
-    (unit,) = payload["running"]
-    assert unit["kind"] == "automation"
-    assert unit["id"] == "run-1"
-    assert unit["title"] == "Nightly sync"
-    assert unit["elapsed_s"] == 120
-    assert unit["quiet"] is False
-    assert unit["pulse"] == [0] * 12
+    (row,) = payload["open"]
+    assert (row["kind"], row["id"], row["title"]) == ("automation", "run-1", "Nightly sync")
+    assert row["state"] == "working"
+    assert iso(row["since"]) == ago(120)
+    assert row["pulse"] is None
 
 
 def test_a_session_pulse_counts_only_its_own_events():
@@ -824,9 +758,9 @@ def test_a_session_pulse_counts_only_its_own_events():
         ],
     )
 
-    by_id = running_by_id(payload)
-    assert by_id["s1"]["pulse"] == live.pulse([NOW_TS - 5, NOW_TS - 8, NOW_TS - 290], NOW)
-    assert by_id["s2"]["pulse"] == live.pulse([NOW_TS - 160], NOW)
+    by_id = open_by_id(payload)
+    assert by_id["s1"]["pulse"] == open_units.pulse([NOW_TS - 5, NOW_TS - 8, NOW_TS - 290], NOW)
+    assert by_id["s2"]["pulse"] == open_units.pulse([NOW_TS - 160], NOW)
     assert sum(by_id["s1"]["pulse"]) == 3
     assert sum(by_id["s2"]["pulse"]) == 1
 
@@ -834,7 +768,7 @@ def test_a_session_pulse_counts_only_its_own_events():
 def test_a_session_with_no_events_has_a_flat_pulse():
     payload = assemble(command=command(sessions=[session("s1")]))
 
-    assert payload["running"][0]["pulse"] == [0] * 12
+    assert payload["open"][0]["pulse"] == [0] * 12
 
 
 def test_a_job_pulse_counts_its_event_times():
@@ -849,8 +783,8 @@ def test_a_job_pulse_counts_its_event_times():
         job_events={"job-1": events, "job-2": []},
     )
 
-    by_id = running_by_id(payload)
-    assert by_id["job-1"]["pulse"] == live.pulse([ago(280), ago(15), ago(14)], NOW)
+    by_id = open_by_id(payload)
+    assert by_id["job-1"]["pulse"] == open_units.pulse([ago(280), ago(15), ago(14)], NOW)
     assert sum(by_id["job-1"]["pulse"]) == 3
     assert by_id["job-2"]["pulse"] == [0] * 12
 
@@ -858,56 +792,28 @@ def test_a_job_pulse_counts_its_event_times():
 def test_a_job_missing_from_job_events_has_a_flat_pulse():
     payload = assemble(command=command(working=[job("job-1")]), job_events={})
 
-    assert payload["running"][0]["pulse"] == [0] * 12
+    assert payload["open"][0]["pulse"] == [0] * 12
 
 
-def test_quiet_units_go_last():
+def test_working_rows_are_ordered_by_newest_start_whatever_was_last_active():
     payload = assemble(
         command=command(
             sessions=[
-                session("quiet-1", status="not_heard_from", heard_ago=3000),
-                session("fresh-1", heard_ago=5),
-                session("fresh-2", heard_ago=60),
+                session("old", working_ago=600, heard_ago=5),
+                session("newest", working_ago=5, heard_ago=600),
+                session("mid", working_ago=120, heard_ago=120),
             ],
-            working=[job("job-1")],
+            working=[job("job-1", elapsed_s=300)],
         ),
-        job_events={"job-1": [{"at": ago(30), "event": {}}]},
+        job_events={"job-1": [{"at": ago(1), "event": {}}]},
     )
 
-    ids = [u["id"] for u in payload["running"]]
-    assert ids[-1] == "quiet-1"
-    assert set(ids[:-1]) == {"fresh-1", "fresh-2", "job-1"}
-
-
-def test_the_rest_are_ordered_by_most_recent_activity_first():
-    payload = assemble(
-        command=command(
-            sessions=[
-                session("old", heard_ago=600),
-                session("newest", heard_ago=5),
-                session("mid", heard_ago=120),
-            ]
-        )
-    )
-
-    assert [u["id"] for u in payload["running"]] == ["newest", "mid", "old"]
-
-
-def test_a_job_ranks_by_its_latest_event_among_sessions():
-    payload = assemble(
-        command=command(
-            sessions=[session("recent", heard_ago=5), session("stale", heard_ago=500)],
-            working=[job("job-1")],
-        ),
-        job_events={"job-1": [{"at": ago(200), "event": {}}, {"at": ago(100), "event": {}}]},
-    )
-
-    assert [u["id"] for u in payload["running"]] == ["recent", "job-1", "stale"]
+    assert [u["id"] for u in payload["open"]] == ["newest", "mid", "job-1", "old"]
 
 
 def test_a_dispatch_pulse_counts_its_steps_by_the_id_the_unit_carries():
     working = [dispatch_task("plan-a", "t1"), dispatch_task("plan-a", "t2")]
-    unit_ids = [u["id"] for u in assemble(command=command(working=working))["running"]]
+    unit_ids = [u["id"] for u in assemble(command=command(working=working))["open"]]
     first, second = unit_ids
     steps = [
         {"ts": NOW_TS - 5},
@@ -920,28 +826,28 @@ def test_a_dispatch_pulse_counts_its_steps_by_the_id_the_unit_carries():
         dispatch_steps={first: steps, second: [{"ts": NOW_TS - 160}]},
     )
 
-    by_id = running_by_id(payload)
-    assert by_id[first]["pulse"] == live.pulse([NOW_TS - 5, NOW_TS - 8, NOW_TS - 290], NOW)
+    by_id = open_by_id(payload)
+    assert by_id[first]["pulse"] == open_units.pulse([NOW_TS - 5, NOW_TS - 8, NOW_TS - 290], NOW)
     assert sum(by_id[first]["pulse"]) == 3
-    assert by_id[second]["pulse"] == live.pulse([NOW_TS - 160], NOW)
+    assert by_id[second]["pulse"] == open_units.pulse([NOW_TS - 160], NOW)
 
 
 def test_a_dispatch_pulse_accepts_datetime_step_times():
     working = [dispatch_task()]
-    (unit_id,) = [u["id"] for u in assemble(command=command(working=working))["running"]]
+    (unit_id,) = [u["id"] for u in assemble(command=command(working=working))["open"]]
 
     payload = assemble(
         command=command(working=working),
         dispatch_steps={unit_id: [{"ts": ago(3)}, {"ts": NOW_TS - 4}]},
     )
 
-    assert payload["running"][0]["pulse"][-1] == 2
+    assert payload["open"][0]["pulse"][-1] == 2
 
 
 def test_a_dispatch_task_with_no_steps_has_a_flat_pulse():
     payload = assemble(command=command(working=[dispatch_task()]), dispatch_steps={})
 
-    assert payload["running"][0]["pulse"] == [0] * 12
+    assert payload["open"][0]["pulse"] == [0] * 12
 
 
 def test_dispatch_steps_for_another_task_do_not_reach_this_one():
@@ -951,37 +857,25 @@ def test_dispatch_steps_for_another_task_do_not_reach_this_one():
         command=command(working=working), dispatch_steps={"plan-z:other": [{"ts": NOW_TS - 5}]}
     )
 
-    assert payload["running"][0]["pulse"] == [0] * 12
+    assert payload["open"][0]["pulse"] == [0] * 12
 
 
 def test_a_dispatch_task_was_last_active_at_its_newest_step():
     working = [dispatch_task(beat_ago=200)]
-    (unit_id,) = [u["id"] for u in assemble(command=command(working=working))["running"]]
+    (unit_id,) = [u["id"] for u in assemble(command=command(working=working))["open"]]
 
     payload = assemble(
         command=command(working=working),
         dispatch_steps={unit_id: [{"ts": NOW_TS - 90}, {"ts": NOW_TS - 6}, {"ts": NOW_TS - 30}]},
     )
 
-    assert payload["running"][0]["quiet_s"] == 6
+    assert iso(payload["open"][0]["last_step_at"]) == ago(6)
 
 
 def test_a_dispatch_task_without_steps_was_last_active_at_its_heartbeat():
     payload = assemble(command=command(working=[dispatch_task(beat_ago=20)]))
 
-    assert payload["running"][0]["quiet_s"] == 20
-
-
-def test_a_dispatch_task_with_fresh_steps_ranks_above_a_session_heard_longer_ago():
-    working = [dispatch_task()]
-    (unit_id,) = [u["id"] for u in assemble(command=command(working=working))["running"]]
-
-    payload = assemble(
-        command=command(working=working, sessions=[session("sess-1", heard_ago=10)]),
-        dispatch_steps={unit_id: [{"ts": NOW_TS - 2}]},
-    )
-
-    assert [u["kind"] for u in payload["running"]] == ["dispatch", "session"]
+    assert iso(payload["open"][0]["last_step_at"]) == ago(20)
 
 
 def test_a_dispatch_unit_counts_its_elapsed_time_from_when_the_run_started():
@@ -989,7 +883,7 @@ def test_a_dispatch_unit_counts_its_elapsed_time_from_when_the_run_started():
 
     payload = assemble(command=command(working=[task]))
 
-    assert payload["running"][0]["elapsed_s"] == 600
+    assert iso(payload["open"][0]["since"]) == ago(600)
 
 
 def test_a_dispatch_unit_elapsed_time_does_not_follow_its_newest_row():
@@ -998,16 +892,7 @@ def test_a_dispatch_unit_elapsed_time_does_not_follow_its_newest_row():
 
     payload = assemble(command=command(working=[young_row, old_row]))
 
-    assert [u["elapsed_s"] for u in payload["running"]] == [300, 300]
-
-
-def test_a_recent_session_ranks_above_an_automation_that_started_long_ago():
-    payload = assemble(
-        command=command(sessions=[session("sess-1", heard_ago=5)]),
-        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(600)}],
-    )
-
-    assert [u["id"] for u in payload["running"]] == ["sess-1", "run-1"]
+    assert [iso(u["since"]) for u in payload["open"]] == [ago(300), ago(300)]
 
 
 def test_an_automation_that_just_started_ranks_above_an_older_session():
@@ -1016,7 +901,7 @@ def test_an_automation_that_just_started_ranks_above_an_older_session():
         automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(10)}],
     )
 
-    assert [u["id"] for u in payload["running"]] == ["run-1", "sess-1"]
+    assert [u["id"] for u in payload["open"]] == ["run-1", "sess-1"]
 
 
 def test_automation_runs_rank_newest_start_first():
@@ -1028,21 +913,10 @@ def test_automation_runs_rank_newest_start_first():
         ]
     )
 
-    assert [u["id"] for u in payload["running"]] == ["new", "mid", "old"]
+    assert [u["id"] for u in payload["open"]] == ["new", "mid", "old"]
 
 
-def test_an_automation_quiet_seconds_count_from_when_it_started_and_it_is_never_quiet():
-    payload = assemble(
-        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(7200)}]
-    )
-
-    (unit,) = payload["running"]
-    assert unit["quiet_s"] == 7200
-    assert unit["elapsed_s"] == 7200
-    assert unit["quiet"] is False
-
-
-def test_an_automation_run_whose_steps_carry_no_times_keeps_a_flat_pulse():
+def test_an_automation_run_whose_steps_carry_no_times_has_no_pulse_or_last_step():
     run = {
         "id": "run-1",
         "name": "Nightly sync",
@@ -1053,10 +927,9 @@ def test_an_automation_run_whose_steps_carry_no_times_keeps_a_flat_pulse():
         ],
     }
 
-    (unit,) = assemble(automation_runs=[run])["running"]
+    (row,) = assemble(automation_runs=[run])["open"]
 
-    assert unit["pulse"] == [0] * 12
-    assert unit["quiet_s"] == 120
+    assert (row["pulse"], row["last_step_at"]) == (None, None)
 
 
 def test_only_active_tier_projects_appear():
@@ -1261,7 +1134,7 @@ def test_plans_without_a_map_are_left_out_before_the_cap():
     assert [m["slug"] for m in payload["maps"]] == ["drawn"]
 
 
-def test_assemble_names_the_boundary_its_pulses_end_at():
+def test_an_open_rows_pulse_ends_at_the_next_25_second_boundary():
     now = NOW + timedelta(seconds=7)
     payload = assemble(
         now=now,
@@ -1269,9 +1142,8 @@ def test_assemble_names_the_boundary_its_pulses_end_at():
         session_events=[{"session_id": "s1", "ts": NOW_TS - 1}],
     )
 
-    assert iso(payload["pulse_end"]) == NOW + timedelta(seconds=25)
-    assert payload["running"][0]["pulse"] == live.pulse([NOW_TS - 1], now)
-    assert payload["running"][0]["pulse"][10] == 1
+    assert payload["open"][0]["pulse"] == open_units.pulse([NOW_TS - 1], now)
+    assert payload["open"][0]["pulse"][10] == 1
 
 
 def test_a_need_that_blocks_is_flagged_and_one_that_does_not_is_not():
@@ -1357,7 +1229,7 @@ def test_blocking_needs_come_first_each_part_oldest_first_and_confirmations_last
     assert payload["needs_you"][4]["source"] == "Merge it"
 
 
-def test_an_idle_session_is_paused_and_leaves_running():
+def test_an_idle_session_is_your_turn_and_not_working():
     payload = assemble(
         command=command(
             sessions=[
@@ -1367,11 +1239,10 @@ def test_an_idle_session_is_paused_and_leaves_running():
         )
     )
 
-    assert [u["id"] for u in payload["running"]] == ["busy-1"]
-    assert payload["paused_sessions"] == 1
+    assert states(payload) == {"idle-1": "your_turn", "busy-1": "working"}
 
 
-def test_paused_sessions_counts_every_idle_session_without_a_question():
+def test_only_the_busy_session_is_working_among_idle_asking_and_ended_ones():
     payload = assemble(
         command=command(
             sessions=[
@@ -1384,102 +1255,39 @@ def test_paused_sessions_counts_every_idle_session_without_a_question():
         )
     )
 
-    assert payload["paused_sessions"] == 2
-    assert [u["id"] for u in payload["running"]] == ["busy-1"]
+    assert states(payload) == {
+        "idle-1": "your_turn",
+        "idle-2": "your_turn",
+        "idle-3": "needs_you",
+        "busy-1": "working",
+    }
 
 
-def test_an_idle_session_with_a_question_is_in_needs_you_only():
+def test_an_idle_session_with_a_question_needs_you_and_is_not_working():
     payload = assemble(
         command=command(sessions=[session("ask-1", state="idle", asking=question())])
     )
 
-    assert payload["running"] == []
-    assert payload["paused_sessions"] == 0
+    assert states(payload) == {"ask-1": "needs_you"}
     assert [e["kind"] for e in payload["needs_you"]] == ["question"]
 
 
-def test_an_idle_session_not_heard_from_for_too_long_stays_in_running_as_quiet():
+def test_an_idle_session_not_heard_from_for_too_long_counts_as_working():
     stalled = session("stalled-1", state="idle", status="not_heard_from", heard_ago=2 * 86_400)
 
     payload = assemble(command=command(sessions=[stalled]))
 
-    (unit,) = payload["running"]
-    assert unit["id"] == "stalled-1"
-    assert unit["quiet"] is True
-    assert unit["status"] == "not_heard_from"
-    assert payload["paused_sessions"] == 0
+    assert states(payload) == {"stalled-1": "working"}
 
 
-def test_last_event_at_is_null_with_nothing_running():
-    assert assemble()["last_event_at"] is None
-    assert (
-        assemble(command=command(sessions=[session("gone", state="ended")]))["last_event_at"]
-        is None
-    )
-
-
-def test_last_event_at_is_the_newest_activity_across_the_running_units():
-    payload = assemble(
-        command=command(
-            sessions=[session("s1", heard_ago=100)],
-            working=[job("job-1"), dispatch_task("plan-a", "t1", beat_ago=500)],
-        ),
-        job_events={"job-1": [{"at": ago(300)}, {"at": ago(30)}]},
-        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(900)}],
-    )
-
-    assert iso(payload["last_event_at"]) == ago(30)
-
-
-def test_last_event_at_counts_a_session_event_newer_than_it_was_last_heard():
-    payload = assemble(
-        command=command(sessions=[session("s1", heard_ago=100)]),
-        session_events=[{"session_id": "s1", "ts": NOW_TS - 20}],
-    )
-
-    assert iso(payload["last_event_at"]) == ago(20)
-
-
-def test_last_event_at_counts_a_dispatch_step_newer_than_its_heartbeat():
-    working = [dispatch_task("plan-a", "t1", beat_ago=200)]
-    (unit_id,) = [u["id"] for u in assemble(command=command(working=working))["running"]]
-
-    payload = assemble(
-        command=command(working=working), dispatch_steps={unit_id: [{"ts": NOW_TS - 6}]}
-    )
-
-    assert iso(payload["last_event_at"]) == ago(6)
-
-
-def test_last_event_at_for_an_automation_alone_is_when_it_started():
-    payload = assemble(
-        automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(120)}]
-    )
-
-    assert iso(payload["last_event_at"]) == ago(120)
-
-
-def test_a_finished_unit_in_recent_does_not_move_last_event_at():
-    payload = assemble(recent=[finished("job", "job-1", ago(10))])
-
-    assert payload["last_event_at"] is None
-
-
-def test_sessions_jobs_and_dispatch_tasks_have_activity_data_and_automations_do_not():
+def test_sessions_jobs_and_dispatch_tasks_have_a_pulse_and_automations_do_not():
     payload = assemble(
         command=command(sessions=[session("s1")], working=[job("job-1"), dispatch_task()]),
         automation_runs=[{"id": "run-1", "name": "Nightly sync", "started_at": ago(120)}],
     )
 
-    flags = {u["kind"]: u["has_activity_data"] for u in payload["running"]}
+    flags = {u["kind"]: u["pulse"] is not None for u in payload["open"]}
     assert flags == {"session": True, "job": True, "dispatch": True, "automation": False}
-
-
-def test_a_job_with_no_events_still_has_activity_data():
-    payload = assemble(command=command(working=[job("job-1")]), job_events={})
-
-    assert payload["running"][0]["has_activity_data"] is True
-    assert payload["running"][0]["pulse"] == [0] * 12
 
 
 def finished(
