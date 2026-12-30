@@ -15,6 +15,7 @@ from app.sessions import store as sessions_store
 LABEL_HOLDS = timedelta(minutes=30)
 DEFAULT_SESSION = "Claude session"
 LISTED = 5
+NOTE_LIMIT = 4000
 READY = "Ready to start"
 
 _PROJECT_KEYS = (
@@ -97,15 +98,17 @@ def _holder(
     live = status == "running" or (
         status == "idle" and sessions.open_question(reporting) is not None
     )
-    own_card = bool(
-        (branch and branch == item["session_branch"])
-        or (session and session == item["session_label"])
-    )
+    if session:
+        own_card = session == item["session_label"]
+    else:
+        own_card = bool(branch) and branch == item["session_branch"]
     own_report = own_card or bool(
         reporting
         and (
-            (branch and branch == autolink.matchable_branch(reporting["branch"]))
-            or session in (reporting["session_id"], sessions.short_id(reporting["session_id"]))
+            session in (reporting["session_id"], sessions.short_id(reporting["session_id"]))
+            or (
+                branch and branch == reporting["branch"] and not (session and item["session_label"])
+            )
         )
     )
     labelled = bool(item["session_label"]) and now - item["updated_at"] < LABEL_HOLDS
@@ -245,12 +248,17 @@ async def start(
     take: bool,
     take_over: bool,
 ) -> dict[str, Any]:
+    branch = autolink.matchable_branch(branch)
     item = await _item(card) if card else None
     slug = await _home(item) or project
     if slug is None:
         matches = await _holding(repo) if repo else []
         if len(matches) > 1:
-            return {"projects": [{k: p[k] for k in ("slug", "title", "lines")} for p in matches]}
+            listed = {"projects": [{k: p[k] for k in ("slug", "title", "lines")} for p in matches]}
+            if item:
+                why = "several projects hold this repo; call again naming the project"
+                listed |= {"taken": False, "not_taken": why}
+            return listed
         if not matches:
             what = f"holds the repo {repo!r}" if repo else "has this card on a step"
             raise WorkError(f"no active project {what}; name one with project", 404)
@@ -284,10 +292,24 @@ async def start(
     }
 
 
-def _changes(outcome: str, link: dict[str, Any], note: str | None) -> dict[str, Any]:
+def _refuse_finish(row: dict[str, Any], outcome: str, session: str | None) -> None:
+    holder = row["session_label"]
+    if outcome in ("paused", "in_review") and session and holder and holder != session:
+        raise WorkError(f"the card is now another session's: {holder}", 409)
+    if outcome in ("paused", "in_review", "dropped") and row["status"] == "done":
+        raise WorkError(f"the card is already done, so it can't be finished as {outcome}", 409)
+
+
+def _changes(
+    row: dict[str, Any], outcome: str, link: dict[str, Any], note: str | None
+) -> dict[str, Any]:
+    """The card's writes; none for a card that is already done."""
+    if row["status"] == "done":
+        return {}
     fields = dict(link)
     if note and note.strip():
-        fields["note"] = note.strip()
+        added = f"{row['note']}\n{note.strip()}" if row["note"] else note.strip()
+        fields["note"] = added[-NOTE_LIMIT:]
     if outcome == "shipped":
         fields["status"] = "done"
     elif outcome == "dropped":
@@ -305,19 +327,23 @@ async def finish(
     note: str | None,
     project_note: str | None,
     note_seen: datetime | None,
+    session: str | None,
 ) -> dict[str, Any]:
     """The card and the project's note change in one transaction, or neither does."""
     item = await _item(card)
     slug = await _home(item)
     if slug is None and project_note is not None:
         raise WorkError("the card is under no project, so project_note has nowhere to go")
-    fields = _changes(outcome, link, note)
     project = replaced = None
     async with get_pool().acquire() as conn, conn.transaction():
         if slug:
             old = await projects.lock_note(conn, slug, note_seen)
             project = {"slug": slug, "latest_update": old["text"], "latest_update_at": old["at"]}
-        await backlog.write_item(conn, card, **fields)
+        row = await backlog.lock_item(conn, card)
+        _refuse_finish(row, outcome, session)
+        fields = _changes(row, outcome, link, note)
+        if fields:
+            await backlog.write_item(conn, card, **fields)
         if project_note is not None:
             at = await projects.write_note(conn, slug, project_note)
             project |= {"latest_update": project_note, "latest_update_at": at}

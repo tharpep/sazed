@@ -239,7 +239,8 @@ async def take_item(
             updated_at = NOW()
         WHERE id = $1 AND status = ANY($5::text[])
           AND ($6::bool OR session_label IS NULL OR updated_at <= NOW() - $7::interval
-               OR session_label = $8::text OR session_branch = $3::text)
+               OR CASE WHEN $8::text IS NULL THEN session_branch = $3::text
+                       ELSE session_label = $8::text END)
         RETURNING id
         """,
         item_id,
@@ -269,6 +270,14 @@ async def lock_status(conn: asyncpg.Connection, item_id: uuid.UUID) -> str | Non
     """The item's status, with its row locked until the transaction ends, so two approvals or
     starts on one card cannot both record."""
     return await conn.fetchval("SELECT status FROM backlog_items WHERE id = $1 FOR UPDATE", item_id)
+
+
+async def lock_item(conn: asyncpg.Connection, item_id: uuid.UUID) -> dict[str, Any]:
+    """What finishing a card checks and adds to, its row locked until the transaction ends."""
+    row = await conn.fetchrow(
+        "SELECT status, session_label, note FROM backlog_items WHERE id = $1 FOR UPDATE", item_id
+    )
+    return dict(row)
 
 
 async def set_plan_state(conn: asyncpg.Connection, item_id: uuid.UUID, **fields: Any) -> None:
@@ -379,8 +388,7 @@ async def _renumber(conn, ordered_ids: list[uuid.UUID]) -> None:
     )
     for n, item_id in enumerate(ordered_ids, start=1):
         await conn.execute(
-            "UPDATE backlog_items SET rank = $2, updated_at = NOW() WHERE id = $1 AND rank IS "
-            "DISTINCT FROM $2",
+            "UPDATE backlog_items SET rank = $2 WHERE id = $1 AND rank IS DISTINCT FROM $2",
             item_id,
             n,
         )

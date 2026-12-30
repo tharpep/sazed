@@ -45,6 +45,7 @@ class FinishRequest(BaseModel):
     note: str | None = Field(None, max_length=4000)
     project_note: str | None = Field(None, max_length=1200)
     note_seen: datetime | None = None
+    session: str | None = Field(None, min_length=1, max_length=80)
 
     @model_validator(mode="after")
     def _outcome_has_what_it_needs(self):
@@ -90,6 +91,7 @@ async def finish(body: FinishRequest):
             note=body.note,
             project_note=body.project_note,
             note_seen=body.note_seen,
+            session=body.session,
         )
     except projects.StaleNote as e:
         return stale_note(e)
