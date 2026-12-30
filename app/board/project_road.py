@@ -164,7 +164,7 @@ def _lane_steps(
                 sub=lane.get("sub", ""),
                 needs=next((s["needs"] for s in waiting if s.get("needs")), None),
                 parts=list(
-                    dict.fromkeys(p for s in stops for p in _stop_parts(s, by_id, parts, carried))
+                    dict.fromkeys(p for s in waiting for p in _stop_parts(s, by_id, parts, carried))
                 ),
                 done=statuses.count("done"),
                 total=len(statuses) - statuses.count("dropped"),
