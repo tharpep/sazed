@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from fastapi.encoders import jsonable_encoder
 
-from app.board import plan_map, rollup
+from app.board import plan_map, rollup, service
 from app.board.plan_map import MapError
 
 MIGRATIONS = Path(__file__).parent.parent / "app" / "migrations"
@@ -165,8 +165,8 @@ REFUSED = {
     "no parts": (lambda m: m.update(parts=[], links=[]), ""),
     "41 parts": (_add(*[plain(f"p{i}") for i in range(37)]), ""),
     "a part that is text": (_add("lodge"), ""),
-    "upper case id": (_add(plain("Lodge")), "Lodge"),
-    "41 character id": (_add(plain("x" * 41)), "x" * 41),
+    "upper case id": (_add(plain("Lodge")), "Lodge|5"),
+    "41 character id": (_add(plain("x" * 41)), "x" * 41 + "|5"),
     "empty id": (_add(plain("")), ""),
     "id that is a number": (_add(plain(7)), ""),
     "no id": (_add({"name": "A part", "what": "Something"}), ""),
@@ -270,7 +270,7 @@ def test_a_map_is_at_most_64_kib_though_it_breaks_no_other_limit():
     refused(full("山"))
 
 
-MAP = the_map()
+MAP = {key: value for key, value in the_map().items() if key != "road"}
 
 
 def cid(n: int) -> str:
@@ -649,15 +649,15 @@ PARTS = {
 
 @pytest.mark.parametrize(("own", "carried", "expected"), PARTS.values(), ids=PARTS.keys())
 def test_a_steps_parts_come_from_the_stop_or_else_its_cards(own, carried, expected):
-    cards = [card(i + 1, part=p) for i, p in enumerate(carried)]
+    cards = [card(i + 1, ws=1, part=p) for i, p in enumerate(carried)]
     fields = {"part": own} if own else {}
     made = [stop("gate", "main", *range(1, len(cards) + 1), **fields)]
-    out = build(cards=cards, plan=road_plan(made, cards=cards))
+    out = build(cards=cards, streams=[ws(1)], plan=road_plan(made, cards=cards))
     assert steps(out)["gate"]["parts"] == expected
 
 
 def test_a_lane_has_every_part_of_its_stops_once_each_in_order():
-    cards = [card(1, part="you")]
+    cards = [card(1, ws=1, part="you")]
     made = [
         stop("clear", "paths", status="done", part="base"),
         stop("widen", "paths", 1),
@@ -809,9 +809,10 @@ def test_a_cards_status_follows_its_stage_and_a_quiet_week_stalls_it(stage, move
     ids=str,
 )
 def test_a_cards_part_is_its_own_when_the_map_has_it_else_its_stops(own, stop_part, expected):
-    cards = [card(1, part=own)]
+    cards = [card(1, ws=1, part=own)]
     fields = {"part": stop_part} if stop_part else {}
-    out = build(cards=cards, plan=road_plan([stop("gate", "main", 1, **fields)], cards=cards))
+    plan = road_plan([stop("gate", "main", 1, **fields)], cards=cards)
+    out = build(cards=cards, streams=[ws(1)], plan=plan)
     assert listed(out)[cid(1)]["part"] == expected
 
 
@@ -820,3 +821,94 @@ def test_a_card_naming_a_part_the_map_does_not_have_is_a_problem():
     kept = card(2, ws=1, part="place")
     out = build(cards=[lost, kept], streams=[ws(1)])
     assert out["problems"] == ['card 1234abcd names part "gone", which the map does not have']
+
+
+def test_a_parked_card_is_neither_listed_nor_counted_on_its_step():
+    parked, live, shut = card(1, "parked"), card(2, "doing", ws=1), card(3, "done", ws=1)
+    made = [
+        stop("lone", "main", 1),
+        stop("pair", "main", 1, 2),
+        stop("shut", "main", 1, 3),
+    ]
+    plan = road_plan(made, cards=[parked, live, shut])
+    out = build(cards=[live, shut], streams=[ws(1)], plan=plan)
+    got = {sid: (s["cards"], s["done"], s["total"]) for sid, s in steps(out).items()}
+    assert got == {
+        "lone": ([], 0, 0),
+        "pair": ([cid(2)], 0, 1),
+        "shut": ([cid(3)], 1, 1),
+    }
+    assert set(listed(out)) == {cid(2), cid(3)}
+
+
+@pytest.mark.parametrize(
+    ("own", "stop_part", "parts"),
+    [("you", None, ["you"]), (None, None, []), (None, "base", ["base"])],
+    ids=["outnumbered by another project's", "only another project's has one", "the stop has one"],
+)
+def test_another_projects_card_never_uses_its_own_part_here(own, stop_part, parts):
+    mine = card(1, ws=1, part=own)
+    theirs = [card(2, ws=9, part="place"), card(3, ws=9, part="place")]
+    fields = {"part": stop_part} if stop_part else {}
+    plan = road_plan([stop("gate", "main", 2, 3, 1, **fields)], cards=[mine, *theirs])
+    out = build(cards=[mine, *theirs], streams=[ws(1)], plan=plan)
+    assert steps(out)["gate"]["parts"] == parts
+    assert [listed(out)[c["id"]]["part"] for c in theirs] == [stop_part, stop_part]
+    assert listed(out)[cid(1)]["part"] == (own or stop_part)
+
+
+def test_a_stops_part_that_the_map_lacks_is_a_problem_naming_the_stop_and_the_part():
+    out = build(plan=road_plan([stop("lookout", part="tower"), stop("gate", part="place")]))
+    [problem] = out["problems"]
+    assert "lookout" in problem and "tower" in problem
+
+
+def test_a_job_card_beside_item_cards_is_left_off_without_failing_the_read():
+    job = {
+        "id": uuid.UUID(int=900),
+        "status": "needs_input",
+        "title": "A job",
+        "requested_by": "console",
+        "params": {},
+        "meta": {},
+        "created_at": NOW,
+        "started_at": NOW,
+        "finished_at": None,
+    }
+    beside = service._job_card(job, {}) | {"moved_at": None}
+    out = build(cards=[beside, card(1, ws=1, part="place")], streams=[ws(1)])
+    assert set(listed(out)) == {cid(1)}
+    assert steps(out)[wid(1)]["cards"] == [cid(1)]
+    assert steps(out)[wid(1)]["parts"] == ["place"]
+    assert out["problems"] == []
+
+
+def test_an_in_that_names_no_part_is_named_with_the_part_that_holds_it():
+    m = the_map()
+    part(m, "place")["in"] = "ghost"
+    message = refused(m)
+    assert "ghost" in message and "place" in message
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"name": "A part", "what": "Something"}, plain(""), plain(12), "lodge"],
+    ids=["no id", "empty id", "a number for an id", "not an object"],
+)
+def test_a_part_with_no_usable_id_is_named_by_its_place_in_the_list(bad):
+    m = the_map()
+    m["parts"] += [plain("shed"), plain("well"), bad]
+    message = refused(m)
+    assert re.search(r"(?<!\d)7(?!\d)", message), message
+
+
+def test_a_cycle_names_a_part_inside_it_and_not_one_that_hangs_off_it():
+    m = the_map(links=[])
+    m["parts"] = [
+        plain("hanger", **{"in": "ring-a"}),
+        plain("ring-a", **{"in": "ring-b"}),
+        plain("ring-b", **{"in": "ring-a"}),
+    ]
+    message = refused(m)
+    assert "ring-a" in message or "ring-b" in message, message
+    assert "hanger" not in message

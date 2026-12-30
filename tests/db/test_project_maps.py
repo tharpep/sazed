@@ -5,6 +5,7 @@ Interface under test: `projects.get_map(slug)` and `projects.save_map(slug, map,
 return the body of GET /board/projects/{slug}/map and raise plan_map.MapError (404, 409, 422).
 """
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -198,23 +199,29 @@ async def test_the_put_route_answers_like_the_get_route_and_409s_a_stale_save(db
 
 
 @pytest.mark.parametrize(
-    ("road", "plan", "used"),
+    ("road", "plan", "used", "named"),
     [
-        ("next-walks", "old-walks", "next-walks"),
-        (None, "old-walks", "old-walks"),
-        ("bare-walks", None, None),
-        (None, "bare-walks", None),
-        (None, None, None),
+        ("next-walks", "old-walks", "next-walks", None),
+        (None, "old-walks", "old-walks", None),
+        ("bare-walks", "old-walks", "old-walks", "bare-walks"),
+        ("ghost-walks", "old-walks", "old-walks", "ghost-walks"),
+        ("bare-walks", None, None, "bare-walks"),
+        ("ghost-walks", None, None, "ghost-walks"),
+        (None, "bare-walks", None, None),
+        (None, None, None, None),
     ],
     ids=[
         "the map's road wins",
         "the project's plan without a road",
-        "a road with no plan map",
+        "a road with no plan map falls back to the plan",
+        "a road to no plan falls back to the plan",
+        "a road with no plan map and no plan",
+        "a road to no plan and no plan",
         "a plan with no plan map",
         "no plan at all",
     ],
 )
-async def test_the_road_comes_from_the_maps_road_or_the_projects_plan(db, road, plan, used):
+async def test_the_road_comes_from_the_maps_road_or_the_projects_plan(db, road, plan, used, named):
     await plan_with_map("next-walks", [gate(status="next")])
     await plan_with_map("old-walks", [gate(status="next")])
     await plan_with_map("bare-walks", None)
@@ -222,6 +229,62 @@ async def test_the_road_comes_from_the_maps_road_or_the_projects_plan(db, road, 
     out = await read()
     assert out["road"]["plan"] == used
     assert [s["id"] for s in out["road"]["steps"]] == (["gate"] if used else [step])
+    if named:
+        assert any(named in problem for problem in out["problems"]), out["problems"]
+    else:
+        assert out["problems"] == []
+
+
+async def test_a_parked_card_stays_off_the_road_and_the_cards(db):
+    parked = await card(db, "Move the post", status="parked")
+    live = await card(db, "Paint the post", status="shortlisted")
+    stops = [gate(links=[parked]), {"id": "post", "lane": "main", "title": "The post"}]
+    stops[1]["links"] = [parked, live]
+    await plan_with_map("next-walks", stops)
+    await project(the_map=MAP | {"road": "next-walks"})
+    out = await read()
+    got = {s["id"]: (s["cards"], s["done"], s["total"]) for s in out["road"]["steps"]}
+    assert got == {"gate": ([], 0, 0), "post": ([live], 0, 1)}
+    assert [c["id"] for c in out["cards"]] == [live]
+
+
+@pytest.mark.parametrize(
+    ("destination", "kept"),
+    [
+        ("another step of its project", "place"),
+        ("another project", None),
+        ("another project with the same part id", None),
+        ("no project", None),
+    ],
+)
+async def test_a_move_keeps_a_cards_part_only_inside_its_project(db, http, destination, kept):
+    step = await project()
+    boats = {"parts": [{"id": "boat", "name": "Boats", "what": "On the water"}], "links": []}
+    targets = {
+        "another step of its project": (
+            await projects.create_workstream(SLUG, title="A second walk")
+        )["id"],
+        "another project": await project("river-map", boats),
+        "another project with the same part id": await project("hill-map"),
+        "no project": None,
+    }
+    item = (await http.post("/backlog", json=filing(step, part="place"))).json()["id"]
+    res = await http.patch(f"/backlog/{item}", json={"workstream_id": targets[destination]})
+    assert res.status_code == 200
+    assert res.json()["part"] == kept
+    assert await part_of(db, item) == kept
+
+
+async def test_two_saves_at_once_let_exactly_one_through(db):
+    await project()
+    maps = [{"parts": [part], "links": []} for part in MAP["parts"]]
+    results = await asyncio.gather(
+        *(projects.save_map(SLUG, m, 1) for m in maps), return_exceptions=True
+    )
+    [lost] = [r for r in results if isinstance(r, BaseException)]
+    assert isinstance(lost, MapError) and lost.status == 409, repr(lost)
+    [won] = [r for r in results if not isinstance(r, BaseException)]
+    assert (await row(db))[:2] == (won["map"], 2)
 
 
 async def test_a_road_stop_reads_its_linked_cards_needs_and_part(db):
