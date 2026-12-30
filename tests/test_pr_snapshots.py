@@ -170,7 +170,7 @@ def _item(status, **over):
     return {
         "id": uuid.uuid4(), "type": "planned", "status": status, "title": "Card",
         "repos": ["tharpep/sazed"], "effort": None, "impact": None, "rank": None,
-        "job_id": None, "workstream_id": None, "plan_id": None, "plan_section": None,
+        "job_id": None, "workstream_id": None, "plan_id": None, "plan_section": None, "part": None,
         "plan_version": None, "created_at": NOW, "updated_at": NOW, "decided_at": NOW,
         "session_label": None, "session_branch": None, "pr_repo": None, "pr_number": None,
     } | over  # fmt: skip

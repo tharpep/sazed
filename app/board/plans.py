@@ -331,7 +331,9 @@ async def _map_row(slug: str) -> dict[str, Any]:
         raise MapError(str(e), 404) from e
 
 
-async def get_map(slug: str, version: int | None = None) -> dict[str, Any]:
+async def get_map(
+    slug: str, version: int | None = None, *, cards: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """A plan's map at a version (default the latest), resolved from the board."""
     row = await _map_row(slug)
     v = version or row["current_version"]
@@ -341,7 +343,8 @@ async def get_map(slug: str, version: int | None = None) -> dict[str, Any]:
     if found is None:
         raise MapError(f"no version {v}", 404)
     sections = [s["id"] for s in plan_text.sections(found["body"])]
-    resolved = await _resolved(str(row["id"]), found["map"], sections, await _cards())
+    cards = await _cards() if cards is None else cards
+    resolved = await _resolved(str(row["id"]), found["map"], sections, cards)
     return {"slug": slug, "version": v, "map": resolved}
 
 

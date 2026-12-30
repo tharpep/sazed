@@ -917,3 +917,60 @@ def test_ops_nested_past_the_limit_are_refused_before_they_are_copied():
     with pytest.raises(MapError) as caught:
         plan_map.apply(base(), [op], "deep")
     assert caught.value.status == 422
+
+
+def test_a_stops_needs_may_reach_60_characters_and_no_further():
+    assert plan_map.validate(with_stop(needs="x" * 60)) is None
+    invalid(with_stop(needs="x" * 61))
+
+
+@pytest.mark.parametrize("bad", [7, True, [], {}], ids=repr)
+def test_a_stops_needs_must_be_text(bad):
+    invalid(with_stop(needs=bad))
+
+
+@pytest.mark.parametrize("bad", ["", "Upper", "has space", "x" * 41, 7, []], ids=repr)
+def test_a_stops_part_must_be_a_part_id(bad):
+    assert plan_map.validate(with_stop(part="x" * 40)) is None
+    invalid(with_stop(part=bad))
+
+
+def needy(links=None, cards=(), status=None) -> str:
+    m = stop_with(links, status)
+    m["stops"][0]["needs"] = "a yes"
+    out = plan_map.resolve(m, list(cards), ["step-1"], PLAN)
+    return out["stops"][0]["resolved"]["status"]
+
+
+@pytest.mark.parametrize(
+    ("still_open", "finished", "stays"),
+    [
+        ({}, {"status": "done"}, "done"),
+        ({"status": "next"}, {"status": "dropped"}, "dropped"),
+        ({"status": "blocked"}, {"status": "done"}, "done"),
+        (
+            {"links": [link(1)], "cards": [card(1, "doing")]},
+            {"links": [link(1)], "cards": [card(1, "done")]},
+            "done",
+        ),
+        (
+            {"links": [link(1)], "cards": [card(1, "inbox")]},
+            {"links": [link(1)], "cards": [card(1, "dismissed")]},
+            "dropped",
+        ),
+        ({"links": ["section:step-1"]}, {"status": "done"}, "done"),
+        ({"links": [link(99)]}, {"status": "done"}, "done"),
+    ],
+    ids=[
+        "no status",
+        "hand next",
+        "hand blocked",
+        "linked card",
+        "inbox card",
+        "empty section",
+        "dangling link",
+    ],
+)
+def test_needs_makes_an_open_stop_needs_me_and_leaves_a_finished_one(still_open, finished, stays):
+    assert needy(**still_open) == "needs_me"
+    assert needy(**finished) == stays

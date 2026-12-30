@@ -103,6 +103,27 @@ async def update_project(slug: str, body: ProjectUpdate):
         raise _error(e) from e
 
 
+class MapSave(BaseModel):
+    map: Any
+    expected_version: int = Field(..., ge=0, le=2**31 - 1)
+
+
+@router.get("/projects/{slug}/map")
+async def get_project_map(slug: str):
+    try:
+        return await projects.get_map(slug)
+    except plan_map.MapError as e:
+        raise HTTPException(e.status, str(e)) from e
+
+
+@router.put("/projects/{slug}/map")
+async def save_project_map(slug: str, body: MapSave):
+    try:
+        return await projects.save_map(slug, body.map, body.expected_version)
+    except plan_map.MapError as e:
+        raise HTTPException(e.status, str(e)) from e
+
+
 @router.post("/projects/{slug}/workstreams", status_code=201)
 async def create_workstream(slug: str, body: WorkstreamCreate):
     try:

@@ -609,6 +609,7 @@ def _item(**fields):
         "plan_id": None,
         "plan_section": None,
         "plan_version": None,
+        "part": None,
         "session_label": None,
         "session_branch": None,
         "pr_repo": None,
@@ -630,7 +631,7 @@ _OLD_CARD_KEYS = {
 
 def test_a_card_keeps_every_old_key_and_gains_plan_approval_and_started():
     plain = board._item_card(_item(), [], {})
-    assert set(plain) == _OLD_CARD_KEYS | {"about", "plan_approval", "started"}
+    assert set(plain) == _OLD_CARD_KEYS | {"about", "part", "plan_approval", "started"}
     assert (plain["plan_approval"], plain["started"]) == (None, None)
     at = datetime.now(UTC)
     approved = _item(
@@ -670,8 +671,8 @@ def test_a_job_card_carries_the_new_keys_as_null():
         "finished_at": None,
     }
     found = board._job_card(job, {})
-    assert set(found) == _OLD_CARD_KEYS | {"about", "plan_approval", "started"}
-    assert (found["plan_approval"], found["started"]) == (None, None)
+    assert set(found) == _OLD_CARD_KEYS | {"about", "part", "plan_approval", "started"}
+    assert (found["plan_approval"], found["started"], found["part"]) == (None, None, None)
 
 
 async def test_a_card_read_gains_its_history(monkeypatch):

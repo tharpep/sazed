@@ -119,6 +119,7 @@ def _done_item(title, finished):
         "plan_id": None,
         "plan_section": None,
         "plan_version": None,
+        "part": None,
         "session_label": None,
         "session_branch": None,
         "pr_repo": None,

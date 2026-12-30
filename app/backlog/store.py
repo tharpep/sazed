@@ -38,6 +38,12 @@ def similar(a: str, b: str) -> bool:
     return overlap >= 0.75 or SequenceMatcher(None, a.lower(), b.lower()).ratio() >= 0.82
 
 
+_PART_KEPT_WITHIN_A_PROJECT = (
+    "part = CASE WHEN (SELECT project_id FROM workstreams WHERE id = backlog_items.workstream_id) "
+    "IS NOT DISTINCT FROM (SELECT project_id FROM workstreams WHERE id = ${n}) THEN part END"
+)
+
+
 def _row(rec) -> dict[str, Any]:
     d = dict(rec)
     if isinstance(d.get("sources"), str):
@@ -119,6 +125,7 @@ async def create_item(
     plan_id: uuid.UUID | None = None,
     plan_section: str | None = None,
     plan_version: int | None = None,
+    part: str | None = None,
     note: str | None = None,
     db: asyncpg.Connection | asyncpg.Pool | None = None,
 ) -> dict[str, Any]:
@@ -126,8 +133,8 @@ async def create_item(
         """
         INSERT INTO backlog_items
             (type, title, summary, why, repos, effort, impact, sources, fingerprint, source,
-             workstream_id, plan_id, plan_section, plan_version, note)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15)
+             workstream_id, plan_id, plan_section, plan_version, part, note)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16)
         RETURNING *
         """,
         type_,
@@ -144,6 +151,7 @@ async def create_item(
         plan_id,
         plan_section,
         plan_version,
+        part,
         note,
     )
     return _row(rec)
@@ -166,6 +174,7 @@ async def update_item(item_id: uuid.UUID, **fields: Any) -> dict[str, Any] | Non
         "plan_id",
         "plan_section",
         "plan_version",
+        "part",
         "session_label",
         "session_branch",
         "pr_repo",
@@ -177,6 +186,8 @@ async def update_item(item_id: uuid.UUID, **fields: Any) -> dict[str, Any] | Non
             raise ValueError(f"can't update {key}")
         args.append(value)
         sets.append(f"{key} = ${len(args)}")
+        if key == "workstream_id" and "part" not in fields:
+            sets.append(_PART_KEPT_WITHIN_A_PROJECT.format(n=len(args)))
     if "status" in fields and fields["status"] in ("approved", "dismissed", "done"):
         sets.append("decided_at = NOW()")
     if "title" in fields:

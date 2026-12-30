@@ -138,7 +138,7 @@ def test_the_board_card_shows_the_link_and_the_doing_stage():
     item = {
         "id": uuid.uuid4(), "type": "planned", "status": "shortlisted", "title": "Card",
         "repos": ["tharpep/sazed"], "effort": None, "impact": None, "rank": None,
-        "job_id": None, "workstream_id": None, "plan_id": None, "plan_section": None,
+        "job_id": None, "workstream_id": None, "plan_id": None, "plan_section": None, "part": None,
         "plan_version": None, "created_at": now, "updated_at": now,
         "session_label": "cc-7", "session_branch": "feature/x",
         "pr_repo": "tharpep/sazed", "pr_number": 12,
