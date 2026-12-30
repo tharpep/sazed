@@ -87,6 +87,15 @@ async def get_job(job_id: uuid.UUID) -> dict[str, Any] | None:
     return _row(rec) if rec else None
 
 
+async def by_id_prefix(prefix: str) -> list[dict[str, Any]]:
+    """The id and title of up to 20 jobs whose id starts with these hex characters."""
+    rows = await get_pool().fetch(
+        "SELECT id, title FROM jobs WHERE id::text LIKE $1 ORDER BY created_at LIMIT 20",
+        f"{prefix}%",
+    )
+    return [dict(r) for r in rows]
+
+
 async def pr_review_open(repo: str, pr_number: int) -> bool:
     """A review of this PR is already waiting or running, so another push doesn't queue a second."""
     found = await get_pool().fetchval(

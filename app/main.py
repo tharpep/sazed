@@ -62,6 +62,7 @@ from app.routers import (
     tools,
     use,
     voice,
+    work,
     worker,
 )
 
@@ -224,6 +225,9 @@ app.include_router(
 )
 app.include_router(
     board.router, prefix="/board", tags=["board"], dependencies=[Depends(verify_api_key)]
+)
+app.include_router(
+    work.router, prefix="/work", tags=["work"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
     agent_profiles.router,

@@ -3,6 +3,7 @@
 import json
 import re
 import uuid
+from datetime import timedelta
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -14,6 +15,7 @@ from app.db import get_pool
 TYPES = ("idea", "bug", "gap", "optimization", "planned", "known_issue", "guard")
 OPEN = ("new", "shortlisted")
 STATUSES = ("new", "shortlisted", "approved", "done", "dismissed", "stale", "parked")
+_TAKEABLE = (*OPEN, "approved")
 
 _STOP = set(
     "a an the and or for to of in on with into via by is are be use using add support new "
@@ -162,7 +164,10 @@ async def create_item(
     return _row(rec)
 
 
-async def update_item(item_id: uuid.UUID, **fields: Any) -> dict[str, Any] | None:
+async def write_item(
+    db: asyncpg.Connection | asyncpg.Pool, item_id: uuid.UUID, **fields: Any
+) -> bool:
+    """update_item's write alone, for a caller's transaction; ranks are renumbered after it."""
     allowed = {
         "status",
         "note",
@@ -199,16 +204,55 @@ async def update_item(item_id: uuid.UUID, **fields: Any) -> dict[str, Any] | Non
         args.append(fingerprint(fields["title"]))
         sets.append(f"fingerprint = ${len(args)}")
     args.append(item_id)
-    rec = await get_pool().fetchrow(
+    rec = await db.fetchrow(
         f"UPDATE backlog_items SET {', '.join(sets)}, updated_at = NOW() "
         f"WHERE id = ${len(args)} RETURNING id",
         *args,
     )
-    if rec and "title" in fields:
+    return rec is not None
+
+
+async def update_item(item_id: uuid.UUID, **fields: Any) -> dict[str, Any] | None:
+    found = await write_item(get_pool(), item_id, **fields)
+    if found and "title" in fields:
         names.name_soon()
-    if rec and "status" in fields:
+    if found and "status" in fields:
         await normalize_ranks()  # leaving (or re-entering) the open views shifts the order
-    return await get_item(item_id) if rec else None
+    return await get_item(item_id) if found else None
+
+
+async def take_item(
+    item_id: uuid.UUID,
+    *,
+    label: str,
+    branch: str | None,
+    suggested: str,
+    own_label: str | None,
+    take_over: bool,
+    holds: timedelta,
+) -> bool:
+    """Put an open card on this session in one statement, so two sessions cannot both get it."""
+    row = await get_pool().fetchrow(
+        """
+        UPDATE backlog_items
+        SET session_label = $2, session_branch = COALESCE($3::text, session_branch, $4),
+            updated_at = NOW()
+        WHERE id = $1 AND status = ANY($5::text[])
+          AND ($6::bool OR session_label IS NULL OR updated_at <= NOW() - $7::interval
+               OR CASE WHEN $8::text IS NULL THEN session_branch = $3::text
+                       ELSE session_label = $8::text END)
+        RETURNING id
+        """,
+        item_id,
+        label,
+        branch,
+        suggested,
+        list(_TAKEABLE),
+        take_over,
+        holds,
+        own_label,
+    )
+    return row is not None
 
 
 PLAN_STATE_COLUMNS = (
@@ -228,6 +272,14 @@ async def lock_status(conn: asyncpg.Connection, item_id: uuid.UUID) -> str | Non
     return await conn.fetchval("SELECT status FROM backlog_items WHERE id = $1 FOR UPDATE", item_id)
 
 
+async def lock_item(conn: asyncpg.Connection, item_id: uuid.UUID) -> dict[str, Any]:
+    """What finishing a card checks and adds to, its row locked until the transaction ends."""
+    row = await conn.fetchrow(
+        "SELECT status, session_label, note FROM backlog_items WHERE id = $1 FOR UPDATE", item_id
+    )
+    return dict(row)
+
+
 async def set_plan_state(conn: asyncpg.Connection, item_id: uuid.UUID, **fields: Any) -> None:
     sets, args = [], []
     for key, value in fields.items():
@@ -242,7 +294,9 @@ async def set_plan_state(conn: asyncpg.Connection, item_id: uuid.UUID, **fields:
     )
 
 
-_LINK_FIELDS = "SELECT id, status, repos, session_branch, pr_repo, pr_number FROM backlog_items"
+_LINK_FIELDS = (
+    "SELECT id, title, status, repos, session_branch, pr_repo, pr_number FROM backlog_items"
+)
 # A prefix or a branch shared by more cards than this is ambiguous long before the cap.
 _LINK_LOOKUP_LIMIT = 20
 
@@ -334,8 +388,7 @@ async def _renumber(conn, ordered_ids: list[uuid.UUID]) -> None:
     )
     for n, item_id in enumerate(ordered_ids, start=1):
         await conn.execute(
-            "UPDATE backlog_items SET rank = $2, updated_at = NOW() WHERE id = $1 AND rank IS "
-            "DISTINCT FROM $2",
+            "UPDATE backlog_items SET rank = $2 WHERE id = $1 AND rank IS DISTINCT FROM $2",
             item_id,
             n,
         )

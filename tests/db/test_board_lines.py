@@ -224,7 +224,7 @@ async def test_closing_the_top_ranked_card_moves_no_other_projects_card(db, http
     shifted = await db.fetchrow(
         "SELECT rank, updated_at FROM backlog_items WHERE id = $1", key(begun)
     )
-    assert shifted["rank"] == 1 and shifted["updated_at"] > stopped
+    assert shifted["rank"] == 1 and shifted["updated_at"] == stopped
     assert await lines(http, "garden") == before
 
 

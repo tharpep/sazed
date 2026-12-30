@@ -17,6 +17,13 @@ class ProjectError(ValueError):
     pass
 
 
+class StaleNote(ProjectError):
+    def __init__(self, text: str | None, at: datetime | None) -> None:
+        saved = f"saved {at.isoformat()}: {text}" if at else "there is none"
+        super().__init__(f"the project's note is not the one you read; {saved}")
+        self.text, self.at = text, at
+
+
 _PROJECT_FIELDS = {"title", "summary", "state", "rank", "repos", "plan", "latest_update"}
 _WORKSTREAM_FIELDS = {"title", "summary", "position", "state", "depends_on"}
 
@@ -280,7 +287,28 @@ async def create_project(*, slug: str, title: str, **fields: Any) -> dict[str, A
     return await get_project(slug)
 
 
-async def update_project(slug: str, **fields: Any) -> dict[str, Any]:
+async def lock_note(conn: Any, slug: str, note_seen: datetime | None) -> dict[str, Any]:
+    """The note with its row locked; StaleNote when `note_seen` is given and is not its time."""
+    row = await conn.fetchrow(
+        "SELECT latest_update, latest_update_at FROM projects WHERE slug = $1 FOR UPDATE", slug
+    )
+    if note_seen is not None and note_seen != row["latest_update_at"]:
+        raise StaleNote(row["latest_update"], row["latest_update_at"])
+    return {"text": row["latest_update"], "at": row["latest_update_at"]}
+
+
+async def write_note(conn: Any, slug: str, text: str) -> datetime:
+    return await conn.fetchval(
+        "UPDATE projects SET latest_update = $2, latest_update_at = NOW(), updated_at = NOW() "
+        "WHERE slug = $1 RETURNING latest_update_at",
+        slug,
+        text,
+    )
+
+
+async def update_project(
+    slug: str, *, note_seen: datetime | None = None, **fields: Any
+) -> dict[str, Any]:
     pid = await _project_id(slug)
     sets, args = [], []
     for key, value in fields.items():
@@ -290,13 +318,20 @@ async def update_project(slug: str, **fields: Any) -> dict[str, Any]:
         sets.append(f"{key} = ${len(args)}")
     if "latest_update" in fields:
         sets.append("latest_update_at = NOW()")
+    replaced = None
     if sets:
         args.append(pid)
-        await get_pool().execute(
-            f"UPDATE projects SET {', '.join(sets)}, updated_at = NOW() WHERE id = ${len(args)}",
-            *args,
-        )
-    return await get_project(slug)
+        async with get_pool().acquire() as conn, conn.transaction():
+            if note_seen is not None or "latest_update" in fields:
+                old = await lock_note(conn, slug, note_seen)
+                if "latest_update" in fields and old["text"]:
+                    replaced = old
+            await conn.execute(
+                f"UPDATE projects SET {', '.join(sets)}, updated_at = NOW() "
+                f"WHERE id = ${len(args)}",
+                *args,
+            )
+    return await get_project(slug) | {"replaced": replaced}
 
 
 async def _check_depends(project_id: uuid.UUID, ws_id: uuid.UUID | None, deps: list[uuid.UUID]):
