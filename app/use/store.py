@@ -32,16 +32,13 @@ async def opens(first: date, last: date) -> list[Record]:
 
 
 async def buzzes(start: datetime, end: datetime) -> Record:
-    """What reached the phone, was opened and was marked wrong from `start` to before `end`.
-
-    One press marks every row of its kind and state, so those rows count once.
-    """
+    """What reached the phone, was opened, and was marked wrong (once per kind and state)."""
     return await get_pool().fetchrow(
         "SELECT count(*) FILTER (WHERE buzzed_at >= $1 AND buzzed_at < $2) AS reached,"
         " count(*) FILTER (WHERE buzzed_at >= $1 AND buzzed_at < $2 AND opened_at IS NOT NULL)"
         " AS opened,"
-        " count(DISTINCT CASE WHEN correction ? 'waiting' THEN id::text ELSE kind || ' ' || state END)"
-        " FILTER (WHERE at >= $1 AND at < $2 AND correction IS NOT NULL) AS wrong"
+        " count(DISTINCT CASE WHEN correction ? 'waiting' THEN id::text"
+        " ELSE kind || ' ' || state END) FILTER (WHERE at >= $1 AND at < $2 AND correction IS NOT NULL) AS wrong"
         " FROM buzzes",
         start,
         end,

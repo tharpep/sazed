@@ -97,8 +97,6 @@ Tests live in `tests/` (pytest, pytest-asyncio in auto mode). No DB or network: 
 - `POST /routines/{id}/undo {day, rev}` puts back the state before the last tap, a stop included; 409 when there is nothing to undo. A stopped routine leaves the answer, so its undo sends the `rev` the stop was sent with plus one. `ticked_today` says the last tap was that day's tick.
 - A missed fixed day stays `next` until the one after it is at most a day away (`caught_up`, worked out on every read and not stored). A tick on a later day adds the days since the last one to `gaps`, newest 12 kept; the console suggests the gap really kept from them.
 
-**Use counts (`app/use/`, `routers/use.py`, migration 063):** `POST /use/opens {page, device}` adds one to `page_opens` for the New York day; the table holds only day, page, device and a number. `GET /use` answers this week and the one before for page opens, notes saved (the gateway's notes list, `inbox` and `notes` only, by `source`) and buzzes. A `before` with no history to fill it is null, and `notes` is null when the notes service doesn't answer.
-
 **Backlog (`app/backlog/`, migration 005, plans/07 section 9b):**
 - `backlog_items` holds ideas, bugs, gaps, optimizations, planned work and known issues.
 - **Never deleted.** Dismissed and stale items stay so `store.similar` dedupe keeps them from coming back.
@@ -195,11 +193,9 @@ app/
     devices.py         — POST /devices/register, GET /devices, POST /devices/{id}/approve, POST /devices/{id}/send, POST /devices/note and WS /devices/socket (device token)
     record.py          — GET /record/digest, POST /record/lines/{id}/fine, POST /record/lines/{id}/undo
     home.py            — GET and POST /home/swaps, DELETE /home/swaps/{id}
-    use.py             — POST /use/opens, GET /use
   notes/               — Notes filer: filer.py (file_text), filing.py (Filing, FilerUsage, FilerError), prompt.py, client.py (gateway vault routes, NotesError), service.py (file_note, sweep_once), saved.py (filing after a phone or PC save), links.py (opens saved links that are due), sweep.py (background sweep), tools.py (chat's notes read tools)
   sessions/            — Claude Code sessions from hooks: service.py (ingest, card links, reads), store.py (SQL)
   home/                — Home's swapped priorities: store.py (SQL)
-  use/                 — What gets used: service.py (the week's counts), store.py (SQL)
   devices/             — Device presence and commands: service.py (tokens, online, frame rules, timers, sends), store.py (SQL), live.py (the device_command listener), tools.py (chat's `devices` and `send_to_device` tools)
 chat.py                — CLI for testing (calls local /chat)
 ```
