@@ -387,6 +387,7 @@ async def test_a_cards_own_fault_rests_that_card_alone(db, model, answer):
     "fault",
     [
         api_status(anthropic.AuthenticationError, 401),
+        api_status(anthropic.APIStatusError, 402),
         api_status(anthropic.PermissionDeniedError, 403),
         api_status(anthropic.NotFoundError, 404),
         api_status(anthropic.RateLimitError, 429),
@@ -395,7 +396,7 @@ async def test_a_cards_own_fault_rests_that_card_alone(db, model, answer):
         anthropic.APITimeoutError(request=_REQUEST),
         unreachable(),
     ],
-    ids=["401", "403", "404", "429", "500", "529", "timeout", "no-connection"],
+    ids=["401", "402", "403", "404", "429", "500", "529", "timeout", "no-connection"],
 )
 async def test_a_fault_that_is_not_the_cards_ends_the_run_and_rests_nobody(db, model, fault):
     await add_many(11)
