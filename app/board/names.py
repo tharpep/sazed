@@ -122,7 +122,7 @@ async def _ask(card: Mapping[str, Any]) -> str | None:
             messages=[{"role": "user", "content": json.dumps(listed, ensure_ascii=False)}],
         )
     except anthropic.APIStatusError as exc:
-        if exc.status_code == 429 or exc.status_code >= 500:
+        if exc.status_code in (401, 403, 404, 429) or exc.status_code >= 500:
             raise
         logger.warning("Card names: the request for card %s was refused: %s", card["id"], exc)
         return None
