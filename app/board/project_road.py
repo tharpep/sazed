@@ -114,6 +114,18 @@ def _by_lane(m: dict[str, Any]) -> list[tuple[dict[str, Any], list[dict[str, Any
     return [(lane, [s for s in m["stops"] if s["lane"] == lane["id"]]) for lane in m["lanes"]]
 
 
+def drawn_cards(m: dict[str, Any], by_id: dict[str, Any]) -> list[str]:
+    """The cards of what the page draws of a resolved plan map: its open stops, or its lanes."""
+    if len(_road_order(m)) <= MAX_STOP_STEPS:
+        return road_cards(m, by_id)
+    drawn = [
+        stops
+        for _, stops in _by_lane(m)
+        if any(_is_open(s) or s["resolved"]["status"] == "done" for s in stops)
+    ]
+    return _lane_cards([s for stops in drawn for s in stops], by_id)
+
+
 def _stop_steps(
     m: dict[str, Any],
     ordered: list[dict[str, Any]],
@@ -295,7 +307,7 @@ def build(
         for card_id in step["cards"]:
             on_step.setdefault(card_id, step["id"])
     past = _past(workstreams, done_lanes, by_id)
-    wanted = own.union(*(entry["cards"] for entry in [*steps, *past]))
+    wanted = own.union(drawn_cards(plan["map"], by_id) if plan else [])
     listed, problems = [], []
     road = the_map.get("road") if the_map else None
     if road and (plan is None or plan["slug"] != road):

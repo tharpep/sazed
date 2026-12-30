@@ -486,6 +486,27 @@ async def test_the_list_counts_the_cards_the_road_borrows(world, http, drawn):
     assert sorted((await world.moved())["cards"]) == sorted([lent, own])
 
 
+@pytest.mark.parametrize("more", [13, 14], ids=["stops", "lanes"])
+async def test_the_list_and_the_page_agree_on_a_long_road(world, http, more):
+    orchard = world.project("orchard")
+    world.project("garden", road="garden-road")
+    lent = [world.card_as("in_flight", "open", orchard)]
+    lent += [world.card_as("done", key, orchard) for key in ("shut", "past", "cut")]
+    world.road(
+        "garden-road",
+        stop("dig", lent[0]),
+        stop("gate", lent[1], status="done"),
+        stop("pond", lent[2], status="done", lane="over"),
+        stop("wall", lent[3], status="dropped", lane="never"),
+        *(stop(f"bed-{n}") for n in range(more)),
+    )
+    world.roads["garden-road"]["lanes"] += [{"id": i, "name": i} for i in ("over", "never")]
+    world.was(a_page(), "garden")
+    shown = (await world.moved())["cards"]
+    assert sorted(shown) == sorted(lent[:1] if more == 13 else lent[:3])
+    assert (await listed(http))["garden"]["count"] == len(shown)
+
+
 async def test_the_list_counts_against_seen_and_not_before(world, step, http):
     world.card_as("needs_me", "merge", step)
     world.was(a_page(), seen=await world.page())
