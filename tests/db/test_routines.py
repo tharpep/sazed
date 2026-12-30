@@ -74,8 +74,9 @@ async def test_two_taps_at_once_count_once(api, db):
 
 
 async def test_the_same_new_routine_saved_twice_at_once_is_one_row(api, db):
-    await asyncio.gather(*(api.put(f"/routines/{ONE}", json=SHEETS) for _ in range(4)))
-    assert await db.fetchval("SELECT count(*) FROM routines") == 1
+    saves = await asyncio.gather(*(api.put(f"/routines/{ONE}", json=SHEETS) for _ in range(4)))
+    assert [s.status_code for s in saves] == [200] * 4
+    assert await db.fetchval("SELECT array_agg(rev) FROM routines") == [1]
 
 
 async def test_a_stopped_routine_keeps_its_row_and_returns_to_its_place(api, db):
