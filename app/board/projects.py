@@ -7,7 +7,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from app.board import lines, plans, project_map, project_road, rollup, service, waits
+from app.board import lines, looks, plans, project_map, project_road, rollup, service, waits
 from app.board import store as board_store
 from app.board.plan_map import MapError
 from app.db import get_pool
@@ -177,6 +177,7 @@ async def _build(
     read: tuple[list[dict[str, Any]], dict[uuid.UUID, datetime]] | None = None,
     with_lines: bool = False,
     with_waits: bool = True,
+    with_moved: bool = False,
 ) -> Listed:
     """The rolled-up projects; `with_lines` needs `with_waits`, which reads the roads."""
     ids = [r["id"] for r in rows]
@@ -189,8 +190,10 @@ async def _build(
     )
     streams, plan_saves = await asyncio.gather(_workstreams(ids), _plan_saves(ids))
     by_ws = _by_workstream(cards)
-    roads, parked = await asyncio.gather(
-        _roads(rows if with_waits else [], cards), _parked(ids if with_lines else [])
+    roads, parked, seen = await asyncio.gather(
+        _roads(rows if with_waits else [], cards),
+        _parked(ids if with_lines else []),
+        looks.read(ids if with_moved else []),
     )
     by_id = waits.stamped(cards, active)
     moved_by_id = _by_card_id(turned)
@@ -223,6 +226,14 @@ async def _build(
                 step_of=step_of,
                 part_of=project_road.card_parts(the_map, road, steps, cards) if the_map else {},
             )
+        if with_moved:
+            project["moved"] = looks.counted(
+                seen.get(row["id"]),
+                [card for step in steps for card in step["cards"]],
+                _by_card_id(moves),
+                moved_by_id,
+                now,
+            )
         if not with_cards:
             for step in steps:
                 step.pop("cards")
@@ -254,7 +265,9 @@ async def board() -> dict[str, Any]:
 async def list_projects(
     include_closed: bool = False, with_lines: bool = True
 ) -> list[dict[str, Any]]:
-    return await _build(await _rows(include_closed), with_cards=False, with_lines=with_lines)
+    return await _build(
+        await _rows(include_closed), with_cards=False, with_lines=with_lines, with_moved=with_lines
+    )
 
 
 async def get_project(slug: str) -> dict[str, Any] | None:
@@ -399,15 +412,18 @@ async def get_map(slug: str) -> dict[str, Any]:
     row["map"] = json.loads(row["map"]) if row["map"] else None
     active: set[str] = set()
     turned: dict[uuid.UUID, datetime] = {}
-    cards, moves = await asyncio.gather(
-        service.cards(all_done=True, active_plans=active), board_store.last_moves(turned)
+    cards, moves, seen = await asyncio.gather(
+        service.cards(all_done=True, active_plans=active),
+        board_store.last_moves(turned),
+        looks.read([row["id"]]),
     )
     _stamp_moves(cards, moves)
     streams = (await _workstreams([row["id"]])).get(row["id"], [])
     ladder = rollup.workstreams(streams, _by_workstream(cards))
     road = (row["map"] or {}).get("road")
     plan = await _road(road, cards) or await _road(row["plan"], cards)
-    body = project_map.build(row, cards, ladder, plan, datetime.now(UTC))
+    now = datetime.now(UTC)
+    body = project_map.build(row, cards, ladder, plan, now)
     stops = project_road.asking(row["map"], plan["map"], ladder, cards) if plan else []
     body["waits"] = _waits(
         ladder,
@@ -421,6 +437,7 @@ async def get_map(slug: str) -> dict[str, Any]:
     for wait in body["waits"]:
         if wait["kind"] == "say" and wait["step"] not in drawn:
             wait["step"] = None
+    body["moved"] = looks.moved(seen.get(row["id"]), body, turned, now)
     return body
 
 

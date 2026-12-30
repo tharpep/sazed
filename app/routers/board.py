@@ -6,7 +6,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.board import actions, command, dispatch, live, plan_map, plans, projects, service
+from app.board import actions, command, dispatch, live, looks, plan_map, plans, projects, service
 from app.dependencies import ShapeV2
 
 router = APIRouter()
@@ -99,6 +99,18 @@ async def get_project(slug: str, v2: ShapeV2):
 async def update_project(slug: str, body: ProjectUpdate):
     try:
         return await projects.update_project(slug, **_fields(body))
+    except projects.ProjectError as e:
+        raise _error(e) from e
+
+
+class Look(BaseModel):
+    opened: str | None = Field(None, max_length=120, pattern=r"^[^:\x00]+:[^\x00]+$")
+
+
+@router.post("/projects/{slug}/look", status_code=204)
+async def look_at_project(slug: str, body: Look | None = None):
+    try:
+        await looks.look(slug, body.opened if body else None)
     except projects.ProjectError as e:
         raise _error(e) from e
 
