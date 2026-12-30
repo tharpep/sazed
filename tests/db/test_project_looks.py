@@ -169,6 +169,15 @@ async def test_a_part_added_during_a_visit_is_new_until_the_next_one(base):
     assert (await projects.get_map(SLUG))["moved"] is None
 
 
+async def test_a_part_added_between_visits_is_new_in_the_next_one(base):
+    pid = await project(base)
+    await look()
+    await age(base, pid, 11 * MINUTE)
+    await projects.save_map(SLUG, drawn("place", "gate"), 1)
+    await look()
+    assert (await projects.get_map(SLUG))["moved"]["parts"] == ["gate"]
+
+
 async def test_opened_holds_at_most_200(base):
     pid = await project(base)
     for n in range(201):
