@@ -134,11 +134,16 @@ def _going(helpers: list[dict[str, Any]], now: datetime) -> dict[str, list[dict[
     found: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for h in helpers:
         if h["last_ts"] >= cutoff and not sessions.finished(h["started_ts"], h["stopped_ts"]):
-            since = moment(h["last_ts"] if h["started_ts"] is None else h["started_ts"])
+            since = moment(h["first_ts"] if h["started_ts"] is None else h["started_ts"])
             found[h["session_id"]].append({"name": h["agent_type"] or "helper", "since": since})
     for going in found.values():
         going.sort(key=lambda h: h["since"])
     return found
+
+
+def _ended(report: dict[str, Any], ended_at: datetime | None) -> bool:
+    """Whether the hooks' end closes this report, which a computer may list just after it."""
+    return ended_at is not None and report["heard_at"] <= ended_at + REPORT_SLACK
 
 
 def _source(
@@ -151,9 +156,10 @@ def _source(
     hooked = view is not None and view["state"] != "ended"
     if report is None:
         return "hooks" if hooked else None
-    if ended_at and ended_at > report["heard_at"]:
+    if _ended(report, ended_at):
         return None
-    ahead = view is not None and view["last_heard_at"] > report["device_heard_at"] + REPORT_SLACK
+    listed_at = report["device_heard_at" if report["open"] else "heard_at"]
+    ahead = view is not None and view["last_heard_at"] > listed_at + REPORT_SLACK
     if report["open"] and (now - report["device_heard_at"] <= REPORT_SLACK or not ahead):
         return "report"
     return "hooks" if ahead and hooked else None
@@ -235,8 +241,9 @@ def build(
     now: datetime,
     failed: frozenset[str],
     ended: dict[str, datetime] | None = None,
+    job_last: dict[str, datetime | None] | None = None,
 ) -> list[dict[str, Any]]:
-    """The `open` rows, ordered by state; `ended` dates the ends `command` no longer lists."""
+    """The `open` rows by state; `job_last` is each job's newest event, None when unreadable."""
     views = {s["session_id"]: s for s in command["sessions"]}
     reported = {r["session_id"]: r for r in reports}
     going = _going(helpers, now)
@@ -265,6 +272,9 @@ def build(
                 )
             )
     for w in work_units(command, job_events, dispatch_steps, automation_runs, now, failed):
+        last = None if w["kind"] == "automation" else w["last"]
+        if w["kind"] == "job" and job_last is not None:
+            last = job_last.get(w["id"], w["started"])
         rows.append(
             {
                 "kind": w["kind"],
@@ -274,7 +284,7 @@ def build(
                 "since": w["started"],
                 "doing": w["doing"],
                 "asks": None,
-                "last_step_at": None if w["kind"] == "automation" else iso(w["last"]),
+                "last_step_at": iso(last),
                 "helpers": [],
                 "pulse": w["pulse"] if w["has_activity_data"] else None,
                 "computer": None,
@@ -309,7 +319,7 @@ def recent(
         if session_id in listed or session_id in held:
             continue
         ended_at = ended.get(session_id)
-        if report["open"] and not (ended_at and ended_at > report["heard_at"]):
+        if report["open"] and not _ended(report, ended_at):
             continue
         if title := session_title(report["name"], views.get(session_id)):
             kept.append(

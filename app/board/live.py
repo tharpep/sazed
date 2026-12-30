@@ -295,6 +295,7 @@ def assemble(
     helpers: list[dict[str, Any]] | None = None,
     computers: list[dict[str, Any]] | None = None,
     ended: dict[str, datetime] | None = None,
+    job_last: dict[str, datetime | None] | None = None,
 ) -> dict[str, Any]:
     failed = frozenset(degraded or [])
     running, paused, last_event = _running(
@@ -311,6 +312,7 @@ def assemble(
         now=now,
         failed=failed,
         ended=ended,
+        job_last=job_last,
     )
     finished = open_units.recent(
         recent or [],
@@ -389,6 +391,7 @@ async def summary() -> dict[str, Any]:
         ),
         "helpers": _read("helpers", sessions.helpers(helped, helped_since), [], failed, gate),
         "computers": _read("open_sessions", sessions.computers(RECENT_HOURS), [], failed, gate),
+        "job_last": _read("job_events", jobs.last_event_times(job_ids), None, failed, gate),
         "automations": _read("automations", automations.running_runs(), [], failed, gate),
         "held": _read("held", record.pending_held(), [], failed, gate),
         "confirmations": _read("confirmations", record.confirmations_pending(), 0, failed, gate),
@@ -407,7 +410,12 @@ async def summary() -> dict[str, Any]:
     job_times: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in found["job_events"]:
         job_times[str(row["job_id"])].append({"at": row["at"]})
+    if found["job_last"] is None:
+        job_last = {str(job_id): None for job_id in job_ids}
+    else:
+        job_last = {str(row["job_id"]): row["at"] for row in found["job_last"]}
     return assemble(
+        job_last=job_last,
         recent=_recent_rows(
             found["recent_jobs"],
             found["recent_runs"],

@@ -15,5 +15,3 @@ CREATE TABLE IF NOT EXISTS open_sessions (
     heard_at     TIMESTAMPTZ NOT NULL,
     open         BOOLEAN NOT NULL
 );
-
-CREATE INDEX IF NOT EXISTS open_sessions_heard ON open_sessions (heard_at DESC);

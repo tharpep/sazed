@@ -225,7 +225,7 @@ async def open_reports(hours: int) -> list[dict[str, Any]]:
 
 
 async def helpers(session_ids: list[str], since: float) -> list[dict[str, Any]]:
-    """Each subagent of these sessions heard since `since`, with its newest start, stop and ts."""
+    """Each subagent heard since `since`: its newest start and stop, newest and oldest kept ts."""
     rows = await get_pool().fetch(
         """
         SELECT session_id, agent_id,
@@ -233,7 +233,8 @@ async def helpers(session_ids: list[str], since: float) -> list[dict[str, Any]]:
                    FILTER (WHERE agent_type IS NOT NULL))[1] AS agent_type,
                MAX(ts) FILTER (WHERE kind = 'agent_start') AS started_ts,
                MAX(ts) FILTER (WHERE kind = 'agent_stop') AS stopped_ts,
-               MAX(ts) AS last_ts
+               MAX(ts) AS last_ts,
+               MIN(ts) AS first_ts
         FROM agent_session_events
         WHERE session_id = ANY($1::text[]) AND agent_id <> ''
         GROUP BY session_id, agent_id
