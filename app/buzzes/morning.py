@@ -16,17 +16,16 @@ logger = logging.getLogger(__name__)
 CHECK_SECONDS = 60
 DATES_HOUR = 9
 MESSAGE_MAX = 300
-BODY_MAX = 800
 
 _task: asyncio.Task | None = None
 
 
-def _listed(titles: list[str]) -> str:
+def _listed(titles: list[str], room: int) -> str:
     """The titles one to a line, ending in how many more there are when they don't fit."""
     for shown in range(len(titles), 0, -1):
         more = [f"and {len(titles) - shown} more"] if shown < len(titles) else []
         text = "\n".join([*titles[:shown], *more])
-        if len(text) <= MESSAGE_MAX:
+        if len(text) <= room:
             return text
     return f"{len(titles)} things"
 
@@ -37,11 +36,16 @@ async def send_waiting(at: datetime) -> None:
     rows = await service.to_send(at)
     if not rows:
         return
+    names = await service.about_to_mute({row["kind"] for row in rows})
+    warning = f"\nLeave this alone too and these go quiet: {', '.join(names)}." if names else ""
+    room = MESSAGE_MAX - len(warning)
     first = rows[0]
     kind = first["kind"]
     go = f"/api/buzzes/{first['id']}/go"
     if len(rows) == 1:
         title, body = first["title"], first["message"]
+        if len(body) > room:
+            body = f"{body[: room - 1]}…"
         refs = {k: v for k, v in json.loads(first["refs"]).items() if k != "url"}
         url = go if first["url"] else None
     else:
@@ -49,11 +53,10 @@ async def send_waiting(at: datetime) -> None:
         title = f"{len(rows)} things that waited"
         if at.hour == rule.QUIET_UNTIL:
             title = f"{len(rows)} things from the night"
-        body = _listed([row["title"] for row in rows])
+        body = _listed([row["title"] for row in rows], room)
         refs = {}
         url = f"{go}?all=1"
-    if names := await service.about_to_mute({row["kind"] for row in rows}):
-        body = f"{body[:BODY_MAX]}\nLeave this alone too and these go quiet: {', '.join(names)}."
+    body += warning
     if await notify_simple(kind, title, body, refs, url=url, buzz_id=str(first["id"])):
         await service.sent(rows)
 

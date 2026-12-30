@@ -1127,18 +1127,22 @@ async def test_one_morning_message_counts_once_however_many_it_lists(api, clock,
     ]
 
 
-@pytest.mark.parametrize("waiting", [1, 2])
+@pytest.mark.parametrize("waiting", [1, 2, 20])
 async def test_a_morning_message_warns_before_the_kind_mutes(api, clock, gateway, morning, waiting):
     clock.at = NIGHT - 2 * DAY + 12 * HOUR
     await _ignored(api, clock, 2)
     clock.at = NIGHT
     for n in range(waiting):
-        await _decide(api, clock, subjects=[f"job:night{n}"])
+        subjects = [f"job:night{n}"]
+        await _decide(api, clock, subjects=subjects, title="A job " * 8, message="x" * 500)
 
     await _at_seven(clock, morning)
 
     warning = f"Leave this alone too and these go quiet: {FAILED}."
-    assert gateway.phone[-1]["message"].splitlines()[-1] == warning
+    message = gateway.phone[-1]["message"]
+    assert message.splitlines()[-1] == warning
+    assert len(message) <= 300
+    assert waiting < 20 or " more\n" in message
     clock.at = NOON
     assert (await _decide(api, clock, subjects=["job:next"]))["state"] == "held"
 

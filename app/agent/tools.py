@@ -2583,8 +2583,8 @@ TOOLS: list[ToolDef] = [
             "in a few sentences; depth='deep' (several minutes) writes a fuller report, use it "
             "only when asked for depth or the question clearly needs it. Waits up to a minute; "
             "if the job is still running it returns a job_id, and a note is added to this "
-            "conversation when it finishes. Prefer web_search for a single quick fact and aggregate_search for "
-            "what people or news outlets are saying."
+            "conversation when it finishes. Prefer web_search for a single quick fact and "
+            "aggregate_search for what people or news outlets are saying."
         ),
         input_schema={
             "type": "object",
