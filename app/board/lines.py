@@ -94,6 +94,12 @@ def _kind(card: dict[str, Any]) -> str:
     return "yours" if verdict.startswith("approve") and checks != "running" else "review"
 
 
+def _mergeable(card: dict[str, Any]) -> bool:
+    pr = card.get("pr") or {}
+    checks = (pr.get("checks") or {}).get("state")
+    return pr.get("state") == "open" and checks != "failing" and _verdict(card) != "request_changes"
+
+
 def _moved(card: dict[str, Any]) -> datetime:
     """The card's last change, or later when a session working on it was heard from."""
     link = card.get("session_link") or {}
@@ -166,7 +172,7 @@ def _next(
             yours,
             key=lambda c: (not _verdict(c).startswith("approve"), _rank(c), _moved(c)),
         )
-        return "merge" if card.get("pr") else "answer", card, None
+        return "merge" if _mergeable(card) else "answer", card, None
 
     unfinished = [c for c in started if _kind(c) in _UNFINISHED]
     if unfinished and all(_still(c, now) for c in unfinished):

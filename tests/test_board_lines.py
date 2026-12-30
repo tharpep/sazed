@@ -425,6 +425,21 @@ def test_a_reviewed_draft_is_not_to_merge():
     is_next(out, "resume", "a")
 
 
+@pytest.mark.parametrize(
+    "pull",
+    [
+        pr("closed"),
+        pr("merged"),
+        pr("draft"),
+        pr(checks="failing"),
+        pr(checks="failing", verdict="approve"),
+        pr(verdict="request_changes"),
+    ],
+)
+def test_a_card_that_needs_pryce_never_says_merge_when_it_cannot_be_merged(pull):
+    is_next(of(card("a", "needs_me", pull=pull)), "answer", "a")
+
+
 def test_a_card_that_needs_pryce_and_has_a_pull_request_is_a_merge():
     is_next(of(card("a", "needs_me", pull=pr())), "merge", "a")
 
