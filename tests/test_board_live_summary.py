@@ -947,7 +947,7 @@ async def test_an_ended_session_is_named_by_its_card_and_left_out_with_no_name(s
     assert titles == {"carded": "Live board feed", "repo-only": "sazed"}
 
 
-async def test_ended_sessions_do_not_enter_running_or_the_pulse_reads(stores):
+async def test_ended_sessions_do_not_enter_open_or_the_pulse_reads(stores):
     stores.ended_sessions = [ended_session("gone-1", 100)]
 
     payload = await live.summary()

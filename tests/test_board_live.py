@@ -164,7 +164,6 @@ def session(
     card=None,
     doing="editing the router",
     asking=None,
-    project=None,
 ):
     return {
         "session_id": session_id,
@@ -185,7 +184,7 @@ def session(
         "question": asking,
         "link": {"status": "none", "card_id": None, "candidates": []},
         "card": card,
-        "project": project,
+        "project": None,
         "pr": None,
     }
 
@@ -1376,7 +1375,7 @@ def test_get_board_live_returns_what_live_summary_returns(client, monkeypatch):
     payload = {
         "now": NOW.isoformat(),
         "needs_you": [],
-        "running": [],
+        "open": [],
         "projects": [],
         "maps": [],
         "degraded": [],
@@ -1398,7 +1397,7 @@ def test_get_board_live_is_not_read_as_a_card_id(client, monkeypatch):
         return {
             "now": NOW.isoformat(),
             "needs_you": [],
-            "running": [],
+            "open": [],
             "projects": [],
             "maps": [],
             "degraded": [],
