@@ -575,3 +575,46 @@ async def test_a_buzz_corrected_and_then_undone_is_not_wrong(api):
     undone = await api.delete(f"/buzzes/{asked['id']}/correct")
     assert undone.status_code == 200, undone.text
     assert (await week(api))["buzzes"]["now"] == {"reached": 1, "opened": 0, "wrong": 0}
+
+
+async def asked_for(db, state: str, kind: str = "run_failed") -> uuid.UUID:
+    buzz_id = uuid.uuid4()
+    await db.execute(
+        "INSERT INTO buzzes (id, at, last_at, kind, title, message, state, why, buzzed_at)"
+        " VALUES ($1, $2, $2, $3, 'Invented run failed', 'boom', $4, 'invented', $5)",
+        buzz_id,
+        dec(29),
+        kind,
+        state,
+        dec(29) if state == "buzzed" else None,
+    )
+    return buzz_id
+
+
+async def press_wrong(api, buzz_id: uuid.UUID) -> None:
+    response = await api.post(f"/buzzes/{buzz_id}/correct")
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("state", ["buzzed", "held"])
+async def test_one_press_that_marks_every_row_of_a_kind_and_state_is_wrong_once(api, db, state):
+    rows = [await asked_for(db, state) for _ in range(3)]
+
+    await press_wrong(api, rows[0])
+
+    assert (await week(api))["buzzes"]["now"]["wrong"] == 1
+
+
+async def test_a_press_on_each_of_two_kinds_is_wrong_twice(api, db):
+    for kind in ("run_failed", "deploy_failed"):
+        rows = [await asked_for(db, "buzzed", kind) for _ in range(2)]
+        await press_wrong(api, rows[0])
+
+    assert (await week(api))["buzzes"]["now"]["wrong"] == 2
+
+
+async def test_waiting_rows_each_marked_count_one_each(api, db):
+    for buzz_id in [await asked_for(db, "waiting") for _ in range(2)]:
+        await press_wrong(api, buzz_id)
+
+    assert (await week(api))["buzzes"]["now"]["wrong"] == 2
