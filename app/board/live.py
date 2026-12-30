@@ -55,12 +55,17 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _source_short(card: dict[str, Any] | None) -> dict[str, str]:
+    """`source_short`, for a row whose `source` is the card's title."""
+    return {f"source_{key}": value for key, value in names.ref_short(card).items()}
+
+
 def _needs(
     cmd: dict[str, Any], held: list[dict[str, Any]], confirmations: int
 ) -> list[dict[str, Any]]:
     found: list[tuple[bool, datetime, dict[str, Any]]] = []
 
-    def add(kind, title, source, since, ref, blocking=True, card=None):
+    def add(kind, title, source, since, ref, blocking=True, named=None):
         entry = {
             "kind": kind,
             "title": title,
@@ -69,7 +74,7 @@ def _needs(
             "ref": ref,
             "blocking": blocking,
         }
-        found.append((blocking, since, entry | names.ref_short(card)))
+        found.append((blocking, since, entry | (named or {})))
 
     for s in cmd["sessions"]:
         if s["question"] and s["state"] != "ended":
@@ -78,7 +83,7 @@ def _needs(
             ref = {"session_id": s["session_id"], "agent_id": q["agent_id"]}
             title = first_line(q["text"], "A question")
             card = None if s["repo"] else s["card"]
-            add("question", title, source, q["asked_at"], ref, card=card)
+            add("question", title, source, q["asked_at"], ref, named=_source_short(card))
     for h in held:
         add("held", h["title"], "Held action", h["created_at"], {"approval_id": h["id"]})
     for n in cmd["needs"]:
@@ -87,15 +92,17 @@ def _needs(
         elif n.get("question"):
             ref = {"card_id": n["id"], "job_id": n["job_id"]}
             title = first_line(n["question"], n["title"])
-            add("job", title, n["title"], n["updated_at"], ref, card=n)
+            add("job", title, n["title"], n["updated_at"], ref, named=_source_short(n))
         else:
             ref = {"card_id": n["id"]}
             blocking = n["next"] in BLOCKING_NEXT
-            add("card", n["next"], n["title"], n["updated_at"], ref, blocking, card=n)
+            named = _source_short(n)
+            add("card", n["next"], n["title"], n["updated_at"], ref, blocking, named)
     for c in cmd["plans_to_approve"]:
         ref = {"card_id": c["id"], "plan_id": c["plan_id"]}
         source = c["repo"] or "plan"
-        add("plan", c["title"], source, c["updated_at"], ref, blocking=False, card=c)
+        named = names.ref_short(c)
+        add("plan", c["title"], source, c["updated_at"], ref, blocking=False, named=named)
     found.sort(key=lambda item: (not item[0], item[1]))
     entries = [{**entry, "since": iso(since)} for _, since, entry in found]
     if confirmations > 0:
