@@ -454,7 +454,7 @@ async def test_storage_buzzes_again_only_at_a_higher_level(api, clock):
 async def test_a_daily_kind_buzzes_once_a_day(api, db, clock):
     await _change(api, "run_failed", repeats="daily")
     states = []
-    for later in (timedelta(), 23 * HOUR, 24 * HOUR):
+    for later in (timedelta(), 10 * HOUR, 24 * HOUR):
         clock.at = NOON + later
         states.append((await _decide(api, clock))["state"])
     assert states == ["buzzed", "held", "buzzed"]
@@ -745,7 +745,7 @@ async def test_a_waiting_one_that_clears_is_held_and_never_sent(api, db, clock, 
     assert await _clear(api, "automation:1") == 1
 
     row = await _row(db, buzz_id)
-    assert (row["state"], row["why"]) == ("held", "Fixed itself before 07:00")
+    assert (row["state"], row["why"]) == ("held", "Fixed itself before it buzzed")
     assert (await _listed(api, buzz_id))["can_correct"] is False
     assert (await _correct(api, buzz_id)).status_code == 409
     await _at_seven(clock, morning)
@@ -840,7 +840,7 @@ async def test_a_waiting_one_can_be_told_not_to_buzz(api, db, clock, gateway, mo
     row = await _row(db, mine)
     assert (row["state"], row["why"], row["buzzed_at"]) == (
         "held",
-        "You saw it before 07:00",
+        "You saw it before it buzzed",
         None,
     )
     assert (await _listed(api, mine))["can_correct"] is False
@@ -1045,11 +1045,16 @@ async def _ignored(api, clock, n: int, kind="run_failed") -> list[dict]:
     return answers
 
 
-async def test_a_burst_is_not_left_alone_until_there_was_time_to_look(api, clock):
+async def test_a_burst_counts_as_one_time_left_alone(api, clock):
     burst = [await _decide(api, clock, subjects=[f"job:{n}"]) for n in range(5)]
     assert [(a["state"], a["warn"]) for a in burst] == [("buzzed", False)] * 5
     clock.at += HOUR
-    assert (await _decide(api, clock, subjects=["job:late"]))["state"] == "held"
+    answers = await _ignored(api, clock, 3)
+    assert [(a["state"], a["warn"]) for a in answers] == [
+        ("buzzed", False),
+        ("buzzed", True),
+        ("held", False),
+    ]
 
 
 async def test_the_third_buzz_warns_and_the_fourth_mutes_the_kind(api, db, clock):
@@ -1120,6 +1125,29 @@ async def test_one_morning_message_counts_once_however_many_it_lists(api, clock,
         ("buzzed", True),
         ("held", False),
     ]
+
+
+@pytest.mark.parametrize("waiting", [1, 2])
+async def test_a_morning_message_warns_before_the_kind_mutes(api, clock, gateway, morning, waiting):
+    clock.at = NIGHT - 2 * DAY + 12 * HOUR
+    await _ignored(api, clock, 2)
+    clock.at = NIGHT
+    for n in range(waiting):
+        await _decide(api, clock, subjects=[f"job:night{n}"])
+
+    await _at_seven(clock, morning)
+
+    warning = f"Leave this alone too and these go quiet: {FAILED}."
+    assert gateway.phone[-1]["message"].splitlines()[-1] == warning
+    clock.at = NOON
+    assert (await _decide(api, clock, subjects=["job:next"]))["state"] == "held"
+
+
+async def test_a_morning_message_does_not_warn_without_need(api, clock, gateway, morning):
+    clock.at = NIGHT
+    await _decide(api, clock)
+    await _at_seven(clock, morning)
+    assert gateway.phone[-1]["message"] == "boom"
 
 
 async def test_a_kind_turned_back_on_after_muting_buzzes(api, clock):
@@ -1208,6 +1236,22 @@ async def test_the_morning_message_lists_what_broke_first(api, clock, gateway, m
     await _decide(api, clock, "app_down", ["service:a"], title="App down")
     await _at_seven(clock, morning)
     assert gateway.phone[0]["message"].splitlines() == ["App down", "A question"]
+
+
+async def test_several_outages_keep_the_urgency_of_one(api, clock, gateway, morning):
+    clock.at = NIGHT
+    for service in ("a", "b"):
+        buzz_id = (await _decide(api, clock, "service_down", [f"service:{service}"]))["id"]
+        await _unsent(api, buzz_id)
+    await _at_seven(clock, morning, NIGHT + 5 * MINUTE)
+    assert [p["kind"] for p in gateway.phone] == ["service_down"]
+
+
+async def test_a_tap_by_day_does_not_speak_of_the_morning(api, clock):
+    buzz_id = (await _decide(api, clock))["id"]
+    await _unsent(api, buzz_id)
+    await _correct(api, buzz_id)
+    assert (await _listed(api, buzz_id))["corrected"] == "This one won't buzz."
 
 
 async def test_several_that_waited_by_day_do_not_say_night(api, clock, gateway, morning):

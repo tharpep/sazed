@@ -67,19 +67,18 @@ async def last_incident(conn: Connection, kind: str, subjects: list[str]) -> Rec
 
 
 async def newest_buzzed(
-    conn: Connection, kind: str, changed_at: datetime | None, before: datetime, limit: int
+    conn: Connection, kind: str, changed_at: datetime | None, before: datetime
 ) -> list[Record]:
-    """The last few times this kind reached the phone; what went out at 07:00 together is one."""
+    """When this kind last reached the phone; what went out at 07:00 together is one."""
     return await conn.fetch(
-        "SELECT bool_or(opened_at IS NOT NULL OR cleared_at IS NOT NULL"
+        "SELECT buzzed_at, bool_or(opened_at IS NOT NULL OR cleared_at IS NOT NULL"
         " OR correction IS NOT NULL) AS dealt_with FROM buzzes"
-        " WHERE kind = $1 AND buzzed_at <= $4"
+        " WHERE kind = $1 AND buzzed_at <= $3"
         " AND ($2::timestamptz IS NULL OR buzzed_at >= $2)"
         " GROUP BY buzzed_at, CASE WHEN at = buzzed_at THEN id END"
-        " ORDER BY buzzed_at DESC LIMIT $3",
+        " ORDER BY buzzed_at DESC",
         kind,
         changed_at,
-        limit,
         before,
     )
 

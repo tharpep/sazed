@@ -21,7 +21,8 @@ logger = logging.getLogger(__name__)
 LISTED = timedelta(days=7)
 FOLDED = timedelta(days=7)
 KEPT = timedelta(days=30)
-WONT = "This one won't buzz at 07:00."
+WONT = "This one won't buzz."
+WONT_AT_SEVEN = "This one won't buzz at 07:00."
 MORNING_PAGE = "/?page=system.buzzes"
 _OPENS = (
     ("card", "backlog"),
@@ -75,6 +76,16 @@ async def _set_kind(conn: Connection, kind: KindState, at: datetime) -> None:
     await store.drop_corrections(conn, kind.id)
 
 
+async def _left_alone(
+    conn: Connection, kind_id: str, changed: dict[str, Record], at: datetime
+) -> int:
+    """How many times in a row this kind buzzed and nothing was done about it."""
+    changed_at = changed[kind_id]["changed_at"] if kind_id in changed else None
+    buzzed = await store.newest_buzzed(conn, kind_id, changed_at, at - rule.LOOKED)
+    alone = takewhile(lambda r: not r["dealt_with"], buzzed)
+    return rule.times_left_alone([r["buzzed_at"] for r in alone])
+
+
 async def decide(
     kind_id: str, notice: rule.Notice, new_id: uuid.UUID | None = None
 ) -> dict[str, Any]:
@@ -86,14 +97,10 @@ async def decide(
         at = now()
         changed = await store.changed_kinds(conn)
         kind = _state(kind_id, changed)
-        changed_at = changed[kind_id]["changed_at"] if kind_id in changed else None
         row = await store.last_incident(conn, kind_id, notice.subjects)
         last = rule.Incident(**dict(row)) if row else None
-        buzzed = await store.newest_buzzed(
-            conn, kind_id, changed_at, at - rule.LOOKED, rule.MUTE_AFTER
-        )
-        left_alone = takewhile(lambda r: not r["dealt_with"], buzzed)
-        verdict = rule.decide(kind, notice, last, len(list(left_alone)), _local(at))
+        left_alone = await _left_alone(conn, kind_id, changed, at)
+        verdict = rule.decide(kind, notice, last, left_alone, _local(at))
         if verdict.mute:
             await _set_kind(conn, replace(kind, on=False, muted_at=at), at)
         buzz_id = None
@@ -161,7 +168,7 @@ async def unsent(buzz_id: uuid.UUID) -> bool:
     async with _one(buzz_id) as (conn, row):
         if row["state"] == "buzzed" and row["opened_at"] is None:
             if row["cleared_at"] is not None:
-                await store.take_back(conn, buzz_id, "held", rule.FIXED_UNSENT)
+                await store.take_back(conn, buzz_id, "held", rule.FIXED)
                 return False
             await store.take_back(conn, buzz_id, "waiting", rule.UNREACHED)
             return True
@@ -190,7 +197,7 @@ async def go(buzz_id: uuid.UUID, whole_message: bool) -> str:
 def _can_correct(row: Record, at: datetime) -> bool:
     if row["state"] == "waiting":
         return row["seen_at"] is None or _local(at) < rule.quiet_ends(_local(row["at"]))
-    return row["why"] not in (rule.SEEN, rule.FIXED, rule.FIXED_UNSENT)
+    return row["why"] not in (rule.SEEN, rule.FIXED)
 
 
 def _view(row: Record, kind: KindState, at: datetime) -> dict[str, Any]:
@@ -264,7 +271,8 @@ async def correct(buzz_id: uuid.UUID, shown: str | None) -> None:
         if row["correction"] or not _can_correct(row, at) or shown not in (None, row["state"]):
             raise Refused
         if row["state"] == "waiting":
-            await store.mark_seen(conn, buzz_id, at, {"sentence": WONT, "waiting": True})
+            sentence = WONT_AT_SEVEN if rule.is_quiet(_local(at)) else WONT
+            await store.mark_seen(conn, buzz_id, at, {"sentence": sentence, "waiting": True})
             return
         kind = _state(row["kind"], await store.changed_kinds(conn))
         before = {
@@ -317,6 +325,19 @@ async def to_send(at: datetime) -> list[Record]:
             await store.hold_waiting(kind.id, rule.held_off(kind))
     rows = await store.waiting_to_send()
     return sorted(rows, key=lambda r: KINDS[r["kind"]].group != "broke")
+
+
+async def about_to_mute(kind_ids: set[str]) -> list[str]:
+    """The names of these kinds that go quiet if what is about to be sent is left alone too."""
+    at = now()
+    names = []
+    for kind_id in sorted(kind_ids):
+        async with store.locked(kind_id) as conn:
+            changed = await store.changed_kinds(conn)
+            left_alone = await _left_alone(conn, kind_id, changed, at)
+        if rule.will_mute(_state(kind_id, changed), left_alone):
+            names.append(KINDS[kind_id].name)
+    return names
 
 
 async def sent(rows: list[Record]) -> None:

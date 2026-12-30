@@ -242,16 +242,38 @@ def test_a_kind_without_a_repeat_rule_buzzes_despite_an_earlier_one(kind_id):
     assert _decide(kind_id, last=_last(NOON - MINUTE))[0] == "buzzed"
 
 
-@pytest.mark.parametrize("ago", [MINUTE, 12 * HOUR, 18 * HOUR - MINUTE])
-def test_daily_is_held_within_a_day_of_the_last_buzz(ago):
+@pytest.mark.parametrize("ago", [MINUTE, 12 * HOUR])
+def test_daily_is_held_on_the_day_it_buzzed(ago):
     got = _decide("run_failed", repeats="daily", last=_last(NOON - ago))
     assert got == _held(LAST_DAY)
 
 
-@pytest.mark.parametrize("ago", [18 * HOUR, 72 * HOUR])
-def test_daily_buzzes_again_a_day_after_the_last_buzz(ago):
+@pytest.mark.parametrize("ago", [12 * HOUR + MINUTE, 72 * HOUR])
+def test_daily_buzzes_again_on_a_later_day(ago):
     got = _decide("run_failed", repeats="daily", last=_last(NOON - ago))
     assert got == _buzzed(BROKE)
+
+
+@pytest.mark.parametrize(("hour", "minute"), [(0, 0), (3, 1), (6, 59), (23, 30)])
+def test_a_nightly_failure_waits_every_night_for_the_next_morning(hour, minute):
+    now = NOON.replace(hour=hour, minute=minute)
+    before = NOON.replace(hour=7) - timedelta(days=0 if hour == 23 else 1)
+    assert _decide("run_failed", repeats="daily", last=_last(before), now=now) == _waiting()
+
+
+def test_daily_at_night_buzzes_once_on_each_date():
+    night = {"repeats": "daily", "at_night": True}
+    last = _last(NOON.replace(hour=3))
+    late = NOON.replace(hour=23, minute=30)
+    assert _decide("run_failed", **night, last=last, now=late) == _held(LAST_DAY)
+
+
+@pytest.mark.parametrize(
+    ("minutes", "times"),
+    [([], 0), ([0], 1), ([0, 20, 59], 1), ([0, 60], 2), ([0, 40, 80, 120], 2), ([90, 0], 2)],
+)
+def test_a_burst_counts_as_one_time(minutes, times):
+    assert _rule().times_left_alone([NOON + m * MINUTE for m in minutes]) == times
 
 
 def test_daily_counts_from_the_buzz_not_from_when_it_came_in():
@@ -273,13 +295,6 @@ def test_daily_holds_a_higher_level_too():
 def test_daily_after_a_day_still_waits_at_night():
     got = _decide("run_failed", repeats="daily", last=_last(NIGHT - 25 * HOUR), now=NIGHT)
     assert got == _waiting()
-
-
-def test_daily_counts_real_hours_when_the_clocks_go_forward():
-    before = datetime(2027, 3, 13, 17, 30, tzinfo=NY)
-    after = datetime(2027, 3, 14, 12, 0, tzinfo=NY)
-    got = _decide("run_failed", repeats="daily", last=_last(before), now=after)
-    assert got == _held(LAST_DAY)
 
 
 @pytest.mark.parametrize(

@@ -1,7 +1,7 @@
 """Whether a message buzzes now, waits for 07:00 or is held back: no I/O, the clock passed in."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -11,7 +11,6 @@ LOCAL = ZoneInfo("America/New_York")
 QUIET_FROM = 23
 QUIET_UNTIL = 7
 MUTE_AFTER = 3
-DAILY = timedelta(hours=18)
 LOOKED = timedelta(hours=1)
 
 MUTED = "Muted itself. You left the last 3 alone"
@@ -22,9 +21,8 @@ NO_WORSE = "No worse than when it last buzzed"
 STILL_FAILING = "Still failing since "
 LAST_DAY = "It buzzed in the last day"
 QUIET = "Came in while quiet"
-SEEN = "You saw it before 07:00"
-FIXED = "Fixed itself before 07:00"
-FIXED_UNSENT = "Fixed itself before your phone could be reached"
+SEEN = "You saw it before it buzzed"
+FIXED = "Fixed itself before it buzzed"
 UNREACHED = "Your phone couldn't be reached. Trying again"
 _REASONS = {
     "needs": "Something needs you",
@@ -105,9 +103,27 @@ def _repeat(kind: KindState, notice: Notice, last: Incident, now: datetime) -> s
             return NO_WORSE
         return STILL_FAILING + last.at.astimezone(now.tzinfo).strftime("%A")
     if kind.repeats == "daily":
-        if last.state == "waiting" or now.astimezone(UTC) - last.buzzed_at.astimezone(UTC) < DAILY:
+        waits = is_quiet(now) and not kind.at_night
+        arrives = quiet_ends(now) if waits else now
+        if last.state == "waiting" or arrives.date() <= last.buzzed_at.astimezone(LOCAL).date():
             return LAST_DAY
     return None
+
+
+def times_left_alone(buzzed_at: list[datetime]) -> int:
+    """How many times these buzzed; what came within an hour of the first of a burst is one."""
+    times = 0
+    first = None
+    for at in sorted(buzzed_at):
+        if first is None or at - first >= LOOKED:
+            times += 1
+            first = at
+    return times
+
+
+def will_mute(kind: KindState, left_alone: int) -> bool:
+    """True when leaving one more buzz alone mutes this kind."""
+    return kind.can_mute and left_alone == MUTE_AFTER - 1
 
 
 def decide(
@@ -122,4 +138,4 @@ def decide(
         return Verdict("held", why)
     if is_quiet(now) and not kind.at_night:
         return Verdict("waiting", QUIET)
-    return Verdict("buzzed", reason(kind), warn=kind.can_mute and left_alone == MUTE_AFTER - 1)
+    return Verdict("buzzed", reason(kind), warn=will_mute(kind, left_alone))

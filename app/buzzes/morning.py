@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 CHECK_SECONDS = 60
 DATES_HOUR = 9
 MESSAGE_MAX = 300
+BODY_MAX = 800
 
 _task: asyncio.Task | None = None
 
@@ -44,13 +45,15 @@ async def send_waiting(at: datetime) -> None:
         refs = {k: v for k, v in json.loads(first["refs"]).items() if k != "url"}
         url = go if first["url"] else None
     else:
-        kind = "asked"
+        kind = "service_down" if {row["kind"] for row in rows} == {"service_down"} else "asked"
         title = f"{len(rows)} things that waited"
         if at.hour == rule.QUIET_UNTIL:
             title = f"{len(rows)} things from the night"
         body = _listed([row["title"] for row in rows])
         refs = {}
         url = f"{go}?all=1"
+    if names := await service.about_to_mute({row["kind"] for row in rows}):
+        body = f"{body[:BODY_MAX]}\nLeave this alone too and these go quiet: {', '.join(names)}."
     if await notify_simple(kind, title, body, refs, url=url, buzz_id=str(first["id"])):
         await service.sent(rows)
 
