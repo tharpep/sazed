@@ -360,6 +360,7 @@ class Stores:
                 "slug": "map-1",
                 "title": "Map one",
                 "state": "active",
+                "has_map": True,
                 "last_saved_at": datetime(2026, 12, 18, tzinfo=UTC),
             }
         ]
@@ -548,7 +549,13 @@ async def test_projects_and_plans_reach_the_payload(stores):
     ]
     saved = datetime(2026, 12, 18, tzinfo=UTC)
     stores.plans = [
-        {"slug": "map-1", "title": "Map one", "state": "active", "last_saved_at": saved}
+        {
+            "slug": "map-1",
+            "title": "Map one",
+            "state": "active",
+            "has_map": True,
+            "last_saved_at": saved,
+        }
     ]
 
     payload = await live.summary()

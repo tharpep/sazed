@@ -204,7 +204,7 @@ def _project(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _maps(plan_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    active = [p for p in plan_rows if p["state"] == "active"]
+    active = [p for p in plan_rows if p["state"] == "active" and p["has_map"]]
     active.sort(key=lambda p: p["last_saved_at"] or datetime.min.replace(tzinfo=UTC), reverse=True)
     return [
         {"slug": p["slug"], "title": p["title"], "updated_at": iso(p["last_saved_at"])}
