@@ -315,7 +315,8 @@ async def test_pryce_closes_a_comment_in_any_state(base, http, state):
     response = await patch(http, comment_id, closed=True)
     assert response.status_code == 200, response.text
     assert set(response.json()) == VIEW_KEYS
-    assert (response.json()["closed"], response.json()["state"]) == (True, state)
+    settled = "sent" if state == "working" else state
+    assert (response.json()["closed"], response.json()["state"]) == (True, settled)
     row = await stored(base, comment_id)
     assert row["closed_at"] is not None
     assert row["updated_at"] > ago(hours=1)

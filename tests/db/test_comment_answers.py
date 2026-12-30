@@ -370,7 +370,6 @@ async def test_at_most_five_cards_are_filed_by_one_answer(db, world, model):
     [
         [move_box("place", "pin")],
         [move_box("place", "place")],
-        [move_box("path", "place")],
         [add_box("Deep", inside="pin"), add_box("Deeper", inside="Deep")],
         [rename("place", "")],
         [reword("place", "")],
@@ -378,7 +377,6 @@ async def test_at_most_five_cards_are_filed_by_one_answer(db, world, model):
     ids=[
         "inside its own child",
         "inside itself",
-        "into what it links to",
         "four levels",
         "no name",
         "no line",
@@ -1324,3 +1322,254 @@ async def test_only_sazeds_long_stuck_comments_are_taken_back(db, world, model, 
     assert after[:2] == before[:2]
     assert after[2]["closed_at"] == before[2]["closed_at"]
     assert after[2]["changes"] == "[]"
+
+
+async def a_job_on_the_filed_card(db, world) -> None:
+    job = await db.fetchval(
+        "INSERT INTO jobs (kind, agent, model, profile, title, prompt, status, requested_by)"
+        " VALUES ('code_task', 'claude', 'invented', 'change', 'Gate', 'Fix it', 'succeeded',"
+        " 'console') RETURNING id"
+    )
+    await set_filed(job_id=job)(db, world)
+
+
+async def a_session_on_the_filed_card(db, world) -> None:
+    [new] = await filed(db, world)
+    await db.execute(
+        "INSERT INTO agent_sessions (session_id, card_id, started_at, meta_ts, meta_seq, state,"
+        " state_ts, state_seq) VALUES ('invented-session', $1, NOW(), 0, 0, 'idle', 0, 0)",
+        new["id"],
+    )
+
+
+PARKED, TAKEN, CHANGED = "is parked now", "was started since", "has changed since"
+TOUCHED = {
+    "parked": (set_filed(status="parked"), PARKED),
+    "started": (set_filed(started_at=datetime(2026, 1, 2, tzinfo=UTC), started_by="pryce"), TAKEN),
+    "a session label": (set_filed(session_label="a terminal"), TAKEN),
+    "a branch": (set_filed(session_branch="feature/gate"), TAKEN),
+    "a PR": (set_filed(pr_repo="owner/repo", pr_number=1), TAKEN),
+    "a job": (a_job_on_the_filed_card, TAKEN),
+    "a linked session": (a_session_on_the_filed_card, TAKEN),
+    "title": (set_filed(title="The gate is painted"), CHANGED),
+    "part": (set_filed(part="path"), CHANGED),
+    "step": (set_filed(workstream_id=None), CHANGED),
+    "summary": (set_filed(summary="More to it"), CHANGED),
+    "why": (set_filed(why="It sticks"), CHANGED),
+    "note": (set_filed(note="Ask first"), CHANGED),
+    "plan": (set_filed(plan_section="later"), CHANGED),
+}
+
+
+@pytest.mark.parametrize("case", list(TOUCHED))
+async def test_a_filed_card_anyone_touched_is_kept_and_the_reason_is_true(db, world, model, case):
+    later, reason = TOUCHED[case]
+    made = await answered(model, file_card(box="place"))
+    await later(db, world)
+    before = await board(db), await row(db, made["id"])
+    with pytest.raises(comments.CommentError) as caught:
+        await undo(made["id"])
+    assert caught.value.status == 409
+    assert reason in str(caught.value)
+    assert (await board(db), await row(db, made["id"])) == before
+
+
+async def test_a_new_rank_does_not_keep_a_filed_card(db, world, model):
+    made = await answered(model, file_card())
+    await set_filed(rank=3)(db, world)
+    await undo(made["id"])
+    [new] = await filed(db, world)
+    assert new["status"] == "dismissed"
+
+
+@pytest.mark.parametrize("state", ["reading", "working"])
+@pytest.mark.parametrize(
+    ("cols", "settled"),
+    [
+        ({}, "sent"),
+        ({"answer": "It holds the pins."}, "done"),
+        ({"answer": "Which one?", "picked": "One"}, "sent"),
+    ],
+    ids=["never answered", "an answer stands", "a pick unread"],
+)
+async def test_closing_a_comment_sazed_holds_settles_it(db, world, model, state, cols, settled):
+    comment_id = await post()
+    await set_row(db, comment_id, state=state, taken_by="sazed", **cols)
+    shown = await comments.change(uuid.UUID(comment_id), closed=True)
+    assert (shown["state"], shown["closed"]) == (settled, True)
+    assert (await row(db, comment_id))["state"] == settled
+
+
+async def test_reopening_an_unread_comment_wakes_the_loop(db, world, model, homelab):
+    comment_id = await post()
+    await comments.change(uuid.UUID(comment_id), closed=True)
+    await homelab()
+    await asyncio.sleep(0.3)
+    assert model.calls == []
+    await comments.change(uuid.UUID(comment_id), closed=False)
+    await read_within_two_seconds(db, comment_id)
+    await ended(db, comment_id, "done")
+
+
+@pytest.mark.parametrize(
+    "cols",
+    [
+        {"reader": "claude", "state": "kept"},
+        {"reader": "claude", "state": "reading"},
+        {"reader": "claude", "state": "done"},
+        {"state": "reading", "closed_at": datetime(2026, 1, 2, tzinfo=UTC)},
+        {"state": "working", "closed_at": datetime(2026, 1, 2, tzinfo=UTC)},
+    ],
+    ids=["claude kept", "claude reading", "claude done", "closed reading", "closed working"],
+)
+async def test_undo_waits_only_for_an_open_comment_sazed_holds(db, world, model, cols):
+    made = await answered(model, rename("place", "Spots"))
+    await set_row(db, made["id"], **cols)
+    assert (await undo(made["id"]))["undone"] is True
+    assert (await boxes(db))["place"]["name"] == "Places"
+
+
+@pytest.mark.parametrize("state", ["reading", "working"])
+async def test_an_open_comment_sazed_holds_is_not_undone(db, world, model, state):
+    made = await answered(model, rename("place", "Spots"))
+    await set_row(db, made["id"], state=state)
+    await assert_undo_refused(db, made["id"])
+
+
+async def test_a_card_placed_from_a_box_that_is_gone_goes_back_to_none(db, world, model):
+    await db.execute("UPDATE backlog_items SET part = 'gone' WHERE id = $1", item(world["card"]))
+    made = await answered(model, place(short(world["card"]), "path"))
+    assert made["changes"][0]["from"] is None
+    await undo(made["id"])
+    assert (await card_row(db, world["card"]))["part"] is None
+
+
+QUESTION = {"question": "Which box?", "choices": ["Places", "Paths"]}
+
+
+async def test_a_pick_that_fails_keeps_its_question_for_the_next_try(db, world, model):
+    asked = await answered(model, answer="", ask=QUESTION)
+    await comments.change(uuid.UUID(asked["id"]), picked="Paths")
+    model.error = TimeoutError()
+    await answer_next()
+    found = await view(asked["id"])
+    assert (found["state"], found["answer"], found["choices"]) == (
+        "failed",
+        "Which box?",
+        ["Places", "Paths"],
+    )
+    model.error = None
+    await asked_again(model, asked["id"])
+    earlier = json.dumps(model.calls[-1][1]["earlier"])
+    assert "Which box?" in earlier and "Paths" in earlier
+
+
+async def test_a_pick_left_twice_by_restarts_keeps_its_question(db, world, model, homelab):
+    comment_id = await interrupted(
+        db,
+        "working",
+        "sazed again",
+        minutes=6,
+        answer="Which box?",
+        choices=json.dumps(["Places", "Paths"]),
+        picked="Paths",
+    )
+    await homelab()
+    await ended(db, comment_id, "failed")
+    assert (await view(comment_id))["answer"] == "Which box?"
+
+
+@pytest.mark.parametrize("had_asked", [False, True], ids=["plain", "after a pick"])
+async def test_a_finished_comment_asked_again_sends_no_earlier(db, world, model, had_asked):
+    first = await answered(model, **({"answer": "", "ask": QUESTION} if had_asked else {}))
+    if had_asked:
+        await comments.change(uuid.UUID(first["id"]), picked="Paths")
+        model.reply = reply()
+        await answer_next()
+    await asked_again(model, first["id"])
+    assert not model.calls[-1][1].get("earlier")
+
+
+@pytest.mark.parametrize("act", ["apply", "undo"])
+async def test_the_projects_row_is_locked_before_any_card(db, world, model, act):
+    model.reply = reply(place(short(world["card"]), "path"))
+    comment_id = await post()
+    if act == "undo":
+        await answer_next()
+    async with db.acquire() as other:
+        held = other.transaction()
+        await held.start()
+        await other.execute("SELECT 1 FROM projects WHERE slug = $1 FOR NO KEY UPDATE", SLUG)
+        run = asyncio.create_task(undo(comment_id) if act == "undo" else answer_next())
+        await asyncio.sleep(0.5)
+        assert not run.done()
+        await other.execute(
+            "SELECT 1 FROM backlog_items WHERE id = $1 FOR UPDATE NOWAIT", item(world["card"])
+        )
+        await held.commit()
+    await run
+    assert (await card_row(db, world["card"]))["part"] == (None if act == "undo" else "path")
+
+
+@pytest.mark.parametrize("child_removed", [False, True], ids=["both ends there", "one end gone"])
+async def test_undoing_a_move_puts_its_arrows_back(db, world, model, child_removed):
+    gate = {"id": "gate", "name": "Gates", "what": "Ways in", "in": "path"}
+    links = ["gate > place", "place > path"]
+    await projects.save_map(SLUG, {"parts": [*MAP["parts"], gate], "links": links}, 1)
+    made = await answered(model, move_box("path", "place"))
+    assert (await the_map(db))["links"] == []
+    assert sorted(made["changes"][0]["links"]) == links
+
+    if child_removed:
+        stored = await the_map(db)
+        stored["parts"] = [p for p in stored["parts"] if p["id"] != "gate"]
+        await projects.save_map(SLUG, stored, await version(db))
+    await undo(made["id"])
+    assert sorted((await the_map(db))["links"]) == (["place > path"] if child_removed else links)
+
+
+async def test_when_nothing_was_done_the_models_words_are_dropped(db, world, model):
+    found = await answered(model, rename("ghost", "Spirits"))
+    assert found["state"] == "failed"
+    assert found["answer"]
+    assert SAID not in found["answer"]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [rename("ghost", "Spirits"), file_card()],
+        [file_card(f"Bench number {n} is dry") for n in range(7)],
+    ],
+    ids=["one refused", "cards past the fifth"],
+)
+async def test_when_part_was_done_the_words_stay_and_the_rest_is_named(db, world, model, changes):
+    found = await answered(model, *changes)
+    assert found["state"] == "done"
+    assert found["answer"].startswith(SAID)
+    assert "But I could not" in found["answer"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        (
+            [add_box("Deep", inside="pin"), add_box("Deeper", inside="Deep")],
+            "boxes only go 3 deep",
+        ),
+        ([move_box("place", "place")], "inside itself"),
+        ([move_box("place", "pin")], "inside itself"),
+    ],
+    ids=["too deep", "into itself", "into its own child"],
+)
+async def test_a_reason_known_in_plain_words_is_given(db, world, model, changes, reason):
+    found = await answered(model, *changes)
+    assert reason in found["answer"]
+    assert "part '" not in found["answer"]
+
+
+async def test_another_map_refusal_never_shows_the_codes_message(db, world, model):
+    parts = [{"id": f"b{n}", "name": f"Box {n}", "what": "A box"} for n in range(40)]
+    await projects.save_map(SLUG, {"parts": parts, "links": []}, 1)
+    found = await answered(model, add_box("One more"))
+    assert "must be a list" not in found["answer"]

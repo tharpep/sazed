@@ -189,10 +189,43 @@ def test_a_project_without_a_map_shows_no_boxes():
 
 
 def test_a_pick_is_sent_with_the_question_it_answers():
-    asked = comment(answer="Which box do you mean?", picked="The second one")
+    asked = comment(
+        answer="Which box do you mean?", choices=["Places", "Paths"], picked="The second one"
+    )
     earlier = json.dumps(json.loads(sazed().page(asked, drawn()))["earlier"])
     assert "Which box do you mean?" in earlier
     assert "The second one" in earlier
+
+
+def test_a_finished_answer_is_not_sent_as_an_earlier_question():
+    finished = comment(answer="It holds the pins.")
+    assert not json.loads(sazed().page(finished, drawn())).get("earlier")
+
+
+@pytest.mark.parametrize(
+    ("links", "asked", "kept", "dropped"),
+    [
+        (
+            ["place > path", "path > sign"],
+            move_box("path", "place"),
+            ["path > sign"],
+            ["place > path"],
+        ),
+        (["path > place"], move_box("path", "place"), [], ["path > place"]),
+        (["place > path", "sign > pin"], move_box("path", "pin"), ["sign > pin"], ["place > path"]),
+    ],
+    ids=["into its arrows end", "the other way round", "two levels down"],
+)
+def test_a_move_drops_only_the_arrows_to_what_now_holds_it(links, asked, kept, dropped):
+    made = planned(asked, on=drawn(MAP | {"links": links}))
+    assert made.map["links"] == kept
+    [moved] = made.changes
+    assert moved["links"] == dropped
+
+
+def test_a_move_that_drops_no_arrow_records_none():
+    [moved] = planned(move_box("sign", "path")).changes
+    assert "links" not in moved
 
 
 def change(kind, *, box=None, text=None, name=None, inside=None, card=None) -> dict:
@@ -340,7 +373,6 @@ def test_an_added_box_takes_an_id_nobody_has():
         file_card(box="ghost"),
         file_card(title=""),
         move_box("place", "pin"),
-        move_box("path", "place"),
         rename("place", ""),
         reword("place", ""),
     ],
