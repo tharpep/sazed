@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.backlog import store as backlog
-from app.board import autolink, events, plans, projects
+from app.board import autolink, comments, events, plans, projects
 from app.board import service as board_service
 from app.db import get_pool
 from app.jobs import store as jobs
@@ -278,7 +278,9 @@ async def start(
         **taking,
         "ready": ready,
         "needs_yes": needs_yes,
-        "comments": [],
+        "comments": await comments.open_for_claude(
+            uuid.UUID(found["id"]), (session or DEFAULT_SESSION) if take else None
+        ),
     }
 
 

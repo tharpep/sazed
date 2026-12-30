@@ -228,6 +228,33 @@ async def test_a_short_id_a_card_and_a_job_share_names_both(db, http):
     }
 
 
+async def test_start_hands_over_claudes_comments_and_a_look_leaves_them_unread(db, http):
+    await project()
+    on = {"kind": "project", "id": "garden", "name": "Garden"}
+    for reader in ("claude", "sazed"):
+        body = {"on": on, "text": f"For {reader}", "reader": reader}
+        made = await http.post("/board/projects/garden/comments", json=body)
+        assert made.status_code == 201, made.text
+
+    async def given(**fields) -> list[tuple]:
+        got = await start(http, project="garden", **fields)
+        return [(c["text"], c["state"], c["by"]) for c in got["comments"]]
+
+    assert await given(take=False) == [("For claude", "kept", None)]
+    assert await given(session="walk-1") == [("For claude", "reading", "walk-1")]
+    assert await given(session="walk-2") == [("For claude", "reading", "walk-1")]
+
+    [claudes] = (await start(http, project="garden", take=False))["comments"]
+    reply = {"by": "walk-2", "answer": "Which gate?", "state": "asks", "choices": ["Oak", "Ash"]}
+    path = f"/board/comments/{claudes['id']}"
+    assert (await http.post(f"{path}/answer", json=reply)).status_code == 200
+    assert await given() == []
+    assert (await http.patch(path, json={"picked": "Oak"})).status_code == 200
+    assert await given(session="walk-3") == [("For claude", "reading", "walk-3")]
+    done = reply | {"answer": "Oak it is.", "state": "done", "choices": None}
+    assert (await http.post(f"{path}/answer", json=done)).status_code == 200
+
+
 async def test_a_free_card_is_taken_and_the_answer_holds_the_whole_picture(db, http):
     await project(summary="Grow things.", repos=[REPO], plan="garden-walks")
     await projects.update_project("garden", latest_update="Beds are dug.")
