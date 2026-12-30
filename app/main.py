@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
 
+from app import spend_alert
 from app.activity import gateway_feed as activity_feed
 from app.activity import live as activity_live
 from app.activity import public_map
@@ -20,7 +21,6 @@ from app.config import settings
 from app.db import close_pool, init_pool
 from app.dependencies import verify_api_key
 from app.devices import live as device_live
-from app import spend_alert
 from app.http_client import shutdown as http_client_shutdown
 from app.http_client import startup as http_client_startup
 from app.jobs import ci_watch, reaper
@@ -39,6 +39,7 @@ from app.routers import (
     buzzes,
     chat,
     claude_usage,
+    comments,
     conversations,
     devices,
     dispatch,
@@ -168,9 +169,7 @@ app.include_router(
 app.include_router(
     memory.router, prefix="/memory", tags=["memory"], dependencies=[Depends(verify_api_key)]
 )
-app.include_router(
-    kb.router, prefix="/kb", tags=["kb"], dependencies=[Depends(verify_api_key)]
-)
+app.include_router(kb.router, prefix="/kb", tags=["kb"], dependencies=[Depends(verify_api_key)])
 app.include_router(
     tools.router, prefix="/tools", tags=["tools"], dependencies=[Depends(verify_api_key)]
 )
@@ -221,6 +220,9 @@ app.include_router(
     backlog.router, prefix="/backlog", tags=["backlog"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
+    comments.router, prefix="/board", tags=["board"], dependencies=[Depends(verify_api_key)]
+)
+app.include_router(
     board.router, prefix="/board", tags=["board"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
@@ -242,7 +244,9 @@ app.include_router(
     bakeoffs.router, prefix="/bakeoffs", tags=["bakeoffs"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
-    learning.router, prefix="/learning", tags=["learning"],
+    learning.router,
+    prefix="/learning",
+    tags=["learning"],
     dependencies=[Depends(verify_api_key)],
 )
 app.include_router(
