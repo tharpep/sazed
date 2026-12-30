@@ -12,6 +12,7 @@ Key = tuple[str, int]
 
 # ci_watch checks a PR again once its snapshot is this old; cards show the age past it.
 SNAPSHOT_AGE = timedelta(minutes=6)
+NO_CI_AFTER = timedelta(minutes=15)
 
 _CHECK_STATES = {"success": "passing", "failure": "failing", "pending": "running"}
 # The gateway's own rule for a run that doesn't fail the commit (routers/github.py ci_status).
@@ -251,9 +252,7 @@ def review(job: dict[str, Any] | None) -> dict[str, Any] | None:
 
 _REVIEW_SECTION = re.compile(r"^##\s*Review\s*$(.*?)(?=^##\s|\Z)", re.MULTILINE | re.DOTALL)
 _FENCED = re.compile(r"```.*?```", re.DOTALL)
-_FIELD = re.compile(
-    r"^[ \t]*[-*]?[ \t]*\**(Verdict|Reviewer)\**[ \t]*:[ \t]*(\S.*)$", re.MULTILINE
-)
+_FIELD = re.compile(r"^[ \t]*[-*]?[ \t]*\**(Verdict|Reviewer)\**[ \t]*:[ \t]*(\S.*)$", re.MULTILINE)
 # Bounds the regex work on a body anyone with write access can edit; GitHub allows 65,536.
 _SECTION_MAX = 2000
 

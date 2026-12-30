@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from app.board import actions, dispatch, service, store
+from app.board import actions, dispatch, service, store, waits
 from app.jobs import service as jobs_service
 from app.jobs import store as jobs
 from app.sessions import service as sessions
@@ -68,7 +68,13 @@ def plan_parts(board: sessions.BoardRead) -> dict[str, Any]:
     }
 
 
-async def summary() -> dict[str, Any]:
+class Summary(dict):
+    """The Home summary, with the hand cards, which the live feed lists and Home does not."""
+
+    by_hand: list[dict[str, Any]]
+
+
+async def summary() -> Summary:
     board = await service.read()
     needs = [c for c in board.cards if c["stage"] == "needs_me"]
     asking = [uuid.UUID(c["job_id"]) for c in needs if c["job_status"] == "needs_input"]
@@ -83,10 +89,12 @@ async def summary() -> dict[str, Any]:
     dispatch_working, dispatch_needs = await dispatch.command_parts(now)
     working += dispatch_working
     needs += dispatch_needs
-    return {
-        "needs": needs,
-        "working": working,
-        "done": done_view(await store.finished_since(DONE_WINDOW_HOURS)),
+    found = Summary(
+        needs=needs,
+        working=working,
+        done=done_view(await store.finished_since(DONE_WINDOW_HOURS)),
         **await sessions.command_part(board, now),
         **plan_parts(board),
-    }
+    )
+    found.by_hand = [c for c in board.cards if waits.kind(c) == "hand"]
+    return found

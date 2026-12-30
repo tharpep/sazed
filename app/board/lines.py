@@ -89,12 +89,6 @@ def _kind(card: dict[str, Any]) -> str:
     return "fix" if checks == "failing" or _verdict(card) == "request_changes" else "review"
 
 
-def _mergeable(card: dict[str, Any]) -> bool:
-    pr = card.get("pr") or {}
-    checks = (pr.get("checks") or {}).get("state")
-    return waits.kind(card) == "merge" and pr.get("state") == "open" and checks != "failing"
-
-
 def _moved(card: dict[str, Any]) -> datetime:
     """The card's last real move, or later when a session working on it was heard from."""
     link = card.get("session_link") or {}
@@ -165,7 +159,7 @@ def _next(
             yours,
             key=lambda c: (not _verdict(c).startswith("approve"), _rank(c), _moved(c)),
         )
-        return "merge" if _mergeable(card) else "answer", card, None
+        return waits.kind(card), card, None
 
     by_hand = [c for c in cards if waits.kind(c) == "hand"]
     if by_hand:
@@ -265,7 +259,7 @@ def lines(project: dict[str, Any], now: datetime, road: Sequence[str] = ()) -> d
     ids of its map's road, in order."""
     steps = project["workstreams"]
     live = [w for w in steps if w["state"] != "dropped"]
-    cards = [c for w in live for c in w["cards"]]
+    cards = [c for w in steps for c in w["cards"] if waits.stands(c, w["state"])]
     title = project["title"]
     act, card, step = _next(cards, live, road, now) if steps else ("split", None, None)
     if act == "unpark":

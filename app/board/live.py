@@ -69,17 +69,20 @@ def _board(cmd: dict[str, Any], projects: list[dict[str, Any]]) -> dict[str, dic
     needs = {n["id"]: n for n in cmd["needs"] if n["kind"] != "dispatch"}
     plans_to_approve = cmd["plans_to_approve"]
     active = {c["plan_id"] for c in plans_to_approve}
-    return getattr(projects, "cards", {}) | needs | waits.stamped(plans_to_approve, active)
+    by_hand = {c["id"]: c for c in getattr(cmd, "by_hand", [])}
+    read = by_hand | getattr(projects, "cards", {})
+    return read | needs | waits.stamped(plans_to_approve, active)
 
 
 def _waiting(
     known: dict[str, dict[str, Any]], projects: list[dict[str, Any]]
 ) -> list[tuple[dict[str, Any], str | None]]:
-    """Each wait with its project: the active projects' own, then the cards on no project."""
+    """Each wait with its project: the active projects' own, then cards on no project read."""
     found = [(w, p["slug"]) for p in projects if p["tier"] == "active" for w in p.get("waits", [])]
-    loose = [c for c in known.values() if not c.get("workstream_id")]
+    homed = {w["id"] for p in projects for w in p["workstreams"]}
+    loose = [c for c in known.values() if c.get("workstream_id") not in homed]
     moved = getattr(projects, "moved", {})
-    listed = waits.listed(loose, [], known, moved=moved, step_of={}, part_of={})
+    listed = waits.listed(loose, [], moved=moved, step_of={}, part_of={})
     return found + [(w, None) for w in listed]
 
 
@@ -356,6 +359,10 @@ def assemble(
         c["job_id"]: homes.get(c.get("workstream_id"))
         for c in _board(command, projects).values()
         if c.get("job_id")
+    } | {
+        f"{w['plan']}:{w['task']}": w.get("project")
+        for w in command["working"]
+        if w["kind"] == "dispatch"
     }
     opened = open_units.build(
         command=command,

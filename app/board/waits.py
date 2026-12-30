@@ -15,19 +15,32 @@ def is_hand(card: Mapping[str, Any]) -> bool:
     return bool(_HAND.fullmatch(card.get("title") or ""))
 
 
+def _mergeable(card: Mapping[str, Any]) -> bool:
+    pr = card.get("pr") or {}
+    return (
+        card.get("next") == "Ready to merge"
+        and pr.get("state") == "open"
+        and (pr.get("checks") or {}).get("state") != "failing"
+        and (pr.get("review") or {}).get("verdict") != "request_changes"
+    )
+
+
 def kind(card: Mapping[str, Any]) -> str | None:
     """How one board card waits; "plan" is quieter than the rest, which are `WAITING`."""
     if card["stage"] in ("done", "inbox"):
         return None
     if card["stage"] == "needs_me":
-        verdict = ((card.get("pr") or {}).get("review") or {}).get("verdict")
-        ready = card.get("next") == "Ready to merge" and verdict != "request_changes"
-        return "merge" if ready else "answer"
+        return "merge" if _mergeable(card) else "answer"
     if is_hand(card):
         return "hand"
     if card.get("next") == "Plan to approve" and card.get("plan_id") and card.get("plan_active"):
         return "plan"
     return None
+
+
+def stands(card: Mapping[str, Any], step_state: str) -> bool:
+    """Whether a card can wait in a step of this state: a dropped step keeps only real asks."""
+    return step_state != "dropped" or kind(card) in ("merge", "answer")
 
 
 def stamped(cards: Iterable[dict[str, Any]], active_plans: set[str]) -> dict[str, dict[str, Any]]:
@@ -59,7 +72,6 @@ def _order(entry: dict[str, Any]) -> tuple[bool, bool, float]:
 def listed(
     cards: Iterable[Mapping[str, Any]],
     stops: Iterable[Mapping[str, Any]],
-    by_id: Mapping[str, Mapping[str, Any]],
     *,
     moved: Mapping[str, datetime],
     step_of: Mapping[str, str | None],
@@ -75,11 +87,12 @@ def listed(
             card_id=card["id"],
             step=step_of.get(card["id"]),
             part=part_of.get(card["id"]),
-            short=card.get("short"),
+            short=HAND_NAME if wait == "hand" else card.get("short"),
         )
         for card in cards
         if (wait := kind(card))
     ]
+    asked = {e["card_id"] for e in found if e["kind"] != "plan"}
     found += [
         _entry(
             "say",
@@ -89,7 +102,7 @@ def listed(
             text=stop["needs"],
         )
         for stop in stops
-        if not any(kind(by_id[card_id]) for card_id in stop["cards"])
+        if not asked.intersection(stop["cards"])
     ]
     found.sort(key=_order)
     return [e | {"since": e["since"].isoformat() if e["since"] else None} for e in found]

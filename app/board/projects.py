@@ -156,9 +156,14 @@ def _waits(
     step_of: dict[str, str | None],
     part_of: dict[str, str | None],
 ) -> list[dict[str, Any]]:
-    """One project's `waits`; a dropped step's cards wait for nothing."""
-    own = [by_id[c["id"]] for w in workstreams if w["state"] != "dropped" for c in w["cards"]]
-    return waits.listed(own, stops, by_id, moved=moved, step_of=step_of, part_of=part_of)
+    """One project's `waits`, from its steps' cards and its road's asking stops."""
+    own = [
+        card
+        for w in workstreams
+        for c in w["cards"]
+        if waits.stands(card := by_id[c["id"]], w["state"])
+    ]
+    return waits.listed(own, stops, moved=moved, step_of=step_of, part_of=part_of)
 
 
 def _by_card_id(turned: dict[uuid.UUID, datetime]) -> dict[str, datetime]:
@@ -412,6 +417,10 @@ async def get_map(slug: str) -> dict[str, Any]:
         step_of={c["id"]: c["step"] for c in body["cards"]},
         part_of={c["id"]: c["part"] for c in body["cards"]},
     )
+    drawn = {s["id"] for s in body["road"]["steps"]}
+    for wait in body["waits"]:
+        if wait["kind"] == "say" and wait["step"] not in drawn:
+            wait["step"] = None
     return body
 
 
