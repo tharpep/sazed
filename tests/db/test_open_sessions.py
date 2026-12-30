@@ -175,6 +175,17 @@ async def test_reports_last_heard_before_the_window_are_left_out(db):
     assert list(await _reports()) == ["s2"]
 
 
+async def test_a_close_noticed_inside_the_window_is_kept_however_old_the_last_report(db):
+    device_id, conn_id = await _device()
+    await devices.set_open_sessions(device_id, conn_id, [_row("s1")])
+    await db.execute(
+        "UPDATE open_sessions SET open = FALSE, heard_at = NOW() - INTERVAL '25 hours',"
+        " closed_at = NOW() - INTERVAL '20 hours' WHERE session_id = 's1'"
+    )
+
+    assert list(await _reports()) == ["s1"]
+
+
 async def test_helpers_gives_each_subagent_heard_since_with_its_start_stop_and_last(db):
     now = time.time()
 

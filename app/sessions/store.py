@@ -209,7 +209,7 @@ async def ended_since(hours: int) -> list[dict[str, Any]]:
 
 
 async def open_reports(hours: int) -> list[dict[str, Any]]:
-    """Each session a computer listed in the last `hours`, open or closed, with that computer."""
+    """Each session a computer listed or closed in the last `hours`, with that computer."""
     rows = await get_pool().fetch(
         """
         SELECT o.session_id, o.device_id, o.name, o.status, o.waiting_for, o.started_at, o.since,
@@ -217,7 +217,7 @@ async def open_reports(hours: int) -> list[dict[str, Any]]:
                d.sessions_at AS device_heard_at
         FROM open_sessions o
         JOIN devices d ON d.id = o.device_id
-        WHERE o.heard_at > NOW() - make_interval(hours => $1)
+        WHERE COALESCE(o.closed_at, o.heard_at) > NOW() - make_interval(hours => $1, mins => 2)
         ORDER BY o.heard_at DESC, o.session_id
         """,
         hours,
