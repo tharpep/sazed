@@ -218,6 +218,20 @@ def test_a_merged_or_closed_card_is_to_be_closed_at_once(make, key, ago):
     is_next(of(make(ago=ago)), "close", key)
 
 
+@pytest.mark.parametrize("status", ["queued", "running", "paused"])
+@pytest.mark.parametrize("make", [merge, merged, shut, failing])
+def test_a_card_whose_job_is_at_work_is_moving_whatever_its_pull_request_says(make, status):
+    out = of(make(ago=HOUR) | {"job_status": status})
+    assert (out["next"]["act"], out["group"]) == ("wait", "moving")
+    assert out["half"]["state"] == "moving"
+
+
+@pytest.mark.parametrize("status", [None, "done", "failed"])
+def test_a_job_that_is_over_leaves_the_pull_request_to_decide(status):
+    is_next(of(merge() | {"job_status": status}), "merge", "merge")
+    is_next(of(merged() | {"job_status": status}), "close", "merged")
+
+
 def test_cards_just_merged_and_closed_are_not_waited_for():
     is_next(of(merged(ago=HOUR), shut(ago=HOUR)), "close", "merged")
     is_next(of(fresh(), merged(ago=HOUR)), "close", "merged")

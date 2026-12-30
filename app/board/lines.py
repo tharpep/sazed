@@ -15,6 +15,7 @@ _IMPACT = {"high": 0, "medium": 1, "low": 3}
 _EFFORT = {"S": 0, "M": 1, "L": 2}
 _KINDS = ("yours", "fix", "review", "draft", "begun", "part", "shut")
 _UNFINISHED = _KINDS[:5]
+_JOB_BUSY = ("queued", "running", "paused")
 _STEP_ORDER = ("needs_me", "in_flight", "next", "planned", "done", "blocked")
 _NEVER = datetime.min.replace(tzinfo=UTC)
 
@@ -81,7 +82,7 @@ def _kind(card: dict[str, Any]) -> str:
     pr = card.get("pr")
     if card["stage"] == "needs_me":
         return "yours"
-    if not pr:
+    if not pr or card.get("job_status") in _JOB_BUSY:
         return "begun"
     if pr["state"] in ("merged", "closed"):
         return "part" if pr["state"] == "merged" else "shut"
