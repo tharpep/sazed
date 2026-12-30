@@ -290,8 +290,15 @@ async def _resolved(
     if stored is None:
         return None
     m = json.loads(stored)
+    return plan_map.resolve(m, cards + await _off_board([plan], [m], cards), sections, plan)
+
+
+async def _off_board(
+    plan_ids: list[str], maps: list[dict[str, Any]], cards: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The items these maps link that the board's cards leave out, in at most one query."""
     seen = {c["id"] for c in cards}
-    links = [link for stop in m["stops"] for link in stop.get("links", [])]
+    links = [link for m in maps for stop in m["stops"] for link in stop.get("links", [])]
     missing = {
         uuid.UUID(link.removeprefix("item:"))
         for link in links
@@ -300,30 +307,47 @@ async def _resolved(
     linked = sorted(
         {link.removeprefix("section:") for link in links if link.startswith("section:")}
     )
-    if missing or linked:
-        rows = await get_pool().fetch(
-            "SELECT id, title, status, plan_id, plan_section, short, short_for "
-            "FROM backlog_items "
-            "WHERE (id = ANY($1::uuid[]) "
-            "OR (plan_id = $2::uuid AND plan_section = ANY($3::text[]))) "
-            "AND status = ANY($4::text[])",
-            list(missing),
-            uuid.UUID(plan),
-            linked,
-            list(store.OFF_BOARD),
-        )
-        cards = cards + [
-            {
-                "id": f"item:{r['id']}",
-                "title": r["title"],
-                "short": names.shown(r),
-                "stage": r["status"],
-                "plan_id": str(r["plan_id"]) if r["plan_id"] else None,
-                "plan_section": r["plan_section"],
-            }
-            for r in rows
-        ]
-    return plan_map.resolve(m, cards, sections, plan)
+    if not (missing or linked):
+        return []
+    rows = await get_pool().fetch(
+        "SELECT id, title, status, plan_id, plan_section, short, short_for FROM backlog_items "
+        "WHERE (id = ANY($1::uuid[]) "
+        "OR (plan_id = ANY($2::uuid[]) AND plan_section = ANY($3::text[]))) "
+        "AND status = ANY($4::text[])",
+        list(missing),
+        [uuid.UUID(p) for p in plan_ids],
+        linked,
+        list(store.OFF_BOARD),
+    )
+    return [
+        {
+            "id": f"item:{r['id']}",
+            "title": r["title"],
+            "short": names.shown(r),
+            "stage": r["status"],
+            "plan_id": str(r["plan_id"]) if r["plan_id"] else None,
+            "plan_section": r["plan_section"],
+        }
+        for r in rows
+    ]
+
+
+async def current_maps(slugs: list[str], cards: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The resolved current map of each of these plans that has one, in at most two queries."""
+    if not slugs:
+        return {}
+    rows = await get_pool().fetch(
+        "SELECT p.slug, p.id, v.body, v.map FROM plans p "
+        "JOIN plan_versions v ON v.plan_id = p.id AND v.version = p.current_version "
+        "WHERE p.slug = ANY($1::text[]) AND v.map IS NOT NULL",
+        slugs,
+    )
+    found = [(r["slug"], str(r["id"]), r["body"], json.loads(r["map"])) for r in rows]
+    cards = cards + await _off_board([f[1] for f in found], [f[3] for f in found], cards)
+    return {
+        slug: plan_map.resolve(m, cards, [s["id"] for s in plan_text.sections(body)], plan)
+        for slug, plan, body, m in found
+    }
 
 
 async def _map_row(slug: str) -> dict[str, Any]:

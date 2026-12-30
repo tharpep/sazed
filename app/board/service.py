@@ -207,6 +207,7 @@ async def read(*, all_done: bool = False) -> sessions.BoardRead:
     links = {s["session_id"]: sessions.link(s, candidates) for s in reporting_sessions}
     reporting = sessions.sessions_by_card(reporting_sessions, links)
     for item, item_card in zip(items, item_cards, strict=True):
+        item_card["created_at"] = item.get("created_at")
         if session := reporting.get(item_card["id"]):
             item_card["session_link"] = _session_link(item, session)
             if item.get("started_at"):

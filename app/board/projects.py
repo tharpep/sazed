@@ -7,7 +7,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from app.board import plans, project_map, rollup, service
+from app.board import lines, plans, project_map, project_road, rollup, service
 from app.board import store as board_store
 from app.board.plan_map import MapError
 from app.db import get_pool
@@ -70,11 +70,34 @@ def _by_workstream(cards: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]
     return result
 
 
+def _road_slugs(row: dict[str, Any]) -> list[str]:
+    """A mapped project's road plans, the one its map names first; none without a map."""
+    if not row.get("map"):
+        return []
+    named = json.loads(row["map"]).get("road")
+    return [slug for slug in (named, row.get("plan")) if slug]
+
+
+async def _roads(
+    rows: list[dict[str, Any]], cards: list[dict[str, Any]]
+) -> dict[uuid.UUID, list[str]]:
+    """Each mapped project's road as card ids in order, read for all projects at once."""
+    wanted = {row["id"]: _road_slugs(row) for row in rows}
+    maps = await plans.current_maps(sorted({s for slugs in wanted.values() for s in slugs}), cards)
+    by_id = {c["id"]: c for c in cards}
+    return {
+        project_id: project_road.road_cards(maps[slug], by_id)
+        for project_id, slugs in wanted.items()
+        if (slug := next((s for s in slugs if s in maps), None))
+    }
+
+
 async def _build(
     rows: list[dict[str, Any]],
     with_cards: bool,
     *,
     read: tuple[list[dict[str, Any]], dict[uuid.UUID, datetime]] | None = None,
+    with_lines: bool = False,
 ) -> list[dict[str, Any]]:
     ids = [r["id"] for r in rows]
     cards, moves = read or await asyncio.gather(
@@ -82,6 +105,7 @@ async def _build(
     )
     streams, plan_saves = await asyncio.gather(_workstreams(ids), _plan_saves(ids))
     by_ws = _by_workstream(cards)
+    roads = await _roads(rows, cards) if with_lines else {}
     now = datetime.now(UTC)
     result = []
     for row in rows:
@@ -92,14 +116,15 @@ async def _build(
             for card in step["cards"]
             if (card_id := _card_uuid(card)) in moves
         ]
+        project = rollup.project(
+            row, steps, now, plan_saved_at=plan_saves.get(row["id"]), card_moves=moved
+        )
+        if with_lines:
+            project["lines"] = lines.lines(project, now, roads.get(row["id"], []))
         if not with_cards:
             for step in steps:
                 step.pop("cards")
-        result.append(
-            rollup.project(
-                row, steps, now, plan_saved_at=plan_saves.get(row["id"]), card_moves=moved
-            )
-        )
+        result.append(project)
     return result
 
 
@@ -125,14 +150,14 @@ async def board() -> dict[str, Any]:
 
 
 async def list_projects(include_closed: bool = False) -> list[dict[str, Any]]:
-    return await _build(await _rows(include_closed), with_cards=False)
+    return await _build(await _rows(include_closed), with_cards=False, with_lines=True)
 
 
 async def get_project(slug: str) -> dict[str, Any] | None:
     row = await get_pool().fetchrow("SELECT * FROM projects WHERE slug = $1", slug)
     if row is None:
         return None
-    return (await _build([dict(row)], with_cards=True))[0]
+    return (await _build([dict(row)], with_cards=True, with_lines=True))[0]
 
 
 async def _project_id(slug: str) -> uuid.UUID:
