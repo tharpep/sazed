@@ -229,7 +229,9 @@ async def _build(
             )
         if with_moved:
             own = [card for step in steps for card in step["cards"]]
-            project["moved"] = looks.counted(seen.get(row["id"]), own, heard_by_id, now)
+            project["moved"] = looks.counted(
+                seen.get(row["id"]), own, project["waits"], heard_by_id, now
+            )
         if not with_cards:
             for step in steps:
                 step.pop("cards")

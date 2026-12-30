@@ -17,11 +17,22 @@ _WAITING_OR_WORKING = ("needs_me", "in_flight")
 _MARKED = ("done", *_WAITING_OR_WORKING)
 
 
+def _asks(waits: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """What each card that waits for him wants."""
+    return {w["card_id"]: w["kind"] for w in waits if w["card_id"]}
+
+
+def _step_status(step: Mapping[str, Any]) -> str:
+    """The step's status, a stop that asks for something only once its turn comes."""
+    return "next" if step["later"] and step["status"] == "needs_me" else step["status"]
+
+
 def _page(body: Mapping[str, Any]) -> dict[str, Any]:
     """What a map answer says, as a look stores it."""
     return {
         "cards": {c["id"]: c["status"] for c in body["cards"]},
-        "steps": {s["id"]: s["status"] for s in body["road"]["steps"]},
+        "asks": _asks(body["waits"]),
+        "steps": {s["id"]: _step_status(s) for s in body["road"]["steps"]},
         "past": [entry["id"] for entry in body["past"]],
         "parts": [p["id"] for p in body["map"]["parts"]] if body["map"] else [],
     }
@@ -85,8 +96,36 @@ async def read(project_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict[str, Any]]:
     return {r["project_id"]: _stored(r) for r in rows}
 
 
-def _changed_cards(then: Mapping[str, str], cards: Mapping[str, str]) -> list[str]:
-    return [i for i, status in cards.items() if status in _MARKED and then.get(i) != status]
+def _changed_cards(
+    then: Mapping[str, Any], cards: Mapping[str, str], asks: Mapping[str, str]
+) -> list[str]:
+    """The cards that finished, started or wait for him since `then`, or now want something else."""
+    was, wanted = then["cards"], then["asks"]
+    return [
+        i
+        for i, status in cards.items()
+        if (status in _MARKED and was.get(i) != status)
+        or (i in asks and i in wanted and asks[i] != wanted[i])
+    ]
+
+
+def _changed_steps(
+    before: Mapping[str, Any], body: Mapping[str, Any], page: Mapping[str, Any], cards: list[str]
+) -> list[str]:
+    """The steps that finished or came alive; one the road didn't have needs a changed card."""
+    past, was = set(before["past"]), before["steps"]
+    found = [s for s in body["past"] if s["id"] not in past]
+    found += [
+        s
+        for s in body["road"]["steps"]
+        if page["steps"][s["id"]] in _WAITING_OR_WORKING
+        and was.get(s["id"]) not in _WAITING_OR_WORKING
+    ]
+    return [
+        s["id"]
+        for s in found
+        if s["id"] in was or s["id"] in past or not set(cards).isdisjoint(s["cards"])
+    ]
 
 
 def moved(look: Mapping[str, Any] | None, body: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -94,16 +133,11 @@ def moved(look: Mapping[str, Any] | None, body: Mapping[str, Any]) -> dict[str, 
     if not look or look["since"] is None:
         return None
     before, page = look["before"], _page(body)
-    steps = [i for i in page["past"] if i not in before["past"]]
-    steps += [
-        i
-        for i, status in page["steps"].items()
-        if status in _WAITING_OR_WORKING and before["steps"].get(i) not in _WAITING_OR_WORKING
-    ]
+    cards = _changed_cards(before, page["cards"], page["asks"])
     return {
         "since": look["since"].isoformat(),
-        "cards": _changed_cards(before["cards"], page["cards"]),
-        "steps": steps,
+        "cards": cards,
+        "steps": _changed_steps(before, body, page, cards),
         "parts": [i for i in page["parts"] if i not in before["parts"]],
         "opened": look["opened"],
     }
@@ -112,6 +146,7 @@ def moved(look: Mapping[str, Any] | None, body: Mapping[str, Any]) -> dict[str, 
 def counted(
     look: Mapping[str, Any] | None,
     cards: Iterable[Mapping[str, Any]],
+    waits: Iterable[Mapping[str, Any]],
     moves: Mapping[str, datetime],
     now: datetime,
 ) -> dict[str, Any] | None:
@@ -121,5 +156,5 @@ def counted(
     statuses = {
         c["id"]: project_road._card_status(c | {"moved_at": moves.get(c["id"])}, now) for c in cards
     }
-    count = len(_changed_cards(look["seen"]["cards"], statuses))
+    count = len(_changed_cards(look["seen"], statuses, _asks(waits)))
     return {"since": look["looked_at"].isoformat(), "count": count} if count else None

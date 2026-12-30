@@ -28,15 +28,20 @@ def page_of(body: dict) -> dict:
     """The page a look stores, read off the map's body."""
     return {
         "cards": {c["id"]: c["status"] for c in body["cards"]},
-        "steps": {s["id"]: s["status"] for s in body["road"]["steps"]},
+        "asks": {w["card_id"]: w["kind"] for w in body["waits"] if w["card_id"]},
+        "steps": {
+            s["id"]: "next" if s["later"] and s["status"] == "needs_me" else s["status"]
+            for s in body["road"]["steps"]
+        },
         "past": sorted(p["id"] for p in body["past"]),
         "parts": sorted(p["id"] for p in body["map"]["parts"]) if body["map"] else [],
     }
 
 
-def a_page(cards=None, steps=None, past=(), parts=("place",)) -> dict:
+def a_page(cards=None, steps=None, past=(), parts=("place",), asks=None) -> dict:
     return {
         "cards": cards or {},
+        "asks": asks or {},
         "steps": steps or {},
         "past": list(past),
         "parts": list(parts),
@@ -196,7 +201,7 @@ async def test_a_look_stores_the_page_the_map_shows(world, step):
     assert len(shown["cards"]) == 3 and shown["past"] == [past]
     await looks.look("garden", "loose")
     [page, *_] = world.stored()
-    assert set(page) == {"cards", "steps", "past", "parts"}
+    assert set(page) == {"cards", "asks", "steps", "past", "parts"}
     assert page | {"past": sorted(page["past"]), "parts": sorted(page["parts"])} == shown
 
 
@@ -337,6 +342,47 @@ async def test_a_road_stop_that_now_asks_for_something_is_marked(world):
     world.was(before)
     world.road("garden-road", stop("gate", needs="Choose a colour"))
     assert (await world.moved())["steps"] == ["gate"]
+
+
+async def test_a_stop_that_asks_is_marked_when_its_turn_comes(world):
+    world.project("garden", road="garden-road")
+    first, asks = stop("dig"), stop("gate", needs="Choose a colour")
+    world.road("garden-road", first, asks, edges=[("dig", "gate")])
+    world.was(await world.page())
+    assert (await world.moved())["steps"] == []
+    world.road("garden-road", stop("dig", status="done"), asks, edges=[("dig", "gate")])
+    assert (await world.moved())["steps"] == ["gate"]
+
+
+async def test_a_stop_added_before_its_turn_is_not_marked(world):
+    world.project("garden", road="garden-road")
+    world.road("garden-road", stop("dig"))
+    world.was(await world.page())
+    asks = stop("gate", needs="Choose a colour")
+    world.road("garden-road", stop("dig"), asks, edges=[("dig", "gate")])
+    assert (await world.moved())["steps"] == []
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["same_card", "card_changed"])
+async def test_a_step_the_road_did_not_have_is_marked_only_with_a_changed_card(
+    world, step, changed
+):
+    card = world.card_as("in_flight", "built", step)
+    then = {card: "next" if changed else "in_flight"}
+    world.was(a_page(cards=then, steps={"another-lane": "in_flight"}))
+    assert (await world.moved())["steps"] == ([step] if changed else [])
+
+
+@pytest.mark.parametrize(
+    ("then", "new"), [("answer", True), ("merge", False), (None, False)], ids=str
+)
+async def test_a_card_that_now_wants_something_else_is_marked(world, step, http, then, new):
+    card = world.merge("one", step)
+    asks = {card: then} if then else {}
+    world.was(a_page(cards={card: "needs_me"}, asks=asks))
+    assert (await world.moved())["cards"] == ([card] if new else [])
+    found = (await listed(http))["garden"]
+    assert (found["count"] if found else 0) == int(new)
 
 
 @pytest.mark.parametrize("already", [False, True], ids=["finished_since", "finished_already"])
