@@ -138,7 +138,7 @@ async def test_a_running_session_silent_for_hours_on_a_card_in_progress_alerts_o
 ):
     await reaper.reap_once()
     (call,) = pushes.calls
-    assert call["kind"] == "run_failed"
+    assert call["kind"] == "session_quiet"
     assert call["refs"]["card"] == str(CARD_UUID)
     assert "Failure alerts, slice 2" in f"{call['title']} {call['body']}"
 
