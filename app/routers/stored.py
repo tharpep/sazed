@@ -24,6 +24,6 @@ class StoredBody(BaseModel):
 
 
 async def refused(_: Request, error: RequestValidationError) -> JSONResponse:
-    """FastAPI's own 422 without `input`: a lone surrogate sent back cannot be encoded."""
+    """FastAPI's 422 without `input` and `ctx`: a lone surrogate sent back cannot be encoded."""
     kept = [{k: v for k, v in one.items() if k not in ("input", "ctx")} for one in error.errors()]
     return JSONResponse({"detail": jsonable_encoder(kept)}, 422)
