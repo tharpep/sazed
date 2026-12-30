@@ -99,14 +99,16 @@ MOVE_SOURCES = {
 }
 
 _ARMS = " UNION ALL ".join(
-    f"SELECT item_id, moved_at FROM ({arm}) AS {name} (item_id, moved_at)"
+    f"SELECT item_id, moved_at, {str(name == 'sessions').upper()} AS heard "
+    f"FROM ({arm}) AS {name} (item_id, moved_at)"
     for name, arm in MOVE_SOURCES.items()
 )
 
 MOVES = (
     _CHAIN_CTE
     + f"""
-    SELECT m.item_id, MAX(m.moved_at) AS moved_at
+    SELECT m.item_id, MAX(m.moved_at) AS moved_at,
+           MAX(m.moved_at) FILTER (WHERE NOT m.heard) AS turned_at
     FROM ({_ARMS}) m
     JOIN backlog_items b ON b.id = m.item_id AND b.status <> ALL($1::text[])
     WHERE m.moved_at IS NOT NULL
@@ -115,9 +117,11 @@ MOVES = (
 )
 
 
-async def last_moves() -> dict[uuid.UUID, datetime]:
-    """Each on-board card's newest move, by card id; a card that never moved is absent."""
+async def last_moves(turned: dict[uuid.UUID, datetime] | None = None) -> dict[uuid.UUID, datetime]:
+    """Each card's newest move by id; `turned` is filled with the newest not from a session."""
     rows = await get_pool().fetch(MOVES, list(OFF_BOARD), sorted(UNMATCHED_BRANCHES))
+    if turned is not None:
+        turned.update({r["item_id"]: r["turned_at"] for r in rows if r["turned_at"]})
     return {r["item_id"]: r["moved_at"] for r in rows}
 
 

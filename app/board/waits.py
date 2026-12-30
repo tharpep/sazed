@@ -1,0 +1,95 @@
+"""What waits for Pryce, worked out once per project for the pages that show it. Pure functions."""
+
+import re
+from collections.abc import Iterable, Mapping
+from datetime import datetime
+from typing import Any
+
+WAITING = ("merge", "answer", "hand", "say")
+HAND_NAME = "Things only you can do"
+
+_HAND = re.compile(r"hand steps?", re.IGNORECASE)
+
+
+def is_hand(card: Mapping[str, Any]) -> bool:
+    return bool(_HAND.fullmatch(card.get("title") or ""))
+
+
+def kind(card: Mapping[str, Any]) -> str | None:
+    """How one board card waits; "plan" is quieter than the rest, which are `WAITING`."""
+    if card["stage"] in ("done", "inbox"):
+        return None
+    if card["stage"] == "needs_me":
+        verdict = ((card.get("pr") or {}).get("review") or {}).get("verdict")
+        ready = card.get("next") == "Ready to merge" and verdict != "request_changes"
+        return "merge" if ready else "answer"
+    if is_hand(card):
+        return "hand"
+    if card.get("next") == "Plan to approve" and card.get("plan_id") and card.get("plan_active"):
+        return "plan"
+    return None
+
+
+def stamped(cards: Iterable[dict[str, Any]], active_plans: set[str]) -> dict[str, dict[str, Any]]:
+    """The cards by id, each saying whether its plan is active; copies, so none of it is sent."""
+    return {
+        c["id"]: c | {"plan_active": bool(c.get("plan_active")) or c.get("plan_id") in active_plans}
+        for c in cards
+    }
+
+
+def _entry(wait: str, title: str, since: datetime | None = None, **fields: Any) -> dict[str, Any]:
+    return {
+        "kind": wait,
+        "card_id": None,
+        "step": None,
+        "part": None,
+        "title": title,
+        "short": None,
+        "text": None,
+        "since": since,
+    } | fields
+
+
+def _order(entry: dict[str, Any]) -> tuple[bool, bool, float]:
+    since = entry["since"]
+    return entry["kind"] == "plan", since is None, since.timestamp() if since else 0.0
+
+
+def listed(
+    cards: Iterable[Mapping[str, Any]],
+    stops: Iterable[Mapping[str, Any]],
+    by_id: Mapping[str, Mapping[str, Any]],
+    *,
+    moved: Mapping[str, datetime],
+    step_of: Mapping[str, str | None],
+    part_of: Mapping[str, str | None],
+) -> list[dict[str, Any]]:
+    """One project's `waits`: its cards' and those of its road's asking `stops`, oldest first;
+    `moved` is each card's newest move other than a session being heard from."""
+    found = [
+        _entry(
+            wait,
+            card.get("title"),
+            moved.get(card["id"]) or card.get("updated_at"),
+            card_id=card["id"],
+            step=step_of.get(card["id"]),
+            part=part_of.get(card["id"]),
+            short=card.get("short"),
+        )
+        for card in cards
+        if (wait := kind(card))
+    ]
+    found += [
+        _entry(
+            "say",
+            stop["title"],
+            step=stop["id"],
+            part=next(iter(stop["parts"]), None),
+            text=stop["needs"],
+        )
+        for stop in stops
+        if not any(kind(by_id[card_id]) for card_id in stop["cards"])
+    ]
+    found.sort(key=_order)
+    return [e | {"since": e["since"].isoformat() if e["since"] else None} for e in found]

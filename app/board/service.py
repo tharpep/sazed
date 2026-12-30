@@ -223,10 +223,16 @@ async def read(
 
 
 async def cards(
-    *, all_done: bool = False, made: dict[str, datetime] | None = None
+    *,
+    all_done: bool = False,
+    made: dict[str, datetime] | None = None,
+    active_plans: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """The board's cards; `made` is filled with when each item was filed, which no card carries."""
-    return (await read(all_done=all_done, made=made)).cards
+    """The board's cards; `made` (when each was filed) and `active_plans` are filled if given."""
+    found = await read(all_done=all_done, made=made)
+    if active_plans is not None:
+        active_plans.update(found.active_plans)
+    return found.cards
 
 
 async def card(card_id: str) -> dict[str, Any] | None:

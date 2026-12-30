@@ -61,8 +61,7 @@ def _finished(job: dict[str, Any], meta: dict[str, Any], now: datetime) -> Stage
 
 
 def _linked_pr(pr: dict[str, Any] | None) -> Stage:
-    """A session-linked card's PR, from its last snapshot. Only an open, green PR with no
-    "request changes" verdict is a merge call; no stored review never blocks one."""
+    """A linked PR's stage: a merge call when green, or approved in a repo with no checks."""
     if pr is None or pr["fetched_at"] is None:
         return "doing", "Being built in a terminal session"
     if pr["state"] == "merged":
@@ -71,10 +70,11 @@ def _linked_pr(pr: dict[str, Any] | None) -> Stage:
         return "doing", "PR closed without merging"
     if pr["state"] == "draft":
         return "doing", "Draft PR"
-    if (pr["review"] or {}).get("verdict") == "request_changes":
+    verdict = (pr["review"] or {}).get("verdict") or ""
+    if verdict == "request_changes":
         return "doing", "Review asked for changes"
     checks = (pr["checks"] or {}).get("state")
-    if checks == "passing":
+    if checks == "passing" or (checks in (None, "none") and verdict.startswith("approve")):
         return "needs_me", "Ready to merge"
     if checks == "failing":
         return "doing", "Checks failing"
