@@ -312,7 +312,7 @@ class Stores:
         monkeypatch.setattr(live.sessions, "open_reports", open_reports)
         monkeypatch.setattr(live.sessions, "helpers", helpers)
         monkeypatch.setattr(live.sessions, "computers", computers)
-        monkeypatch.setattr(live.jobs, "last_event_times", last_event_times, raising=False)
+        monkeypatch.setattr(live.jobs, "last_event_times", last_event_times)
         monkeypatch.setattr(clock, "at", MID_BUCKET)
         monkeypatch.setattr(live, "_now", clock.now)
         monkeypatch.setattr(live.command, "summary", command_summary)

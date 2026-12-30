@@ -26,10 +26,13 @@ def report(
     since: float | None = None,
     started: float | None = 7200,
     is_open: bool = True,
+    closed: float | None = None,
     now: datetime = NOW,
 ) -> dict:
     """An `open_reports` row. `heard` and `device` are seconds ago: the last frame that listed the
-    session and the computer's last frame, the same unless `device` is given."""
+    session and the computer's last frame, the same unless `device` is given. A closed row's close
+    was noticed `closed` seconds ago, `heard` unless given."""
+    closed_at = None if is_open else ago(heard if closed is None else closed, now)
     return {
         "session_id": session_id,
         "device_id": DEVICE_ID,
@@ -40,6 +43,7 @@ def report(
         "since": None if since is None else ago(since, now),
         "heard_at": ago(heard, now),
         "open": is_open,
+        "closed_at": closed_at,
         "device_name": "PC",
         "device_heard_at": ago(heard if device is None else device, now),
     }

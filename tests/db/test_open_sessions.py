@@ -117,6 +117,27 @@ async def test_an_unlisted_session_closes_keeping_heard_at_and_can_reopen(db):
     assert again["since"] == again["heard_at"]
 
 
+async def test_closed_at_is_set_at_the_close_kept_by_later_frames_and_cleared_once_listed(db):
+    device_id, conn_id = await _device()
+
+    async def send(*rows):
+        await devices.set_open_sessions(device_id, conn_id, list(rows))
+        return (await _reports())["s1"]
+
+    assert (await send(_row("s1")))["closed_at"] is None
+
+    closed = await send()
+    assert closed["open"] is False
+    assert closed["closed_at"] == closed["device_heard_at"]
+
+    later = await send()
+    assert later["device_heard_at"] > closed["device_heard_at"]
+    assert later["closed_at"] == closed["closed_at"]
+
+    again = await send(_row("s1"))
+    assert (again["open"], again["closed_at"]) == (True, None)
+
+
 async def test_a_superseded_socket_changes_nothing(db):
     device_id, conn_id = await _device()
 
