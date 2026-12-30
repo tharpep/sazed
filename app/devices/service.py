@@ -140,8 +140,8 @@ def parse_hello(frame: dict[str, Any]) -> Hello | None:
         return None
     if not all(isinstance(a, str) for a in actions):
         return None
-    kept = [a for a in actions if len(a) <= ACTION_MAX][:ACTIONS_MAX]
-    return Hello(platform[:TEXT_MAX], version[:TEXT_MAX], kept)
+    kept = [_storable(a) for a in actions if len(a) <= ACTION_MAX][:ACTIONS_MAX]
+    return Hello(_storable(platform)[:TEXT_MAX], _storable(version)[:TEXT_MAX], kept)
 
 
 def frame_state(frame: dict[str, Any]) -> str | None:
@@ -340,7 +340,8 @@ def frame_result(frame: dict[str, Any]) -> tuple[uuid.UUID, bool, str | None] | 
     except ValueError:
         return None
     error = frame.get("error")
-    return command_id, frame["ok"], error[:ERROR_MAX] if isinstance(error, str) else None
+    error = _storable(error)[:ERROR_MAX] if isinstance(error, str) else None
+    return command_id, frame["ok"], error
 
 
 def invoke_frame(row: dict[str, Any]) -> dict[str, Any]:
