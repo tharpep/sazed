@@ -1,4 +1,4 @@
-"""`moved` (its `look` is one value of `looks.read`), the look route, the map and list answers."""
+"""The last visit without Postgres: the stored page, the map's and the list's `moved`, the route."""
 
 import json
 import re
@@ -13,64 +13,34 @@ import pytest_asyncio
 from fastapi.encoders import jsonable_encoder
 
 from app import db
-from app.board import live, project_map, projects, rollup, service
+from app.board import live, projects, service, tools
 from app.config import settings
 from app.main import app
 from tests.test_comment_routes import NoRows
-from tests.test_project_map import NOW, card, cid, day, road_plan, stop, wid, ws
-from tests.waits_world import DAY, HOUR, World, uid
+from tests.waits_world import DAY, HOUR, REPO, World, item_id, stop, uid
 
 MIGRATIONS = Path(__file__).parent.parent / "app" / "migrations"
 KEY = "s3cret-key"
-SINCE = NOW - timedelta(days=2)
-BEFORE = NOW - timedelta(days=4)
-AFTER = NOW - timedelta(days=1)
+QUIET = 10 * DAY
 
 
-def drawn(*ids: str) -> dict:
-    parts = [{"id": p, "name": p.title(), "what": "Somewhere"} for p in ids]
-    return {"parts": parts, "links": []}
-
-
-def a_look(**over) -> dict:
+def page_of(body: dict) -> dict:
+    """The page a look stores, read off the map's body."""
     return {
-        "since": SINCE,
-        "looked_at": NOW - timedelta(minutes=1),
-        "opened": [],
-        "parts": ["place"],
-    } | over
-
-
-def turns(moves: dict[int, datetime]) -> dict:
-    """`turned` keyed as `last_moves` fills it and as the cards name themselves."""
-    by_uuid = {uuid.UUID(int=n): at for n, at in moves.items()}
-    return by_uuid | {cid(n): at for n, at in moves.items()}
-
-
-def moved(body: dict, moves: dict[int, datetime] | None = None, **look) -> dict | None:
-    from app.board import looks
-
-    return jsonable_encoder(looks.moved(a_look(**look), body, turns(moves or {}), NOW))
-
-
-def a_body(*cards, streams=None, parts=("place",), plan=None) -> dict:
-    """The map's body as `get_map` holds it, dates not yet turned into text."""
-    row = {
-        "id": uuid.UUID(int=500),
-        "slug": "trail-map",
-        "title": "Trail map",
-        "summary": "",
-        "plan": None,
-        "map": drawn(*parts) if parts else None,
-        "map_version": 1 if parts else 0,
-        "map_saved_at": BEFORE if parts else None,
+        "cards": {c["id"]: c["status"] for c in body["cards"]},
+        "steps": {s["id"]: s["status"] for s in body["road"]["steps"]},
+        "past": sorted(p["id"] for p in body["past"]),
+        "parts": sorted(p["id"] for p in body["map"]["parts"]) if body["map"] else [],
     }
-    by_ws: dict[str, list[dict]] = {}
-    for one in cards:
-        if one["workstream_id"]:
-            by_ws.setdefault(one["workstream_id"], []).append(one)
-    rows = rollup.workstreams([ws(1)] if streams is None else list(streams), by_ws)
-    return project_map.build(row, list(cards), rows, plan, NOW)
+
+
+def a_page(cards=None, steps=None, past=(), parts=("place",)) -> dict:
+    return {
+        "cards": cards or {},
+        "steps": steps or {},
+        "past": list(past),
+        "parts": list(parts),
+    }
 
 
 def test_migration_066_creates_the_looks_table_idempotently():
@@ -79,213 +49,130 @@ def test_migration_066_creates_the_looks_table_idempotently():
     sql = re.sub(r"--[^\n]*", "", path.read_text(encoding="utf-8"))
     text = " ".join(sql.split()).lower()
     assert "create table if not exists project_looks" in text
-    for column in ("project_id", "since", "looked_at", "opened", "parts"):
-        assert column in text
-
-
-def test_moved_names_the_cards_that_moved_after_since_by_status():
-    body = a_body(
-        card(1, "done", ws=1, done_at=AFTER),
-        card(2, "done", ws=1, done_at=BEFORE),
-        card(3, "needs_me", ws=1),
-        card(4, "needs_me", ws=1),
-        card(5, "doing", ws=1),
-        card(6, "doing", ws=1),
-        card(7, "next", ws=1),
-    )
-    found = moved(body, {2: AFTER, 3: AFTER, 4: BEFORE, 5: AFTER, 6: BEFORE, 7: AFTER})
-    assert sorted(found["cards"]) == [cid(1), cid(3), cid(5)]
-
-
-@pytest.mark.parametrize("stage", ["needs_me", "doing"])
-def test_a_session_heartbeat_counts_for_nothing(stage):
-    body = a_body(card(1, stage, ws=1, moved_at=AFTER))
-    assert moved(body, {1: BEFORE}) is None
-
-
-def test_a_card_with_no_move_but_a_heartbeat_has_not_moved():
-    body = a_body(card(1, "needs_me", ws=1, moved_at=AFTER))
-    assert moved(body) is None
-
-
-def test_a_done_card_is_dated_by_when_it_was_finished():
-    body = a_body(card(1, "done", ws=1, done_at=AFTER))
-    assert moved(body)["cards"] == [cid(1)]
-
-
-def test_a_stalled_card_is_not_one_of_the_cards():
-    ten_days = NOW - timedelta(days=10)
-    body = a_body(card(1, "doing", ws=1, moved_at=ten_days))
-    assert body["cards"][0]["status"] == "stalled"
-    assert moved(body, {1: ten_days}, since=NOW - timedelta(days=30)) is None
-
-
-def test_only_a_card_the_answer_lists_can_have_moved():
-    body = a_body(card(1, "needs_me", ws=1))
-    assert moved(body, {1: AFTER, 2: AFTER})["cards"] == [cid(1)]
-
-
-def test_moved_carries_since_the_four_lists_and_what_was_opened():
-    body = a_body(card(1, "needs_me", ws=1))
-    opened = ["part:place", f"card:{cid(1)}"]
-    found = moved(body, {1: AFTER}, opened=opened)
-    assert set(found) == {"since", "cards", "steps", "parts", "opened"}
-    assert datetime.fromisoformat(found["since"]) == SINCE
-    assert (found["cards"], found["steps"], found["parts"]) == ([cid(1)], [wid(1)], [])
-    assert found["opened"] == opened
-
-
-def test_moved_is_null_while_since_is_null():
-    body = a_body(card(1, "needs_me", ws=1), card(2, "done", ws=1, done_at=AFTER))
-    assert moved(body, {1: AFTER}, since=None, parts=[]) is None
-
-
-@pytest.mark.parametrize("opened", [[], ["part:place"]], ids=["nothing_opened", "opened"])
-def test_moved_is_null_when_nothing_moved(opened):
-    body = a_body(card(1, "needs_me", ws=1), card(2, "done", ws=1, done_at=BEFORE))
-    assert moved(body, {1: BEFORE}, opened=opened) is None
-
-
-STALE = NOW - timedelta(days=10)
-
-
-@pytest.mark.parametrize(
-    ("cards", "moves", "new"),
-    [
-        ([("needs_me", {})], {1: AFTER}, True),
-        ([("doing", {})], {1: AFTER}, True),
-        ([("needs_me", {}), ("needs_me", {})], {1: AFTER, 2: AFTER}, True),
-        ([("doing", {}), ("next", {}), ("done", {"done_at": BEFORE})], {1: AFTER}, True),
-        ([("needs_me", {}), ("needs_me", {})], {1: AFTER, 2: BEFORE}, False),
-        ([("needs_me", {}), ("doing", {})], {1: AFTER, 2: BEFORE}, False),
-        ([("doing", {}), ("doing", {"moved_at": STALE})], {1: AFTER, 2: STALE}, False),
-        ([("next", {})], {1: AFTER}, False),
-    ],
-    ids=[
-        "needs_me",
-        "in_flight",
-        "both_new",
-        "beside_quiet_cards",
-        "needed_him_already",
-        "in_flight_already",
-        "a_stalled_card_kept_it_in_flight",
-        "neither",
-    ],
-)
-def test_an_open_step_is_marked_only_when_moved_cards_alone_put_it_where_it_is(cards, moves, new):
-    body = a_body(*(card(n, stage, ws=1, **more) for n, (stage, more) in enumerate(cards, 1)))
-    found = moved(body, moves)
-    assert (found["steps"] if found else []) == ([wid(1)] if new else [])
-
-
-def test_a_road_stop_is_marked_when_its_new_card_is_why_it_needs_him():
-    cards = [card(1, "needs_me")]
-    plan = road_plan([stop("gate", "main", 1)], cards=cards)
-    body = a_body(*cards, streams=[], plan=plan)
-    assert moved(body, {1: AFTER})["steps"] == ["gate"]
-
-
-@pytest.mark.parametrize(
-    "fields",
-    [{"needs": "Choose a colour"}, {"status": "in_flight"}],
-    ids=["it_asks_for_something", "the_map_says_so"],
-)
-def test_a_road_stop_its_cards_did_not_move_is_not_marked(fields):
-    plan = road_plan([stop("gate", **fields)])
-    body = a_body(card(1, "needs_me", ws=1), plan=plan)
-    found = moved(body, {1: AFTER})
-    assert found is None or found["steps"] == []
-
-
-def test_a_stop_that_already_asked_is_not_marked_for_a_new_card():
-    cards = [card(1, "doing")]
-    plan = road_plan([stop("gate", "main", 1, needs="Choose a colour")], cards=cards)
-    body = a_body(*cards, streams=[], plan=plan)
-    found = moved(body, {1: AFTER})
-    assert (found["cards"], found["steps"]) == ([cid(1)], [])
-
-
-@pytest.mark.parametrize(
-    ("finished", "new"),
-    [(day(12, 28), True), (day(12, 25), False)],
-    ids=["after_since", "before_since"],
-)
-def test_a_finished_step_is_marked_by_its_date(finished, new):
-    body = a_body(card(1, "done", ws=1, done_at=finished), streams=[ws(1, "done")])
-    assert [p["id"] for p in body["past"]] == [wid(1)]
-    found = moved(body)
-    assert (found["steps"] if found else []) == ([wid(1)] if new else [])
-
-
-def test_a_finished_step_with_no_date_is_not_marked():
-    body = a_body(card(1, "needs_me", ws=1))
-    body["past"] = [{"id": "huts", "title": "Huts", "date": None, "cards": []}]
-    assert "huts" not in moved(body, {1: AFTER})["steps"]
-
-
-def test_a_new_part_is_one_the_look_does_not_hold():
-    body = a_body(parts=("place", "shop", "gate"), streams=[])
-    found = moved(body, parts=["place", "gate", "gone"])
-    assert (found["cards"], found["steps"], found["parts"]) == ([], [], ["shop"])
-
-
-def test_a_project_without_a_map_has_no_new_parts():
-    body = a_body(card(1, "needs_me", ws=1), parts=())
-    assert moved(body, {1: AFTER}, parts=["place"])["parts"] == []
+    for column in (
+        "project_id uuid",
+        "since timestamptz",
+        "looked_at timestamptz not null",
+        "opened jsonb",
+        "before jsonb",
+        "seen jsonb not null",
+    ):
+        assert re.search(rf"\b{column}\b", text), column
+    assert not re.search(r"\bparts jsonb\b", text)
 
 
 class LookWorld(World):
-    """The faked board with `project_looks` rows, the moves and every statement said to it."""
+    """The faked board with `project_looks` rows, the cards' moves and what was said to it."""
 
     def __init__(self, monkeypatch) -> None:
         super().__init__(monkeypatch)
-        self.looks: list[dict] = []
-        self.said: list[str] = []
-        self.turned: dict[uuid.UUID, datetime] = {}
-        self.heard: dict[uuid.UUID, datetime] = {}
+        self.looks: dict[str, dict] = {}
+        self.said: list[tuple[str, tuple]] = []
+        self.moves: dict[uuid.UUID, datetime] = {}
         monkeypatch.setattr(service.store, "last_moves", self._last_moves)
 
     async def _last_moves(self, turned: dict | None = None) -> dict:
-        if turned is not None:
-            turned.update(self.turned)
-        return self.turned | self.heard
+        return dict(self.moves)
+
+    def _heard(self, sql: str, args: tuple) -> None:
+        self.said.append((" ".join(sql.split()), args))
+
+    def _written(self) -> dict:
+        """What the upsert gives back: the one row set up, else a first visit's."""
+        if len(self.looks) == 1:
+            return dict(next(iter(self.looks.values())))
+        return {
+            "project_id": uid("project:garden"),
+            "since": None,
+            "looked_at": self.now,
+            "opened": "[]",
+            "before": None,
+            "seen": json.dumps(a_page()),
+        }
 
     async def fetch(self, sql, *args):
-        self.said.append(" ".join(sql.split()))
+        self._heard(sql, args)
         if "project_looks" in sql:
-            return [dict(r) for r in self.looks]
+            return [dict(r) for r in self.looks.values()]
         return await super().fetch(sql, *args)
 
     async def fetchrow(self, sql, *args):
-        self.said.append(" ".join(sql.split()))
-        if "project_looks" in sql:
-            return next((dict(r) for r in self.looks if r["project_id"] in args), None)
-        return await super().fetchrow(sql, *args)
+        self._heard(sql, args)
+        if "project_looks" not in sql:
+            return await super().fetchrow(sql, *args)
+        if not sql.lstrip().upper().startswith("SELECT"):
+            return self._written()
+        return next((dict(r) for r in self.looks.values() if r["project_id"] in args), None)
 
     async def fetchval(self, sql, *args):
-        self.said.append(" ".join(sql.split()))
+        self._heard(sql, args)
+        if "project_looks" in sql:
+            return uid("project:garden")
+        if "FROM projects" in sql:
+            return next((p["id"] for p in self.projects if p["slug"] in args), None)
         return await super().fetchval(sql, *args)
 
     async def execute(self, sql, *args):
-        self.said.append(" ".join(sql.split()))
-        return "UPDATE 0"
+        self._heard(sql, args)
+        return "INSERT 0 1"
 
-    def looked(self, slug, *, since=3 * DAY, looked=2 * DAY, opened=(), parts=("place",)):
-        self.looks.append(
-            {
-                "project_id": uid(f"project:{slug}"),
-                "since": None if since is None else self.now - since,
-                "looked_at": self.now - looked,
-                "opened": json.dumps(list(opened)),
-                "parts": json.dumps(list(parts)),
-            }
-        )
+    def was(
+        self, page: dict, slug="garden", *, seen=None, first=False, looked=2 * DAY, opened=()
+    ) -> None:
+        """A look row: `page` is what the visit before this one left."""
+        self.looks[slug] = {
+            "project_id": uid(f"project:{slug}"),
+            "since": None if first else self.now - 3 * DAY,
+            "looked_at": self.now - looked,
+            "opened": json.dumps(list(opened)),
+            "before": None if first else json.dumps(page),
+            "seen": json.dumps(page if seen is None else seen),
+        }
 
-    def move(self, key, ago) -> None:
-        self.turned[uid(key)] = self.now - ago
+    async def page(self, slug="garden") -> dict:
+        return page_of(await self.mapped(slug))
 
-    def read_looks(self) -> list[str]:
-        return [s for s in self.said if "project_looks" in s]
+    async def moved(self, slug="garden") -> dict | None:
+        return (await self.mapped(slug))["moved"]
+
+    def row(self, key) -> dict:
+        return next(r for r in self.items if r["id"] == uid(key))
+
+    def finish(self, key) -> None:
+        self.row(key).update(status="done", decided_at=self.now, session_label=None)
+
+    def start(self, key) -> None:
+        self.row(key).update(status="shortlisted", decided_at=None, session_label="work")
+
+    def close_step(self, sid: str) -> None:
+        next(s for s in self.steps if str(s["id"]) == sid)["state"] = "done"
+
+    def redraw(self, *parts) -> None:
+        drawn = [{"id": p, "name": p.title(), "what": "Somewhere"} for p in parts]
+        self.projects[0]["map"] = json.dumps({"parts": drawn, "links": []})
+
+    def card_as(self, status: str, key: str, step: str) -> str:
+        if status == "needs_me":
+            return self.merge(key, step)
+        built = {"session_label": "work"} if status == "in_flight" else {}
+        done = {"status": "done", "decided_at": self.now - HOUR} if status == "done" else {}
+        return self.card(key, step, **built, **done)
+
+    def stored(self) -> list[dict]:
+        """Every page handed to a write of `project_looks`."""
+        found = []
+        for sql, args in self.said:
+            if "project_looks" not in sql or "INSERT" not in sql.upper():
+                continue
+            for arg in args:
+                if isinstance(arg, str) and arg.startswith("{"):
+                    value = json.loads(arg)
+                    if "cards" in value:
+                        found.append(value)
+        return found
+
+    def looks_said(self) -> list[str]:
+        return [sql for sql, _ in self.said if "project_looks" in sql]
 
 
 @pytest.fixture
@@ -293,150 +180,331 @@ def world(monkeypatch) -> LookWorld:
     return LookWorld(monkeypatch)
 
 
-async def mapped_moved(world: LookWorld, slug: str = "garden") -> dict | None:
-    return (await world.mapped(slug))["moved"]
+@pytest.fixture
+def step(world) -> str:
+    return world.project("garden", parts=["place"])
 
 
-async def listed_moved(slug: str = "garden") -> dict | None:
-    [found] = [p for p in await projects.list_projects() if p["slug"] == slug]
-    return jsonable_encoder(found["moved"])
+async def test_a_look_stores_the_page_the_map_shows(world, step):
+    from app.board import looks
+
+    world.card_as("in_flight", "built", step)
+    world.card_as("needs_me", "merge", step)
+    past = world.step("garden", state="done")
+    world.card_as("done", "dug", past)
+    shown = await world.page()
+    assert len(shown["cards"]) == 3 and shown["past"] == [past]
+    await looks.look("garden", "loose")
+    [page, *_] = world.stored()
+    assert set(page) == {"cards", "steps", "past", "parts"}
+    assert page | {"past": sorted(page["past"]), "parts": sorted(page["parts"])} == shown
 
 
-def three_moved(world: LookWorld, step: str) -> set[str]:
-    """A done, a waiting and a built card, each moved a day ago."""
-    cards = {
-        world.card("dug", step, status="done", decided_at=world.now - DAY),
-        world.merge("merge", step),
-        world.card("built", step, session_label="work"),
-    }
-    for key in ("dug", "merge", "built"):
-        world.move(key, DAY)
-    return cards
+async def test_a_first_look_returns_nothing_moved(world, step):
+    from app.board import looks
+
+    world.card_as("needs_me", "merge", step)
+    assert await looks.look("garden") is None
 
 
-async def test_the_map_names_what_moved_since_the_visit_began(world):
-    step = world.project("garden", parts=["place", "shop"])
-    cards = three_moved(world, step)
-    world.hand("quiet", step)
-    world.move("quiet", 5 * DAY)
-    world.card("heard", step, session_label="work")
-    world.move("heard", 5 * DAY)
-    world.heard[uid("heard")] = world.now - HOUR
-    world.looked("garden", since=2 * DAY, looked=HOUR, opened=["part:place"])
-    found = await mapped_moved(world)
-    assert datetime.fromisoformat(found["since"]) == world.now - 2 * DAY
-    assert set(found["cards"]) == cards
-    assert found["parts"] == ["shop"]
-    assert found["opened"] == ["part:place"]
+async def test_a_look_returns_what_the_map_would_now_give(world, step):
+    from app.board import looks
+
+    card = world.card_as("needs_me", "merge", step)
+    world.was(a_page(), looked=timedelta(0), opened=["loose"])
+    found = jsonable_encoder(await looks.look("garden", "loose"))
+    assert found["cards"] == [card]
+    assert found == await world.moved()
 
 
-async def test_the_map_marks_the_step_whose_new_card_needs_him(world):
-    step = world.project("garden", parts=["place"])
-    world.merge("merge", step)
-    world.move("merge", HOUR)
-    world.looked("garden")
-    assert (await mapped_moved(world))["steps"] == [step]
-
-
-@pytest.mark.parametrize("visit", ["never", "first", "nothing_moved"])
-async def test_the_maps_moved_is_null(world, visit):
-    step = world.project("garden", parts=["place"])
-    world.merge("merge", step)
-    world.move("merge", 5 * DAY if visit == "nothing_moved" else HOUR)
-    if visit != "never":
-        world.looked("garden", since=None if visit == "first" else 3 * DAY)
+@pytest.mark.parametrize("visit", ["never", "first"])
+async def test_the_map_has_no_moved_before_a_second_visit(world, step, visit):
+    world.card_as("needs_me", "merge", step)
+    if visit == "first":
+        world.was(a_page(), first=True)
     body = await world.mapped("garden")
     assert "moved" in body and body["moved"] is None
 
 
-async def test_reading_the_map_or_the_list_is_not_a_look(world):
-    world.project("garden", parts=["place"])
-    world.looked("garden")
+async def test_a_second_visit_where_nothing_changed_says_so(world, step):
+    for status in ("done", "needs_me", "in_flight", "next"):
+        world.card_as(status, status, step)
+    past = world.step("garden", state="done")
+    world.card_as("done", "dug", past)
+    world.was(await world.page(), opened=["loose", "part:place"])
+    found = await world.moved()
+    assert set(found) == {"since", "cards", "steps", "parts", "opened"}
+    assert datetime.fromisoformat(found["since"]) == world.now - 3 * DAY
+    assert (found["cards"], found["steps"], found["parts"]) == ([], [], [])
+    assert found["opened"] == ["loose", "part:place"]
+
+
+async def test_checks_going_green_marks_the_card(world, step):
+    card = world.merge("green", step, checks="running")
+    before = await world.page()
+    assert before["cards"] == {card: "in_flight"}
+    world.was(before)
+    world.snaps[(REPO, 1)]["checks"]["state"] = "passing"
+    found = await world.moved()
+    assert (found["cards"], found["steps"]) == ([card], [])
+
+
+async def test_a_reopened_card_is_marked(world, step):
+    card = world.card_as("done", "dug", step)
+    world.was(await world.page())
+    world.start("dug")
+    found = await world.moved()
+    assert (found["cards"], found["steps"]) == ([card], [step])
+
+
+async def test_a_card_linked_by_hand_is_marked(world, step):
+    card = world.card("ready", step)
+    world.was(await world.page())
+    world.row("ready")["session_label"] = "work"
+    found = await world.moved()
+    assert (found["cards"], found["steps"]) == ([card], [step])
+
+
+async def test_a_step_whose_one_card_finished_as_another_started_is_not_marked(world, step):
+    first = world.card_as("in_flight", "first", step)
+    second = world.card("second", step)
+    world.was(await world.page())
+    world.finish("first")
+    world.start("second")
+    found = await world.moved()
+    assert sorted(found["cards"]) == sorted([first, second])
+    assert found["steps"] == []
+
+
+@pytest.mark.parametrize(
+    ("now", "then", "new"),
+    [
+        ("done", None, True),
+        ("done", "next", True),
+        ("done", "needs_me", True),
+        ("done", "in_flight", True),
+        ("done", "done", False),
+        ("needs_me", None, True),
+        ("needs_me", "in_flight", True),
+        ("needs_me", "done", True),
+        ("needs_me", "needs_me", False),
+        ("in_flight", None, True),
+        ("in_flight", "next", True),
+        ("in_flight", "stalled", True),
+        ("in_flight", "done", True),
+        ("in_flight", "in_flight", False),
+        ("next", None, False),
+        ("next", "done", False),
+        ("next", "in_flight", False),
+    ],
+)
+async def test_a_card_moved_when_its_status_is_not_the_one_it_had(world, step, now, then, new):
+    card = world.card_as(now, "one", step)
+    world.was(a_page(cards={card: then} if then else {}))
+    assert (await world.moved())["cards"] == ([card] if new else [])
+
+
+@pytest.mark.parametrize(
+    ("now", "then", "new"),
+    [
+        ("needs_me", "next", True),
+        ("needs_me", "planned", True),
+        ("needs_me", None, True),
+        ("in_flight", "blocked", True),
+        ("in_flight", None, True),
+        ("needs_me", "needs_me", False),
+        ("needs_me", "in_flight", False),
+        ("in_flight", "needs_me", False),
+        ("in_flight", "in_flight", False),
+        ("next", "in_flight", False),
+        ("next", None, False),
+    ],
+)
+async def test_an_open_step_is_marked_when_it_was_neither_waiting_nor_working(
+    world, step, now, then, new
+):
+    world.card_as(now, "one", step)
+    assert (await world.page())["steps"] == {step: now}
+    world.was(a_page(steps={step: then} if then else {}))
+    assert (await world.moved())["steps"] == ([step] if new else [])
+
+
+async def test_a_road_stop_that_now_asks_for_something_is_marked(world):
+    world.project("garden", road="garden-road")
+    world.road("garden-road", stop("gate"))
+    before = await world.page()
+    assert before["steps"]["gate"] not in ("needs_me", "in_flight")
+    world.was(before)
+    world.road("garden-road", stop("gate", needs="Choose a colour"))
+    assert (await world.moved())["steps"] == ["gate"]
+
+
+@pytest.mark.parametrize("already", [False, True], ids=["finished_since", "finished_already"])
+async def test_a_finished_step_is_marked_once(world, step, already):
+    world.card_as("done", "dug", step)
+    if already:
+        world.close_step(step)
+    world.was(await world.page())
+    world.close_step(step)
+    found = await world.moved()
+    assert (found["cards"], found["steps"]) == ([], [] if already else [step])
+
+
+async def test_a_new_part_is_one_the_last_visit_did_not_have(world, step):
+    world.redraw("place", "old")
+    world.was(await world.page())
+    world.redraw("place", "shop")
+    assert (await world.moved())["parts"] == ["shop"]
+
+
+async def test_a_project_without_a_map_has_no_new_parts(world):
+    step = world.project("garden")
+    card = world.card_as("needs_me", "merge", step)
+    world.was(a_page())
+    found = await world.moved()
+    assert (found["cards"], found["parts"]) == ([card], [])
+
+
+async def test_a_stalled_card_heard_from_again_has_moved(world, step):
+    card = world.card_as("in_flight", "built", step)
+    world.moves[uid("built")] = world.now - QUIET
+    before = await world.page()
+    assert before["cards"] == {card: "stalled"}
+    world.was(before)
+    world.moves[uid("built")] = world.now - HOUR
+    found = await world.moved()
+    assert (found["cards"], found["steps"]) == ([card], [])
+
+
+async def test_a_card_that_goes_quiet_has_not_moved(world, step):
+    card = world.card_as("in_flight", "built", step)
+    world.was(await world.page())
+    world.moves[uid("built")] = world.now - QUIET
+    assert (await world.page())["cards"] == {card: "stalled"}
+    assert (await world.moved())["cards"] == []
+
+
+async def test_the_map_compares_with_before_and_not_with_seen(world, step):
+    card = world.card("ready", step)
+    before = await world.page()
+    world.start("ready")
+    world.was(before, seen=await world.page())
+    assert (await world.moved())["cards"] == [card]
+
+
+async def test_reading_the_map_or_the_list_is_not_a_look(world, step, http):
+    world.was(a_page())
     await world.mapped("garden")
-    await projects.list_projects()
-    said = world.read_looks()
+    await listed(http)
+    said = world.looks_said()
     assert said
     assert not [s for s in said if re.search(r"\b(INSERT|UPDATE|DELETE)\b", s)]
 
 
-async def test_the_list_counts_the_cards_moved_since_the_last_look(world):
-    step = world.project("garden", parts=["place"])
-    three_moved(world, step)
-    world.merge("seen", step)
-    world.move("seen", 3 * DAY)
-    world.looked("garden", since=5 * DAY, looked=2 * DAY)
-    found = await listed_moved()
+@pytest_asyncio.fixture
+async def http(monkeypatch):
+    monkeypatch.setattr(settings, "api_key", "")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+
+async def listed(http) -> dict[str, dict | None]:
+    res = await http.get("/board/projects")
+    assert res.status_code == 200
+    return {p["slug"]: p["moved"] for p in res.json()["projects"]}
+
+
+async def test_the_list_counts_the_cards_that_changed_since_the_last_look(world, step, http):
+    for status, key in (("done", "dug"), ("needs_me", "merge"), ("in_flight", "built")):
+        world.card_as(status, key, step)
+    seen_card = world.card_as("needs_me", "seen", step)
+    world.card("ready", step)
+    world.was(a_page(), seen=a_page(cards={seen_card: "needs_me", item_id("dug"): "in_flight"}))
+    found = (await listed(http))["garden"]
     assert set(found) == {"since", "count"}
     assert found["count"] == 3
     assert datetime.fromisoformat(found["since"]) == world.now - 2 * DAY
 
 
-async def test_the_list_counts_neither_a_heartbeat_nor_a_next_card(world):
-    step = world.project("garden")
-    world.card("built", step, session_label="work")
-    world.move("built", 3 * DAY)
-    world.heard[uid("built")] = world.now - HOUR
-    world.card("ready", step)
-    world.move("ready", HOUR)
-    world.merge("merge", step)
-    world.move("merge", HOUR)
-    world.looked("garden")
-    assert (await listed_moved())["count"] == 1
+async def test_the_list_counts_against_seen_and_not_before(world, step, http):
+    world.card_as("needs_me", "merge", step)
+    world.was(a_page(), seen=await world.page())
+    assert await listed(http) == {"garden": None}
 
 
-async def test_the_list_counts_each_projects_own_cards(world):
+async def test_a_first_visit_still_counts_what_changed_after_it(world, step, http):
+    world.card_as("needs_me", "merge", step)
+    world.was(a_page(), first=True)
+    assert (await listed(http))["garden"]["count"] == 1
+
+
+async def test_a_project_never_looked_at_counts_nothing(world, step, http):
+    world.card_as("needs_me", "merge", step)
+    assert await listed(http) == {"garden": None}
+
+
+@pytest.mark.parametrize(
+    ("then", "ago", "count"),
+    [("stalled", HOUR, 1), ("in_flight", QUIET, 0)],
+    ids=["heard_again", "gone_quiet"],
+)
+async def test_the_list_and_a_stalled_card(world, step, http, then, ago, count):
+    card = world.card_as("in_flight", "built", step)
+    world.moves[uid("built")] = world.now - ago
+    world.was(a_page(cards={card: then}))
+    found = (await listed(http))["garden"]
+    assert (found["count"] if found else 0) == count
+
+
+async def test_the_list_counts_each_projects_own_cards_in_one_query(world, http):
     garden, orchard = world.project("garden"), world.project("orchard")
     shed = world.project("shed")
     for key, step in (("one", garden), ("two", orchard), ("three", orchard), ("four", shed)):
-        world.merge(key, step)
-        world.move(key, HOUR)
-    world.looked("garden")
-    world.looked("orchard")
-    found = {p["slug"]: p["moved"] for p in await projects.list_projects()}
+        world.card_as("needs_me", key, step)
+    world.was(a_page(), "garden")
+    world.was(a_page(), "orchard")
+    found = await listed(http)
     assert {slug: m and m["count"] for slug, m in found.items()} == {
         "garden": 1,
         "orchard": 2,
         "shed": None,
     }
+    assert len(world.looks_said()) == 1
 
 
-async def test_a_count_of_nothing_is_null(world):
-    step = world.project("garden")
-    world.merge("merge", step)
-    world.move("merge", 3 * DAY)
-    world.looked("garden")
-    assert await listed_moved() is None
+@pytest.mark.parametrize("with_lines", [True, False], ids=["with_lines", "without_lines"])
+async def test_list_projects_neither_reads_looks_nor_carries_moved(world, step, with_lines):
+    world.card_as("needs_me", "merge", step)
+    world.was(a_page())
+    [found] = await projects.list_projects(with_lines=with_lines)
+    assert "moved" not in found
+    assert world.looks_said() == []
 
 
-async def test_a_first_look_still_counts_what_moved_after_it(world):
-    step = world.project("garden")
-    world.merge("merge", step)
-    world.move("merge", HOUR)
-    world.looked("garden", since=None)
-    assert (await listed_moved())["count"] == 1
-
-
-async def test_the_list_reads_every_look_in_one_query(world):
-    for slug in ("garden", "orchard", "shed"):
-        world.project(slug)
-        world.looked(slug)
-    await projects.list_projects()
-    assert len(world.read_looks()) == 1
-
-
-@pytest.mark.parametrize("read", [projects.board, live.summary], ids=["board", "live"])
-async def test_the_board_and_the_live_feed_do_not_read_looks(world, read):
-    step = world.project("garden")
-    world.merge("merge", step)
-    world.looked("garden")
+@pytest.mark.parametrize(
+    "read",
+    [projects.board, live.summary, lambda: tools.handle("board_projects", {"detail": "full"})],
+    ids=["board", "live", "tool"],
+)
+async def test_only_the_projects_route_reads_looks(world, step, http, read):
+    world.card_as("needs_me", "merge", step)
+    world.was(a_page())
     found = await read()
-    assert found.get("degraded", []) == []
-    assert world.read_looks() == []
-    await projects.list_projects()
-    assert world.read_looks()
+    assert "garden" in str(found)
+    assert world.looks_said() == []
+    await listed(http)
+    assert world.looks_said()
 
 
 LOOK = "/board/projects/trail-map/look"
+MOVED = {
+    "since": "2026-12-28T09:30:00+00:00",
+    "cards": [f"item:{uuid.UUID(int=1)}"],
+    "steps": [],
+    "parts": ["gate"],
+    "opened": ["loose"],
+}
 
 
 @pytest_asyncio.fixture
@@ -479,32 +547,29 @@ async def test_a_look_at_a_project_that_does_not_exist_is_a_404(api):
     assert "ghost" in res.json()["detail"]
 
 
-async def test_a_look_answers_204_with_no_body(api, look):
+@pytest.mark.parametrize("value", [None, MOVED], ids=["first_visit", "moved"])
+async def test_a_look_answers_200_with_what_moved(api, look, value):
+    look.return_value = value
     res = await api.post(LOOK, json={})
-    assert (res.status_code, res.content) == (204, b"")
+    assert (res.status_code, res.json()) == (200, {"moved": value})
     assert sent(look) == ("trail-map", None)
 
 
 @pytest.mark.parametrize(
     "ref",
-    [
-        "part:place",
-        f"item:{uuid.UUID(int=1)}",
-        f"card:item:{uuid.UUID(int=1)}",
-        "part:" + "a" * 115,
-    ],
-    ids=["part", "card_id", "kind_and_card_id", "120_characters"],
+    ["loose", "earlier", "a", "part:place", f"card:item:{uuid.UUID(int=1)}", "a" * 120],
+    ids=["loose", "earlier", "one_character", "part", "card", "120_characters"],
 )
-async def test_a_look_passes_on_what_was_opened(api, look, ref):
+async def test_a_look_takes_any_ref_up_to_120_characters(api, look, ref):
     res = await api.post(LOOK, json={"opened": ref})
-    assert res.status_code == 204
+    assert res.status_code == 200
     assert sent(look) == ("trail-map", ref)
 
 
 @pytest.mark.parametrize(
     "ref",
-    ["", "place", ":place", "part:", "part:" + "a" * 116, 5, ["part:place"]],
-    ids=["empty", "no_kind", "blank_kind", "blank_id", "121_characters", "number", "list"],
+    ["", "a" * 121, "part:\x00", 5, ["loose"]],
+    ids=["empty", "121_characters", "nul", "number", "list"],
 )
 async def test_a_bad_ref_is_a_422_and_no_look(api, look, ref):
     res = await api.post(LOOK, json={"opened": ref})
