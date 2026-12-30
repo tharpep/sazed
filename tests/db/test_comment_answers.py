@@ -765,6 +765,77 @@ async def test_undo_leaves_later_edits_to_other_things(db, world, model):
     assert (now["place"]["name"], now["path"]["name"]) == ("Places", "Ways")
 
 
+async def asked_again(model: Model, comment_id: str, *changes, **said) -> dict:
+    """The same comment sent back to Sazed and answered with these changes."""
+    await comments.change(uuid.UUID(comment_id), reader="sazed")
+    model.reply = reply(*changes, **said)
+    assert await answer_next() is True
+    return await view(comment_id)
+
+
+async def test_a_second_answer_adds_its_changes_after_the_earlier_ones(db, world, model):
+    before = await what_stands(db, world)
+    first = await answered(model, rename("place", "Spots"))
+    second = await asked_again(
+        model,
+        first["id"],
+        rename("place", "Areas"),
+        place(short(world["card"]), "path"),
+        file_card(),
+    )
+    assert second["changes"][:1] == first["changes"]
+    assert [c["kind"] for c in second["changes"]] == ["words", "words", "placed", "card"]
+    assert second["changes"][1]["from"] == "Spots"
+
+    await undo(first["id"])
+    assert await what_stands(db, world) == before
+    [new] = await filed(db, world)
+    assert new["status"] == "dismissed"
+
+
+@pytest.mark.parametrize("ending", ["an answer", "a question", "a model error"])
+async def test_a_second_answer_without_changes_keeps_the_earlier_ones(db, world, model, ending):
+    first = await answered(model, rename("place", "Spots"))
+    said = {}
+    if ending == "a question":
+        said = {"answer": "", "ask": {"question": "Which?", "choices": ["One", "Two"]}}
+    if ending == "a model error":
+        model.error = TimeoutError()
+    second = await asked_again(model, first["id"], **said)
+    assert second["changes"] == first["changes"]
+
+    await undo(first["id"])
+    assert (await boxes(db))["place"]["name"] == "Places"
+
+
+async def test_undo_across_two_answers_is_refused_whole(db, world, model):
+    first = await answered(model, rename("place", "Spots"))
+    await asked_again(model, first["id"], reword("path", "Ways through"))
+    await set_box("place", name="Areas")(db, world)
+    await assert_undo_refused(db, first["id"])
+
+
+async def test_undone_changes_are_dropped_and_the_new_ones_can_be_undone(db, world, model):
+    before = await what_stands(db, world)
+    first = await answered(model, rename("place", "Spots"))
+    await undo(first["id"])
+
+    second = await asked_again(model, first["id"], reword("path", "Ways through"))
+    assert [(c["part"], c["field"]) for c in second["changes"]] == [("path", "what")]
+    assert second["undone"] is False
+
+    assert (await undo(first["id"]))["undone"] is True
+    assert await what_stands(db, world) == before
+
+
+async def test_undone_changes_stay_gone_after_an_answer_without_changes(db, world, model):
+    first = await answered(model, rename("place", "Spots"))
+    await undo(first["id"])
+    second = await asked_again(model, first["id"])
+    assert second["changes"] == []
+    await assert_undo_refused(db, first["id"])
+
+
 async def edit_map(db, edit) -> None:
     stored = await the_map(db)
     edit({p["id"]: p for p in stored["parts"]}, stored)
