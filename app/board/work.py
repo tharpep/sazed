@@ -277,6 +277,7 @@ async def start(
             found = await _project(slug)
         shown = _card(item, _find(read.cards, card_id))
     ready, needs_yes = _next_cards(found)
+    reads = take and (item is None or taking["taken"])
     return {
         "project": {k: found[k] for k in _PROJECT_KEYS},
         "waits": found.get("waits", []),
@@ -287,7 +288,7 @@ async def start(
         "ready": ready,
         "needs_yes": needs_yes,
         "comments": await comments.open_for_claude(
-            uuid.UUID(found["id"]), (session or DEFAULT_SESSION) if take else None
+            uuid.UUID(found["id"]), (session or DEFAULT_SESSION) if reads else None
         ),
     }
 

@@ -241,6 +241,8 @@ async def test_start_hands_over_claudes_comments_and_a_look_leaves_them_unread(d
         return [(c["text"], c["state"], c["by"]) for c in got["comments"]]
 
     assert await given(take=False) == [("For claude", "kept", None)]
+    finished = await card(db, await step(), "Dig the bed", status="done")
+    assert await given(card=finished) == [("For claude", "kept", None)]
     assert await given(session="walk-1") == [("For claude", "reading", "walk-1")]
     assert await given(session="walk-2") == [("For claude", "reading", "walk-1")]
 
