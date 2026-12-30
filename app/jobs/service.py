@@ -681,6 +681,13 @@ async def job_refs(job: dict[str, Any]) -> dict[str, str]:
     return refs
 
 
+def notice_subjects(job: dict[str, Any]) -> list[str]:
+    """What a job's notice is about: its pull request when it has one, else the job."""
+    number = (job.get("meta") or {}).get("pr_number")
+    repo = (job.get("params") or {}).get("repo")
+    return [f"pr:{repo}#{number}"] if number and repo else [f"job:{job['id']}"]
+
+
 FAILURE_WINDOW_S = 15 * 60
 _failure_push_at: float | None = None
 
@@ -693,12 +700,14 @@ async def _notify(job: dict[str, Any]) -> bool:
     meta = job.get("meta") or {}
     label = _SHORT_LABEL.get(job["kind"], _label(job))
     refs = await job_refs(job)
+    subjects = notice_subjects(job)
     if job["status"] == "needs_input":
         return await notify_simple(
             "question",
             f"{label} needs your input",
             f"{job['title']}\n{meta.get('question') or '(no question text)'}",
             refs,
+            subjects=subjects,
         )
     elif job["status"] == "paused":
         reason = (meta.get("pause_reason") or "stopped").replace("_", " ")
@@ -715,9 +724,10 @@ async def _notify(job: dict[str, Any]) -> bool:
                 f"it resumes on its own {_until(meta.get('resume_after'))}, and other Claude jobs "
                 "wait until then"
             )
-        return await notify_simple(
-            kind, f"{label} paused ({reason})", f"{job['title']}. {saved}; {next_step}.", refs
-        )
+        # pinned by test_the_pause_notice_says_when_it_resumes: a routine notice names no subject
+        about = {} if kind == "routine" else {"subjects": subjects}
+        body = f"{job['title']}. {saved}; {next_step}."
+        return await notify_simple(kind, f"{label} paused ({reason})", body, refs, **about)
     elif job["status"] == "succeeded" and meta.get("pr_url") and meta.get("pr_draft"):
         repo = (job.get("params") or {}).get("repo", "").split("/")[-1]
         return await notify_simple(
@@ -725,6 +735,7 @@ async def _notify(job: dict[str, Any]) -> bool:
             f"Draft PR #{meta.get('pr_number')} · {repo}",
             f"{job['title']}. The repo's tests still fail with the change, so it's a draft.",
             refs,
+            subjects=subjects,
         )
     elif job["status"] == "succeeded" and meta.get("pr_url"):
         repo = (job.get("params") or {}).get("repo", "").split("/")[-1]
@@ -734,16 +745,17 @@ async def _notify(job: dict[str, Any]) -> bool:
             f"PR #{meta.get('pr_number')} {verb} · {repo}",
             f"{job['title']}. CI is running; you'll hear when it's green.",
             refs,
+            subjects=subjects,
         )
     elif job["status"] == "succeeded":
-        return await notify_simple(
-            "job_done", f"{label} done", f"{job['title']}\n{gist(job.get('result') or '')}", refs
-        )
+        body = f"{job['title']}\n{gist(job.get('result') or '')}"
+        return await notify_simple("job_done", f"{label} done", body, refs, subjects=subjects)
     else:
         status = job["status"].replace("_", " ")
         reason = job.get("error") or "no details"
+        body = f"{job['title']}: {reason}"
         return await notify_simple(
-            "run_failed", f"{label} {status}", f"{job['title']}: {reason}", refs
+            "run_failed", f"{label} {status}", body, refs, subjects=subjects
         )
 
 

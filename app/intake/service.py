@@ -6,6 +6,7 @@ from typing import Any
 from app.backlog import service as backlog
 from app.backlog import store as backlog_store
 from app.board import autolink, events
+from app.buzzes import service as buzzes
 from app.config import settings
 from app.db import get_pool
 from app.intake import policy, store
@@ -130,6 +131,7 @@ async def route_github(ev: policy.GithubEvent) -> dict[str, Any]:
     closed = []
     if ev.event == "pull_request" and ev.action == "closed" and ev.merged:
         closed = await backlog_store.close_for_merged_pr(ev.repo, ev.number)
+        await buzzes.cleared(["merge_call", "run_failed"], f"pr:{ev.repo}#{ev.number}")
     facts = await _facts(ev)
     decision = policy.decide(ev, facts)
     refs: dict[str, Any] = {}

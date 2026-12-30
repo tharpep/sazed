@@ -41,9 +41,10 @@ async def alert_once() -> None:
             continue
         hours = (now - s["last_heard_at"]).total_seconds() / 3600
         if await notify_simple(
-            "run_failed",
+            "session_quiet",
             f"Session {sessions.short_id(s['session_id'])} went quiet",
             f"{card['title']}: no word for {hours:.1f} h mid-turn.",
             {"card": card["id"].removeprefix("item:")},
+            subjects=[f"session:{s['session_id']}"],
         ):
             _alerted[s["session_id"]] = s["last_heard_at"]

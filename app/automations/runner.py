@@ -22,6 +22,7 @@ from app import spend_alert
 from app.agent import tools as agent_tools
 from app.agent.context import ToolContext
 from app.automations import gate, store
+from app.buzzes import service as buzzes
 from app.config import settings
 from app.http_client import get_client as get_http_client
 from app.notices import NoticeKind, notify_simple
@@ -137,6 +138,8 @@ async def _execute(
         await store.finish_run(
             run_id, status, output=text[:8000], session_id=session_id, delivered=delivered
         )
+        if status in ("success", "needs_approval"):
+            await buzzes.cleared(["run_failed"], f"automation:{automation['id']}")
         if status == "needs_approval" and session_id is not None:
             await _settle_held(session_id)
         logger.info("Automation '%s' finished: %s", name, status)
@@ -288,7 +291,10 @@ async def _alert(kind: NoticeKind, title: str, message: str, refs: dict[str, str
         return False
     text = agent_tools.downgrade_notification({"title": title, "message": message})
     try:
-        return await notify_simple(kind, text["title"], text["message"], refs, retry=True)
+        about = [f"automation:{refs['automation']}"] if "automation" in refs else None
+        return await notify_simple(
+            kind, text["title"], text["message"], refs, retry=True, subjects=about
+        )
     except Exception:
         logger.exception("Alert raised: %s", title)
         return False
