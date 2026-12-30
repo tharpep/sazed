@@ -21,6 +21,15 @@ NoticeKind = Literal[
     "spend_warning",
     "job_done",
     "routine",
+    "asked",
+    "service_down",
+    "app_down",
+    "storage_warning",
+    "deploy_failed",
+    "bill",
+    "task",
+    "session_quiet",
+    "recovered",
 ]
 
 # Pushover's own limits; the gateway clamps further for a phone's line.
@@ -37,14 +46,21 @@ async def notify_simple(
     *,
     retry: bool = False,
     url: str | None = None,
+    subjects: list[str] | None = None,
+    level: int | None = None,
+    buzz_id: str | None = None,
 ) -> bool:
     """One Pushover message linking to its refs and `url`; True once the gateway took it."""
+    own_link = bool(buzz_id) or kind == "asked"
     payload = {
         "kind": kind,
         "title": title[:_TITLE_MAX],
         "message": body[:_MESSAGE_MAX] or "(no details)",
-        "refs": (refs or {}) | ({"url": url} if url else {}),
+        "refs": (refs or {}) | ({"url": url} if url and not own_link else {}),
     }
+    buzz = {"url": url if own_link else None, "buzz_id": buzz_id}
+    extra = {"subjects": subjects or None, "level": level} | buzz
+    payload |= {key: value for key, value in extra.items() if value is not None}
     for delay in (*(RETRY_DELAYS if retry else ()), None):
         try:
             resp = await get_client().post(

@@ -94,7 +94,7 @@ async def _answer(question: str) -> tuple[str, int]:
 
 async def _send_late(asking: asyncio.Task) -> None:
     answer, _ = await asking
-    await notices.notify_simple("routine", "Sazed's answer", answer, retry=True)
+    await notices.notify_simple("asked", "Sazed's answer", answer, retry=True)
 
 
 @router.post("/ask")

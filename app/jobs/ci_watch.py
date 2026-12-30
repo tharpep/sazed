@@ -121,11 +121,13 @@ async def _check(job: dict[str, Any]) -> None:
     runs = [r.get("url") for r in ci.get("runs", [])]
     if state == "success":
         await _settle(job, {"ci_state": "success", "ci_runs": runs})
+        await service.clear_failure(job)
         await service.notify_simple(
             "merge_call",
             f"PR #{meta.get('pr_number')} ready · {params['repo'].split('/')[-1]}",
             f"{job['title']}. CI passed.",
             await service.job_refs(job),
+            subjects=service.notice_subjects(job),
         )
         return
 
@@ -138,6 +140,7 @@ async def _check(job: dict[str, Any]) -> None:
             f"PR #{meta.get('pr_number')} needs you",
             f"{job['title']}. CI still fails after {MAX_FIX_ATTEMPTS} automatic fixes.",
             await service.job_refs(job),
+            subjects=service.notice_subjects(job),
         )
         return
     try:

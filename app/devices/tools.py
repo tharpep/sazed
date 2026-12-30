@@ -40,7 +40,7 @@ async def _send(args: dict[str, Any]) -> str:
         device = service.current_device(rows, action)
     if device is None and kind == "notify":
         body = service.phone_body(text, url)
-        pushed = await notices.notify_simple("routine", title, body, url=url)
+        pushed = await notices.notify_simple("asked", title, body, url=url)
         return json.dumps({"device": None, "delivered": "phone" if pushed else "none"})
     if device is None:
         able = [r for r in approved if action in r["actions"]]

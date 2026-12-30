@@ -429,12 +429,12 @@ async def test_a_record_failure_on_one_output_keeps_what_was_delivered(run, monk
 
 @pytest.mark.parametrize(
     ("status", "kind", "title"),
-    [("success", "routine", "Brief"), ("needs_approval", "permission", "Needs approval: Brief")],
+    [("success", "asked", "Brief"), ("needs_approval", "permission", "Needs approval: Brief")],
 )
 async def test_a_held_pushover_carries_its_kind_and_refs(
     run, recorded_rows, memory_record, monkeypatch, status, kind, title
 ):
-    """The held call's args hold what the direct send would have posted besides the text."""
+    """A held message is one Pryce asked for on approval, so the held args say so."""
     _hold(monkeypatch, ["send_notification"])
     await run.go(PROMPT, PUSHOVER, text="All quiet.", status=status)
     [row] = _rows(recorded_rows, "send_notification")
@@ -449,7 +449,7 @@ async def test_a_held_pushover_carries_its_kind_and_refs(
 async def test_an_approved_held_pushover_posts_notify_with_its_kind_and_refs(
     run, memory_record, monkeypatch
 ):
-    """Releasing the held call posts /notify as the direct send would have."""
+    """Releasing the held call posts /notify once, as something Pryce asked for."""
     _hold(monkeypatch, ["send_notification"])
     await run.go(PROMPT, PUSHOVER, text="All quiet.")
     [(approval_id, approval)] = memory_record.approvals.items()
@@ -459,7 +459,7 @@ async def test_an_approved_held_pushover_posts_notify_with_its_kind_and_refs(
     result = await tools.execute_tool("send_notification", approval["payload"]["args"], ctx)
     assert result.status == "success"
     [posted] = run.wire.sent("/notify")
-    assert posted["kind"] == "routine"
+    assert posted["kind"] == "asked"
     assert posted["refs"] == {"automation": str(AUTO)}
 
 
@@ -488,7 +488,7 @@ async def test_a_held_pushover_from_a_tainted_run_releases_once_with_its_kind_an
     assert result.status == "success"
     assert memory_record.approvals[approval_id]["consumed"] is True
     [posted] = run.wire.sent("/notify")
-    assert posted["kind"] == "routine"
+    assert posted["kind"] == "asked"
     assert posted["refs"] == {"automation": str(AUTO)}
     assert "hxxps://example.com" in posted["message"]
 

@@ -14,6 +14,7 @@ from app.activity import live as activity_live
 from app.activity import public_map
 from app.agent import idle_sessions
 from app.automations import runner as automation_runner
+from app.buzzes import morning as buzz_morning
 from app.config import settings
 from app.db import close_pool, init_pool
 from app.dependencies import verify_api_key
@@ -34,6 +35,7 @@ from app.routers import (
     backlog,
     bakeoffs,
     board,
+    buzzes,
     chat,
     claude_usage,
     conversations,
@@ -105,6 +107,7 @@ async def lifespan(app: FastAPI):
     await idle_sessions.start()
     await notes_sweep.start()
     await spend_alert.start()
+    await buzz_morning.start()
     await activity_live.start()
     await activity_feed.start()
     await public_map.start()
@@ -121,6 +124,7 @@ async def lifespan(app: FastAPI):
     await notes_sweep.stop()
     await notes_links.stop()
     await spend_alert.stop()
+    await buzz_morning.stop()
     await http_client_shutdown()
     await close_pool()
 
@@ -177,6 +181,9 @@ app.include_router(
 )
 app.include_router(
     routines.router, prefix="/routines", tags=["routines"], dependencies=[Depends(verify_api_key)]
+)
+app.include_router(
+    buzzes.router, prefix="/buzzes", tags=["buzzes"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
     journal.router, prefix="/journal", tags=["journal"], dependencies=[Depends(verify_api_key)]

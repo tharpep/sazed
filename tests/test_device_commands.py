@@ -525,7 +525,7 @@ async def test_notify_with_no_answer_falls_back_to_the_phone(fake, pushes, monke
     assert out["status"] == "expired" and out["delivered"] == "phone"
     command = fake.commands[uuid.UUID(out["id"])]
     assert (command["status"], command["fallback"]) == ("expired", "pushover")
-    assert pushes == [("routine", "Title", "body\nhttps://example.com", "https://example.com")]
+    assert pushes == [("asked", "Title", "body\nhttps://example.com", "https://example.com")]
 
 
 async def test_a_failed_notify_falls_back_without_waiting_out_the_clock(fake, pushes, monkeypatch):
@@ -590,7 +590,7 @@ async def test_notify_to_an_offline_device_skips_the_wait(fake, pushes, monkeypa
     assert out["status"] == "expired"
     command = fake.commands[uuid.UUID(out["id"])]
     assert (command["status"], command["fallback"]) == ("expired", "pushover")
-    assert pushes == [("routine", "Title", "body", None)]
+    assert pushes == [("asked", "Title", "body", None)]
 
 
 async def test_notify_reports_none_when_the_push_fails_too(fake, monkeypatch):
@@ -620,6 +620,8 @@ async def test_notify_simple_sends_the_url_as_its_url_ref(monkeypatch):
     assert seen["refs"] == {"job": "j", "url": "https://x.dev"}
     await notices.notify_simple("routine", "t", "b")
     assert seen["refs"] == {}
+    await notices.notify_simple("asked", "t", "b", url="https://x.dev")
+    assert (seen["refs"], seen["url"]) == ({}, "https://x.dev")
 
 
 async def test_wakes_reach_only_the_registered_connection():
@@ -802,7 +804,7 @@ async def test_tool_with_no_device_online_sends_a_notify_to_the_phone(fake, push
     fake.add("Desk")
     out = await _tool({"kind": "notify", "title": "T", "text": "B"})
     assert out == {"device": None, "delivered": "phone"}
-    assert pushes == [("routine", "T", "B", None)] and fake.commands == {}
+    assert pushes == [("asked", "T", "B", None)] and fake.commands == {}
 
 
 async def test_tool_validates_before_anything_else(fake, pushes):

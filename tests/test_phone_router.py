@@ -62,7 +62,7 @@ def pushed(monkeypatch):
     sent = []
 
     async def notify_simple(kind, title, body, **kwargs):
-        assert (kind, title, kwargs) == ("routine", "Sazed's answer", {"retry": True})
+        assert (kind, title, kwargs) == ("asked", "Sazed's answer", {"retry": True})
         sent.append(body)
         return True
 
