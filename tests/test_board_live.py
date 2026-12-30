@@ -1135,7 +1135,7 @@ def test_a_project_with_a_step_in_flight_is_running_and_shows_that_step():
     payload = assemble(projects=[project("board", "Board", steps)])
 
     (entry,) = payload["projects"]
-    assert set(entry) == {"slug", "title", "state", "step"}
+    assert set(entry) == {"slug", "title", "state", "step", "parts"}
     assert entry["slug"] == "board"
     assert entry["title"] == "Board"
     assert entry["state"] == "running"

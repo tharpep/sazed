@@ -132,6 +132,20 @@ async def test_a_row_carries_its_cards_name_and_part(world):
     assert (row["project"], row["part"]) == ("garden", "place")
 
 
+async def test_a_project_names_the_parts_that_waits_are_on_in_its_maps_order(world):
+    step = world.project("garden", parts=["shed", "place", "pond"])
+    for name, part in (("one", "pond"), ("two", "shed"), ("three", "shed"), ("four", None)):
+        world.merge(name, step, part=part)
+    world.project("quiet", parts=["shed"])
+    world.project("plain")
+    listed = {p["slug"]: p["parts"] for p in (await feed())["projects"]}
+    assert listed == {
+        "garden": [{"id": "shed", "name": "Shed"}, {"id": "pond", "name": "Pond"}],
+        "quiet": [],
+        "plain": [],
+    }
+
+
 @pytest.mark.parametrize(
     "resting", [{"state": "paused"}, {"age": 90 * DAY}], ids=["paused", "parked"]
 )

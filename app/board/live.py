@@ -233,6 +233,15 @@ def _running(
     return [unit for _, unit in units], paused, max(seen, default=None)
 
 
+def _waiting_parts(
+    projects: list[dict[str, Any]], needs: list[dict[str, Any]]
+) -> dict[str, list[dict[str, str]]]:
+    """Each project's parts that a wait is on, in the order its map has them."""
+    on = {(n["project"], n["part"]) for n in needs}
+    drawn = getattr(projects, "parts", {})
+    return {slug: [p for p in parts if (slug, p["id"]) in on] for slug, parts in drawn.items()}
+
+
 def _project(row: dict[str, Any]) -> dict[str, Any]:
     steps = row["workstreams"]
     ordered = sorted(steps, key=lambda w: w["position"])
@@ -385,15 +394,21 @@ def assemble(
         ended=ended or {},
         listed={u["id"] for u in opened if u["kind"] == "session"},
     )
+    needs = _needs(command, held, confirmations, projects)
+    parts = _waiting_parts(projects, needs)
     return {
         "now": now.isoformat(),
         "pulse_end": datetime.fromtimestamp(pulse_boundary(now), UTC).isoformat(),
-        "needs_you": _needs(command, held, confirmations, projects),
+        "needs_you": needs,
         "running": running,
         "paused_sessions": paused,
         "recent": _recent(finished, now),
         "last_event_at": iso(last_event),
-        "projects": [_project(p) for p in projects if p["tier"] == "active"],
+        "projects": [
+            _project(p) | {"parts": parts.get(p["slug"], [])}
+            for p in projects
+            if p["tier"] == "active"
+        ],
         "maps": _maps(plans),
         "degraded": degraded or [],
         "computers": [
