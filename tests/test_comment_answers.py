@@ -202,32 +202,6 @@ def test_a_finished_answer_is_not_sent_as_an_earlier_question():
     assert not json.loads(sazed().page(finished, drawn())).get("earlier")
 
 
-@pytest.mark.parametrize(
-    ("links", "asked", "kept", "dropped"),
-    [
-        (
-            ["place > path", "path > sign"],
-            move_box("path", "place"),
-            ["path > sign"],
-            ["place > path"],
-        ),
-        (["path > place"], move_box("path", "place"), [], ["path > place"]),
-        (["place > path", "sign > pin"], move_box("path", "pin"), ["sign > pin"], ["place > path"]),
-    ],
-    ids=["into its arrows end", "the other way round", "two levels down"],
-)
-def test_a_move_drops_only_the_arrows_to_what_now_holds_it(links, asked, kept, dropped):
-    made = planned(asked, on=drawn(MAP | {"links": links}))
-    assert made.map["links"] == kept
-    [moved] = made.changes
-    assert moved["links"] == dropped
-
-
-def test_a_move_that_drops_no_arrow_records_none():
-    [moved] = planned(move_box("sign", "path")).changes
-    assert "links" not in moved
-
-
 def change(kind, *, box=None, text=None, name=None, inside=None, card=None) -> dict:
     return {"kind": kind, "box": box, "text": text, "name": name, "inside": inside, "card": card}
 
@@ -649,3 +623,24 @@ async def test_the_undo_route_404s_an_unknown_comment(api):
     response = await api.post(UNDO)
     assert response.status_code == 404, response.text
     assert response.json()["detail"] != "Not Found"
+
+
+@pytest.mark.parametrize(
+    ("links", "box", "into", "kept", "dropped"),
+    [
+        (["place > path", "path > sign"], "path", "place", ["path > sign"], ["place > path"]),
+        (["path > place"], "path", "place", [], ["path > place"]),
+        (["place > path", "sign > pin"], "path", "pin", ["sign > pin"], ["place > path"]),
+    ],
+    ids=["into its arrows end", "the other way round", "two levels down"],
+)
+def test_a_move_drops_only_the_arrows_to_what_now_holds_it(links, box, into, kept, dropped):
+    made = planned(move_box(box, into), on=drawn(MAP | {"links": links}))
+    assert made.map["links"] == kept
+    [moved] = made.changes
+    assert moved["links"] == dropped
+
+
+def test_a_move_that_drops_no_arrow_records_none():
+    [moved] = planned(move_box("sign", "path")).changes
+    assert "links" not in moved
