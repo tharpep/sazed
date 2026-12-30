@@ -1,4 +1,4 @@
-"""SQL for Claude Code sessions and their steps (migrations 039, 041 and 057)."""
+"""SQL for Claude Code sessions, their steps and open reports (migrations 039, 041, 057, 061)."""
 
 from collections.abc import Callable
 from datetime import datetime
@@ -204,6 +204,56 @@ async def ended_since(hours: int) -> list[dict[str, Any]]:
         """,
         hours,
         sorted(UNMATCHED_BRANCHES),
+    )
+    return [dict(r) for r in rows]
+
+
+async def open_reports(hours: int) -> list[dict[str, Any]]:
+    """Each session a computer listed in the last `hours`, open or closed, with that computer."""
+    rows = await get_pool().fetch(
+        """
+        SELECT o.session_id, o.device_id, o.name, o.status, o.waiting_for, o.started_at, o.since,
+               o.heard_at, o.open, d.name AS device_name, d.sessions_at AS device_heard_at
+        FROM open_sessions o
+        JOIN devices d ON d.id = o.device_id
+        WHERE o.heard_at > NOW() - make_interval(hours => $1)
+        ORDER BY o.heard_at DESC, o.session_id
+        """,
+        hours,
+    )
+    return [dict(r) for r in rows]
+
+
+async def helpers(session_ids: list[str], since: float) -> list[dict[str, Any]]:
+    """Each subagent of these sessions heard since `since`, with its newest start, stop and ts."""
+    rows = await get_pool().fetch(
+        """
+        SELECT session_id, agent_id,
+               (array_agg(agent_type ORDER BY ts DESC, seq DESC)
+                   FILTER (WHERE agent_type IS NOT NULL))[1] AS agent_type,
+               MAX(ts) FILTER (WHERE kind = 'agent_start') AS started_ts,
+               MAX(ts) FILTER (WHERE kind = 'agent_stop') AS stopped_ts,
+               MAX(ts) AS last_ts
+        FROM agent_session_events
+        WHERE session_id = ANY($1::text[]) AND agent_id <> ''
+        GROUP BY session_id, agent_id
+        HAVING MAX(ts) >= $2
+        """,
+        session_ids,
+        since,
+    )
+    return [dict(r) for r in rows]
+
+
+async def computers(hours: int) -> list[dict[str, Any]]:
+    """The approved devices that listed their sessions in the last `hours`, newest first."""
+    rows = await get_pool().fetch(
+        """
+        SELECT name, sessions_at AS heard_at FROM devices
+        WHERE approved_at IS NOT NULL AND sessions_at > NOW() - make_interval(hours => $1)
+        ORDER BY sessions_at DESC
+        """,
+        hours,
     )
     return [dict(r) for r in rows]
 
