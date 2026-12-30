@@ -176,8 +176,17 @@ async def test_all_three_answers_carry_every_wait_with_its_card(world):
             name = entry["kind"]
             assert set(entry) == KEYS
             assert (entry["card_id"], entry["title"]) == (cards[name], titles[name])
-            assert (entry["short"], entry["part"], entry["step"]) == (None, None, step)
+            assert entry["short"] == ("Things only you can do" if name == "hand" else None)
+            assert (entry["part"], entry["step"]) == (None, step)
             assert at(entry) == world.now - ages[name] * HOUR
+
+
+@pytest.mark.parametrize("own", [None, "A name of its own"])
+async def test_a_hand_wait_is_named_things_only_you_can_do_whatever_the_cards_name(world, own):
+    world.hand("hand", world.project("garden"), short=own, short_for="Hand steps")
+    for found in await world.everywhere("garden"):
+        [entry] = found
+        assert (entry["kind"], entry["short"]) == ("hand", "Things only you can do")
 
 
 async def test_a_wait_carries_its_cards_short_name(world):
