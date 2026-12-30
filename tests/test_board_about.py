@@ -48,7 +48,7 @@ def _card(rank):
     item = {
         "id": uuid.uuid4(), "type": "planned", "status": "shortlisted", "title": "Card",
         "repos": [], "effort": None, "impact": None, "rank": rank, "opening": "Do this. Then that.",
-        "job_id": None, "workstream_id": None, "plan_id": None, "plan_section": None,
+        "job_id": None, "workstream_id": None, "plan_id": None, "plan_section": None, "part": None,
         "plan_version": None, "created_at": now, "updated_at": now, "decided_at": None,
         "session_label": None, "session_branch": None, "pr_repo": None, "pr_number": None,
     }  # fmt: skip

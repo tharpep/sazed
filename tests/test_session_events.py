@@ -696,6 +696,7 @@ def _item(**fields):
         "plan_id": None,
         "plan_section": None,
         "plan_version": None,
+        "part": None,
         "session_label": None,
         "session_branch": None,
         "pr_repo": None,
