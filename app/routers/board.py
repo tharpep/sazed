@@ -9,7 +9,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app.board import actions, command, dispatch, live, plan_map, plans, projects, service
+from app.board import actions, command, dispatch, live, looks, plan_map, plans, projects, service
 from app.dependencies import ShapeV2
 
 router = APIRouter()
@@ -85,7 +85,7 @@ async def get_live():
 
 @router.get("/projects")
 async def list_projects(all: bool = Query(False, description="Include done and dropped")):
-    return {"projects": await projects.list_projects(include_closed=all)}
+    return {"projects": await projects.list_projects(include_closed=all, with_moved=True)}
 
 
 @router.post("/projects", status_code=201)
@@ -113,6 +113,18 @@ async def update_project(slug: str, body: ProjectUpdate):
         return await projects.update_project(slug, note_seen=body.note_seen, **fields)
     except projects.StaleNote as e:
         return stale_note(e)
+    except projects.ProjectError as e:
+        raise _error(e) from e
+
+
+class Look(BaseModel):
+    opened: str | None = Field(None, min_length=1, max_length=120, pattern=r"^[^\x00]*$")
+
+
+@router.post("/projects/{slug}/look")
+async def look_at_project(slug: str, body: Look | None = None):
+    try:
+        return {"moved": await looks.look(slug, body.opened if body else None)}
     except projects.ProjectError as e:
         raise _error(e) from e
 
