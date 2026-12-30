@@ -337,7 +337,15 @@ def test_a_card_in_a_dropped_step_is_never_offered():
     assert read(project(gone))["next"]["act"] == "finish"
 
 
-@pytest.mark.parametrize("make", [merge, question, failing, draft, begun, merged, shut, card])
+@pytest.mark.parametrize("make, act", [(merge, "merge"), (question, "answer")])
+def test_a_merge_or_an_answer_in_a_dropped_step_is_still_yours(make, act):
+    gone = step("gone", make("dead"), state="dropped", position=1)
+    out = read(project(gone, step("live", card("live"), position=2)))
+    is_next(out, act, "dead")
+    assert out["group"] == "you"
+
+
+@pytest.mark.parametrize("make", [failing, draft, begun, merged, shut, card])
 def test_a_card_in_a_dropped_step_shows_in_neither_next_nor_half_done(make):
     dead = make("dead")
     gone = step("gone", dead, state="dropped", position=1)
@@ -351,7 +359,7 @@ def test_a_card_in_a_dropped_step_shows_in_neither_next_nor_half_done(make):
 
 
 def test_half_done_does_not_count_a_dropped_steps_cards():
-    gone = step("gone", merge("a"), begun("b"), state="dropped", position=1)
+    gone = step("gone", failing("a"), begun("b"), state="dropped", position=1)
     live = step("live", merge("c", rank=1), fresh("d"), position=2)
     out = read(project(gone, live))["half"]
     assert (out["card_id"], out["count"], out["moving"]) == (cid("d"), 1, 1)

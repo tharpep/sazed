@@ -75,7 +75,7 @@ class World:
         words = " ".join(sql.split())
         if words.startswith("SELECT * FROM projects"):
             self.project_reads += 1
-            return [dict(p) for p in self.projects]
+            return [dict(p) for p in self.projects if args[0] or p["state"] in ("active", "paused")]
         if words.startswith("SELECT * FROM workstreams"):
             return [dict(s) for s in self.steps]
         return []

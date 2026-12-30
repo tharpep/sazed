@@ -18,7 +18,23 @@ def kind(stage="next", next="", title="Do the thing", **fields):
     from app.board import waits
 
     card = {"stage": stage, "next": next, "title": title, "plan_id": None, "plan_active": False}
-    return waits.kind(card | fields)
+    return waits.kind(card | {"pr": {"state": "open", "checks": None}} | fields)
+
+
+@pytest.mark.parametrize(
+    "pr, found",
+    [
+        (None, "answer"),
+        ({"state": "closed", "checks": None}, "answer"),
+        ({"state": "merged", "checks": None}, "answer"),
+        ({"state": "draft", "checks": None}, "answer"),
+        ({"state": "open", "checks": {"state": "failing"}}, "answer"),
+        ({"state": "open", "checks": {"state": "running"}}, "merge"),
+    ],
+    ids=["no_pr", "closed", "merged", "draft", "failing", "running"],
+)
+def test_a_merge_needs_an_open_pull_request_that_is_no_draft_and_not_failing(pr, found):
+    assert kind("needs_me", "Ready to merge", pr=pr) == found
 
 
 PLAN = {"next": "Plan to approve", "plan_id": "p1", "plan_active": True}
@@ -203,13 +219,6 @@ async def test_cards_that_are_not_waiting_are_not_listed(world):
     assert await world.everywhere("garden") == ([], [], [])
 
 
-async def test_a_reviewed_pull_request_with_no_checks_is_a_merge(world):
-    step = world.project("garden")
-    card = world.merge("merge", step, checks="none", verdict="approve")
-    for found in await world.everywhere("garden"):
-        assert brief(found) == [("merge", card)]
-
-
 async def test_each_project_lists_only_its_own_cards(world):
     mine = world.merge("mine", world.project("garden"))
     theirs = world.merge("theirs", world.project("orchard"))
@@ -226,13 +235,15 @@ async def test_a_paused_project_still_carries_its_waits(world):
         assert brief(found) == [("merge", card)]
 
 
-async def test_a_card_in_a_dropped_step_does_not_wait(world):
+async def test_on_a_dropped_step_only_a_merge_or_an_answer_still_waits(world):
     world.project("garden")
     gone = world.step("garden", state="dropped")
+    merge = world.merge("merge", gone, ago=HOUR)
+    answer = world.answer("answer", gone, ago=2 * HOUR)
     world.hand("hand", gone)
-    world.merge("merge", gone)
-    assert await world.everywhere("garden") == ([], [], [])
-    assert (await world.one("garden"))["lines"]["group"] != "you"
+    world.plan("plan", gone)
+    for found in await world.everywhere("garden"):
+        assert brief(found) == [("answer", answer), ("merge", merge)]
 
 
 async def test_a_part_and_a_step_are_the_ones_the_map_answer_gives_the_card(world):
@@ -346,6 +357,30 @@ async def test_a_say_alone_does_not_put_the_project_under_you(world, road):
     project = await world.one("garden")
     assert [e["kind"] for e in project["waits"]] == ["say"]
     assert project["lines"]["group"] != "you"
+
+
+async def test_a_stop_on_a_plan_to_approve_still_says_its_need(world, road):
+    card = world.plan("plan", str(world.steps[0]["id"]))
+    road(gate(card))
+    for found in await world.everywhere("garden"):
+        assert brief(found) == [("say", None), ("plan", card)]
+
+
+async def test_a_stop_on_another_projects_waiting_card_still_says_its_need(world, road):
+    road(gate(world.merge("theirs", world.project("orchard"))))
+    await says(world)
+
+
+async def test_a_stop_on_a_card_that_is_not_listed_still_says_its_need(world, road):
+    road(gate(world.hand("hand", world.step("garden", state="dropped"))))
+    await says(world)
+
+
+async def test_on_the_map_a_say_on_a_step_the_road_does_not_draw_has_no_step(world, road):
+    road(gate(), *[stop(f"other{i}") for i in range(14)])
+    listed, project, mapped = await world.everywhere("garden")
+    assert [e["step"] for e in listed + project] == ["gate", "gate"]
+    assert [(e["kind"], e["step"]) for e in mapped] == [("say", None)]
 
 
 async def test_a_plan_alone_does_not_put_the_project_under_you(world):

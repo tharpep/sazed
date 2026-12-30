@@ -1,10 +1,11 @@
 """GET /board/live reads what waits from the projects, and names each row's act and project."""
 
 from datetime import datetime
+from unittest.mock import AsyncMock
 
 import pytest
 
-from app.board import live
+from app.board import dispatch, live
 from tests.test_board_live import assemble, command, session
 from tests.waits_world import DAY, HOUR, World, stop, uid
 
@@ -168,6 +169,56 @@ async def test_held_actions_and_confirmations_name_no_act_project_or_part(world,
     assert [r["kind"] for r in rows] == ["held", "confirmations"]
     for row in rows:
         assert (row["act"], row["project"], row["part"]) == (None, None, None)
+
+
+def homes(rows: list[dict]) -> dict:
+    return {act: (r["ref"]["card_id"], r["project"]) for act, r in by_act(rows).items()}
+
+
+async def test_a_failed_projects_read_still_shows_the_waits_on_no_project(world, monkeypatch):
+    step = world.project("garden")
+    merge, hand = world.merge("merge", step), world.hand("hand", step)
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("projects are down")
+
+    monkeypatch.setattr(live.projects, "list_projects", down)
+    payload = await live.summary()
+    assert payload["degraded"] == ["projects"]
+    assert homes(payload["needs_you"]) == {"merge": (merge, None), "hand": (hand, None)}
+
+
+@pytest.mark.parametrize("state", ["done", "dropped"])
+async def test_a_wait_on_a_finished_project_shows_with_no_project(world, state):
+    card = world.merge("merge", world.project("old", state=state))
+    assert homes((await feed())["needs_you"]) == {"merge": (card, None)}
+
+
+async def test_a_dropped_steps_merge_and_answer_reach_the_feed(world):
+    world.project("garden")
+    gone = world.step("garden", state="dropped")
+    merge, answer = world.merge("merge", gone), world.answer("answer", gone)
+    world.hand("hand", gone)
+    world.plan("plan", gone)
+    found = homes((await feed())["needs_you"])
+    assert found == {"merge": (merge, "garden"), "answer": (answer, "garden")}
+
+
+@pytest.mark.parametrize("project", ["garden", None])
+async def test_an_open_dispatch_row_names_the_project_its_plan_runs(world, monkeypatch, project):
+    plan = {"plan": "plan-a", "project": project, "repo": None, "tasks": [{"id": "t1"}]}
+    row = {"plan": "plan-a", "task": "t1", "state": "running", "line": "Digging", "meta": {}}
+    rows = [row | {"ts": world.now.timestamp() - 60, "received_at": world.now}]
+    for name, value in (
+        ("plan_rows", [plan]),
+        ("rows_for", rows),
+        ("steps_since", {}),
+        ("heartbeats", {}),
+        ("finished_since", []),
+    ):
+        monkeypatch.setattr(dispatch, name, AsyncMock(return_value=value))
+    [unit] = (await feed())["open"]
+    assert (unit["kind"], unit["project"]) == ("dispatch", project)
 
 
 async def test_one_poll_reads_the_projects_once(world):
