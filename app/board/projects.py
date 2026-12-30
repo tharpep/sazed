@@ -347,10 +347,10 @@ async def get_map(slug: str) -> dict[str, Any]:
     return project_map.build(row, cards, ladder, plan, datetime.now(UTC))
 
 
-async def save_map(slug: str, map: Any, expected_version: int) -> dict[str, Any]:
-    """Replace the whole map if it is still at `expected_version`; returns what get_map does."""
+async def write_map(db: Any, slug: str, map: Any, expected_version: int) -> bool:
+    """save_map's write alone, for a caller's transaction; False when the map has moved on."""
     project_map.validate(map)
-    saved = await get_pool().fetchval(
+    saved = await db.fetchval(
         """
         UPDATE projects
         SET map = $3::jsonb, map_version = map_version + 1, map_saved_at = NOW(),
@@ -362,7 +362,12 @@ async def save_map(slug: str, map: Any, expected_version: int) -> dict[str, Any]
         expected_version,
         json.dumps(map),
     )
-    if saved is None:
+    return saved is not None
+
+
+async def save_map(slug: str, map: Any, expected_version: int) -> dict[str, Any]:
+    """Replace the whole map if it is still at `expected_version`; returns what get_map does."""
+    if not await write_map(get_pool(), slug, map, expected_version):
         current = await get_pool().fetchval(
             "SELECT map_version FROM projects WHERE slug = $1", slug
         )

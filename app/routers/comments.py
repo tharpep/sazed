@@ -1,4 +1,4 @@
-"""Comments on a project's page: Pryce posts, changes and closes them, a Claude session answers."""
+"""Comments on a project's page: Pryce posts, changes and undoes them; Claude or Sazed answers."""
 
 import uuid
 from typing import Annotated, Literal, Self
@@ -6,7 +6,7 @@ from typing import Annotated, Literal, Self
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
-from app.board import comments
+from app.board import comment_answers, comments
 
 router = APIRouter()
 
@@ -92,5 +92,13 @@ async def change_comment(comment_id: uuid.UUID, body: CommentChange):
 async def answer_comment(comment_id: uuid.UUID, body: Answer):
     try:
         return await comments.answer(comment_id, **body.model_dump())
+    except comments.CommentError as e:
+        raise _error(e) from e
+
+
+@router.post("/comments/{comment_id}/undo")
+async def undo_comment(comment_id: uuid.UUID):
+    try:
+        return await comment_answers.undo(comment_id)
     except comments.CommentError as e:
         raise _error(e) from e
