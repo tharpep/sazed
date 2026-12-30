@@ -438,6 +438,16 @@ def test_a_failed_step_read_leaves_that_unit_with_no_pulse():
     assert {r["id"]: r["pulse"] for r in rows} == {"job-1": None, "plan-a:t1": None, "run-1": None}
 
 
+@pytest.mark.parametrize("failed", [(), ("dispatch_steps",)])
+@pytest.mark.parametrize("beat", [None, 20])
+def test_a_dispatch_run_with_no_steps_has_only_its_heartbeat_to_go_by(beat, failed):
+    task = TASK | {"heartbeat_at": None if beat is None else ago(beat)}
+
+    [row] = units(working=[task], automation_runs=[], dispatch_steps={}, failed=failed)
+
+    assert row["last_step_at"] == iso(beat)
+
+
 def test_rows_are_ordered_by_state_then_newest_since_with_unknown_last():
     def waiting(session_id, since):
         return report(session_id, status="waiting", since=since, started=None)
