@@ -222,6 +222,7 @@ def test_main_mounts_exactly_the_buzz_routes():
         ("POST", "/buzzes/decide"),
         ("POST", "/buzzes/clear"),
         ("GET", "/buzzes/{id}/go"),
+        ("POST", "/buzzes/{id}/unsent"),
         ("POST", "/buzzes/{id}/correct"),
         ("DELETE", "/buzzes/{id}/correct"),
         ("PATCH", "/buzzes/kinds/{id}"),

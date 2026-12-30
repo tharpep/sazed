@@ -84,7 +84,8 @@ def held_as_repeat(why: str) -> bool:
     return why in (NO_WORSE, LAST_DAY) or why.startswith(STILL_FAILING)
 
 
-def _held_off(kind: KindState) -> str:
+def held_off(kind: KindState) -> str:
+    """Why a message of a kind that is off is held."""
     if kind.muted_at:
         return MUTED
     if kind.id == "session_quiet":
@@ -113,7 +114,7 @@ def decide(
     if kind.on and kind.can_mute and left_alone >= MUTE_AFTER:
         return Verdict("held", MUTED, mute=True)
     if not kind.on:
-        return Verdict("held", _held_off(kind))
+        return Verdict("held", held_off(kind))
     if last and (why := _repeat(kind, notice, last, now)):
         return Verdict("held", why)
     if is_quiet(now) and not kind.at_night:

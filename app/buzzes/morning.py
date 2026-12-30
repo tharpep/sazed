@@ -24,8 +24,7 @@ async def send_waiting(at: datetime) -> None:
     await store.prune(at - service.KEPT)
     if rule.is_quiet(at):
         return
-    await store.hold_seen(rule.SEEN)
-    rows = await store.waiting_to_send()
+    rows = await service.to_send()
     if not rows:
         return
     first = rows[0]

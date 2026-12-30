@@ -16,6 +16,7 @@ router = APIRouter()
 
 
 class NoticeIn(BaseModel):
+    id: uuid.UUID | None = None
     kind: str
     subjects: list[str] = []
     level: int | None = None
@@ -74,6 +75,8 @@ class BuzzOut(BaseModel):
     times: int
     state: Literal["waiting", "buzzed", "held"]
     open: str | None
+    url: str | None
+    message: str
     corrected: str | None
     can_correct: bool
 
@@ -115,7 +118,7 @@ async def list_buzzes() -> dict[str, Any]:
 @router.post("/decide", response_model=Decided)
 async def decide(body: NoticeIn) -> dict[str, Any]:
     notice = rule.Notice(body.subjects, body.level, body.title, body.message, body.refs, body.url)
-    return await service.decide(body.kind, notice)
+    return await service.decide(body.kind, notice, body.id)
 
 
 @router.post("/clear", response_model=Cleared)

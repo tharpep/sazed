@@ -51,13 +51,14 @@ async def notify_simple(
     buzz_id: str | None = None,
 ) -> bool:
     """One Pushover message linking to its refs and `url`; True once the gateway took it."""
+    own_link = bool(buzz_id) or kind == "asked"
     payload = {
         "kind": kind,
         "title": title[:_TITLE_MAX],
         "message": body[:_MESSAGE_MAX] or "(no details)",
-        "refs": (refs or {}) | ({"url": url} if url and not buzz_id else {}),
+        "refs": (refs or {}) | ({"url": url} if url and not own_link else {}),
     }
-    buzz = {"url": url if buzz_id else None, "buzz_id": buzz_id}
+    buzz = {"url": url if own_link else None, "buzz_id": buzz_id}
     extra = {"subjects": subjects or None, "level": level} | buzz
     payload |= {key: value for key, value in extra.items() if value is not None}
     for delay in (*(RETRY_DELAYS if retry else ()), None):

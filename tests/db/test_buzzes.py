@@ -44,6 +44,8 @@ BUZZ_FIELDS = {
     "open",
     "corrected",
     "can_correct",
+    "url",
+    "message",
 }
 AUTO = uuid.UUID(int=9)
 
@@ -329,7 +331,14 @@ async def test_repeats_fold_into_one_held_row(api, db, clock):
     clock.at = NOON + HOUR
     await _decide(api, clock, title="Brief failed again")
     clock.at = NOON + 2 * HOUR
-    answer = await _decide(api, clock, title="Brief failed a third time")
+    answer = await _decide(
+        api,
+        clock,
+        title="Brief failed a third time",
+        message="timed out",
+        refs={"automation": "1"},
+        url="https://example.com/run/3",
+    )
 
     assert answer["state"] == "held"
     first, held = await _rows(db)
@@ -339,7 +348,9 @@ async def test_repeats_fold_into_one_held_row(api, db, clock):
         "Still failing since Tuesday",
         2,
     )
-    assert held["title"] == "Brief failed a third time"
+    assert (held["title"], held["message"]) == ("Brief failed a third time", "timed out")
+    assert json.loads(held["refs"]) == {"automation": "1"}
+    assert held["url"] == "https://example.com/run/3"
     assert (held["at"], held["last_at"]) == (NOON + HOUR, NOON + 2 * HOUR)
     [listed] = (await _week(api))["held"]
     assert datetime.fromisoformat(listed["at"]) == NOON + 2 * HOUR
@@ -368,6 +379,15 @@ async def test_held_rows_fold_only_with_the_same_subjects(api, db, clock):
     assert [(r["subjects"], r["times"]) for r in held] == [
         (["automation:1"], 1),
         (["automation:2"], 1),
+    ]
+
+
+async def test_held_rows_about_nothing_named_never_fold(api, db, clock):
+    for title in ("Morning brief", "Daily scout"):
+        await _decide(api, clock, "routine", [], title=title)
+    assert [(r["title"], r["times"]) for r in await _rows(db)] == [
+        ("Morning brief", 1),
+        ("Daily scout", 1),
     ]
 
 
@@ -488,6 +508,32 @@ async def test_go_redirects_and_marks_it_opened_once(api, db, clock, url):
     assert (await _row(db, buzz_id))["opened_at"] == NOON + MINUTE
 
 
+async def test_a_buzz_that_was_not_sent_goes_away_and_the_next_one_buzzes(api, db, clock):
+    buzz_id = (await _decide(api, clock))["id"]
+    resp = await api.post(f"/buzzes/{buzz_id}/unsent")
+
+    assert (resp.status_code, resp.json()) == (200, {"removed": True})
+    assert await _rows(db) == []
+    assert (await _decide(api, clock))["state"] == "buzzed"
+
+
+@pytest.mark.parametrize("what", ["held", "waiting", "opened"])
+async def test_only_an_unopened_buzz_can_be_unsent(api, db, clock, what):
+    if what == "waiting":
+        clock.at = NIGHT
+    answer = await _decide(api, clock, url="https://example.com/1")
+    if what == "held":
+        answer = await _decide(api, clock)
+    if what == "opened":
+        await _go(api, answer["id"])
+    before = await _rows(db)
+
+    resp = await api.post(f"/buzzes/{answer['id']}/unsent")
+
+    assert (resp.status_code, resp.json()) == (200, {"removed": False})
+    assert await _rows(db) == before
+
+
 async def test_go_without_an_address_is_404(api, clock):
     buzz_id = (await _decide(api, clock))["id"]
     assert (await _go(api, buzz_id)).status_code == 404
@@ -508,7 +554,26 @@ async def test_a_listed_buzz_has_the_consoles_fields(api, clock):
         "open": None,
         "corrected": None,
         "can_correct": True,
+        "url": None,
+        "message": "boom",
     }
+
+
+async def test_a_listed_buzz_with_an_address_opens_through_its_button(api, clock):
+    buzz_id = (await _decide(api, clock, url="https://example.com/1"))["id"]
+    assert (await _listed(api, buzz_id))["url"] == f"/api/buzzes/{buzz_id}/go"
+
+
+async def test_a_new_row_takes_the_gateways_id_and_a_folded_one_keeps_its_own(api, db, clock):
+    ids = [str(uuid.uuid4()) for _ in range(3)]
+    body = {"kind": "run_failed", "subjects": ["job:1"], "title": "T", "message": "M"}
+    answers = []
+    for buzz_id in ids:
+        answers.append((await api.post("/buzzes/decide", json=body | {"id": buzz_id})).json()["id"])
+        clock.at += SECOND
+
+    assert answers == [ids[0], ids[1], ids[1]]
+    assert [str(r["id"]) for r in await _rows(db)] == ids[:2]
 
 
 @pytest.mark.parametrize(
@@ -973,6 +1038,21 @@ async def test_a_change_to_the_kind_starts_the_count_again(api, clock):
     assert [a["warn"] for a in answers] == [False, False, True]
 
 
+async def test_one_morning_message_counts_once_however_many_it_lists(api, clock, gateway, morning):
+    clock.at = NIGHT
+    await _ignored(api, clock, 3)
+    await _at_seven(clock, morning)
+    clock.at = NOON
+
+    answers = await _ignored(api, clock, 3)
+
+    assert [(a["state"], a["warn"]) for a in answers] == [
+        ("buzzed", False),
+        ("buzzed", True),
+        ("held", False),
+    ]
+
+
 async def test_a_kind_turned_back_on_after_muting_buzzes(api, clock):
     await _ignored(api, clock, 4)
     await _change(api, "run_failed", on=True)
@@ -1078,6 +1158,16 @@ async def test_nothing_is_sent_while_still_quiet(api, db, clock, gateway, mornin
     await _at_seven(clock, morning, SEVEN - MINUTE)
     assert gateway.asked == []
     assert [r["state"] for r in await _rows(db)] == ["waiting"]
+
+
+async def test_a_kind_turned_off_overnight_is_not_sent_at_seven(api, db, clock, gateway, morning):
+    clock.at = NIGHT
+    await _decide(api, clock)
+    await _change(api, "run_failed", on=False)
+    await _at_seven(clock, morning)
+
+    assert gateway.phone == []
+    assert [(r["state"], r["why"]) for r in await _rows(db)] == [("held", "You turned this off")]
 
 
 async def test_a_waiting_one_is_sent_once(api, clock, gateway, morning):

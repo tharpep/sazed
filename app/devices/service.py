@@ -274,7 +274,7 @@ async def send(
     if not straight_to_phone:
         if await _reached_done(row["id"]) or not await store.expire_for_fallback(row["id"]):
             return out | {"status": "done", "delivered": "device"}
-    pushed = await notices.notify_simple("routine", title or "", phone_body(text, url), url=url)
+    pushed = await notices.notify_simple("asked", title or "", phone_body(text, url), url=url)
     return out | {"status": "expired", "delivered": "phone" if pushed else "none"}
 
 

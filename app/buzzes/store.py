@@ -69,11 +69,14 @@ async def last_incident(conn: Connection, kind: str, subjects: list[str]) -> Rec
 async def newest_buzzed(
     conn: Connection, kind: str, changed_at: datetime | None, limit: int
 ) -> list[Record]:
+    """The last few times this kind reached the phone; what went out at 07:00 together is one."""
     return await conn.fetch(
-        "SELECT opened_at, cleared_at, correction FROM buzzes"
+        "SELECT bool_or(opened_at IS NOT NULL OR cleared_at IS NOT NULL"
+        " OR correction IS NOT NULL) AS dealt_with FROM buzzes"
         " WHERE kind = $1 AND buzzed_at IS NOT NULL"
         " AND ($2::timestamptz IS NULL OR buzzed_at >= $2)"
-        " ORDER BY buzzed_at DESC, at DESC LIMIT $3",
+        " GROUP BY buzzed_at, CASE WHEN at = buzzed_at THEN id END"
+        " ORDER BY buzzed_at DESC LIMIT $3",
         kind,
         changed_at,
         limit,
@@ -86,14 +89,19 @@ async def fold_held(
     subjects: list[str],
     why: str,
     title: str,
+    message: str,
+    refs: dict[str, Any],
+    url: str | None,
     at: datetime,
     after: datetime,
 ) -> uuid.UUID | None:
-    """Count this repeat on the held row it matches, when there is one."""
+    """Count this repeat on the held row it matches, which then shows the newest one."""
     return await conn.fetchval(
-        "UPDATE buzzes SET times = times + 1, last_at = $5, title = $4 WHERE id = ("
+        "UPDATE buzzes SET times = times + 1, last_at = $5, title = $4, message = $7,"
+        " refs = $8::jsonb, url = $9 WHERE id = ("
         "SELECT id FROM buzzes WHERE kind = $1 AND state = 'held' AND why = $3"
-        " AND subjects @> $2::text[] AND subjects <@ $2::text[] AND cleared_at IS NULL"
+        " AND cardinality(subjects) > 0 AND subjects @> $2::text[] AND subjects <@ $2::text[]"
+        " AND cleared_at IS NULL"
         " AND last_at > $6 ORDER BY last_at DESC LIMIT 1) RETURNING id",
         kind,
         subjects,
@@ -101,6 +109,9 @@ async def fold_held(
         title,
         at,
         after,
+        message,
+        json.dumps(refs),
+        url,
     )
 
 
@@ -215,6 +226,14 @@ async def hold_seen(why: str) -> None:
     await get_pool().execute(
         "UPDATE buzzes SET state = 'held', why = $1"
         " WHERE state = 'waiting' AND seen_at IS NOT NULL",
+        why,
+    )
+
+
+async def hold_waiting(kind: str, why: str) -> None:
+    await get_pool().execute(
+        "UPDATE buzzes SET state = 'held', why = $2 WHERE state = 'waiting' AND kind = $1",
+        kind,
         why,
     )
 

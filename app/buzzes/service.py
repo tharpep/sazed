@@ -75,7 +75,9 @@ async def _set_kind(conn: Connection, kind: KindState, at: datetime) -> None:
     await store.drop_corrections(conn, kind.id)
 
 
-async def decide(kind_id: str, notice: rule.Notice) -> dict[str, Any]:
+async def decide(
+    kind_id: str, notice: rule.Notice, new_id: uuid.UUID | None = None
+) -> dict[str, Any]:
     """Apply the rule to one message and record the answer."""
     if kind_id not in KINDS:
         logger.info("Unknown buzz kind %r, taken as asked", kind_id)
@@ -88,19 +90,26 @@ async def decide(kind_id: str, notice: rule.Notice) -> dict[str, Any]:
         row = await store.last_incident(conn, kind_id, notice.subjects)
         last = rule.Incident(**dict(row)) if row else None
         buzzed = await store.newest_buzzed(conn, kind_id, changed_at, rule.MUTE_AFTER)
-        left_alone = takewhile(
-            lambda r: not (r["opened_at"] or r["cleared_at"] or r["correction"]), buzzed
-        )
+        left_alone = takewhile(lambda r: not r["dealt_with"], buzzed)
         verdict = rule.decide(kind, notice, last, len(list(left_alone)), _local(at))
         if verdict.mute:
             await _set_kind(conn, replace(kind, on=False, muted_at=at), at)
         buzz_id = None
         if verdict.state == "held":
             buzz_id = await store.fold_held(
-                conn, kind_id, notice.subjects, verdict.why, notice.title, at, at - FOLDED
+                conn,
+                kind_id,
+                notice.subjects,
+                verdict.why,
+                notice.title,
+                notice.message,
+                notice.refs,
+                _web(notice.url),
+                at,
+                at - FOLDED,
             )
         if buzz_id is None:
-            buzz_id = uuid.uuid4()
+            buzz_id = new_id or uuid.uuid4()
             await store.insert(
                 conn,
                 buzz_id,
@@ -185,6 +194,8 @@ def _view(row: Record, at: datetime) -> dict[str, Any]:
         "times": row["times"],
         "state": row["state"],
         "open": opens,
+        "url": f"/api/buzzes/{row['id']}/go" if row["url"] else None,
+        "message": row["message"],
         "corrected": correction["sentence"] if correction else None,
         "can_correct": _can_correct(row, at),
     }
@@ -277,6 +288,16 @@ async def undo(buzz_id: uuid.UUID) -> None:
         muted_at = before["muted_at"] and datetime.fromisoformat(before["muted_at"])
         kind = replace(KINDS[row["kind"]], **{**before, "muted_at": muted_at})
         await _set_kind(conn, kind, at)
+
+
+async def to_send() -> list[Record]:
+    """What still waits, after holding what was seen and every kind that is now off."""
+    await store.hold_seen(rule.SEEN)
+    changed = await store.changed_kinds()
+    for kind in (_state(kind_id, changed) for kind_id in changed):
+        if not kind.on:
+            await store.hold_waiting(kind.id, rule.held_off(kind))
+    return await store.waiting_to_send()
 
 
 async def sent(rows: list[Record]) -> None:
