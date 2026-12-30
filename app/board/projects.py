@@ -2,12 +2,14 @@
 and the console use to keep them current."""
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from app.board import rollup, service
+from app.board import plans, project_map, rollup, service
 from app.board import store as board_store
+from app.board.plan_map import MapError
 from app.db import get_pool
 
 
@@ -101,6 +103,12 @@ async def _build(
     return result
 
 
+def _stamp_moves(cards: list[dict[str, Any]], moves: dict[uuid.UUID, datetime]) -> None:
+    for card in cards:
+        card_id = _card_uuid(card)
+        card["moved_at"] = moves.get(card_id) if card_id else None
+
+
 async def board() -> dict[str, Any]:
     """GET /board: the board's cards carrying `moved_at`, `tier` and `ready`, plus `next_ready`."""
     read, rows, moves = await asyncio.gather(
@@ -109,9 +117,8 @@ async def board() -> dict[str, Any]:
     cards = read.cards
     built = await _build(rows, with_cards=False, read=(cards, moves))
     homes = rollup.step_homes(built)
+    _stamp_moves(cards, moves)
     for card in cards:
-        card_id = _card_uuid(card)
-        card["moved_at"] = moves.get(card_id) if card_id else None
         card |= rollup.card_tier_and_ready(card, homes)
     shown = service.within_done_window(cards)
     return service.board(shown) | {"next_ready": sum(c["ready"] for c in shown)}
@@ -235,3 +242,80 @@ async def workstream(ws_id: uuid.UUID) -> dict[str, Any]:
 
 async def workstream_exists(ws_id: uuid.UUID) -> bool:
     return bool(await get_pool().fetchval("SELECT 1 FROM workstreams WHERE id = $1", ws_id))
+
+
+def _no_project(slug: str) -> MapError:
+    return MapError(f"no project {slug!r}", 404)
+
+
+async def _road(slug: str | None, cards: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The plan map the road is drawn from, or None when there is no such plan or map."""
+    if not slug:
+        return None
+    try:
+        found = await plans.get_map(slug, cards=cards)
+    except MapError as e:
+        if e.status != 404:
+            raise
+        return None
+    return {"slug": slug, "map": found["map"]} if found["map"] else None
+
+
+async def get_map(slug: str) -> dict[str, Any]:
+    """A project's map with its road, past and cards, from one read of the board."""
+    rec = await get_pool().fetchrow("SELECT * FROM projects WHERE slug = $1", slug)
+    if rec is None:
+        raise _no_project(slug)
+    row = dict(rec)
+    row["map"] = json.loads(row["map"]) if row["map"] else None
+    cards, moves = await asyncio.gather(service.cards(all_done=True), board_store.last_moves())
+    _stamp_moves(cards, moves)
+    streams = (await _workstreams([row["id"]])).get(row["id"], [])
+    ladder = rollup.workstreams(streams, _by_workstream(cards))
+    plan = await _road((row["map"] or {}).get("road") or row["plan"], cards)
+    return project_map.build(row, cards, ladder, plan, datetime.now(UTC))
+
+
+async def save_map(slug: str, map: Any, expected_version: int) -> dict[str, Any]:
+    """Replace the whole map if it is still at `expected_version`; returns what get_map does."""
+    project_map.validate(map)
+    saved = await get_pool().fetchval(
+        """
+        UPDATE projects
+        SET map = $3::jsonb, map_version = map_version + 1, map_saved_at = NOW(),
+            updated_at = NOW()
+        WHERE slug = $1 AND map_version = $2
+        RETURNING id
+        """,
+        slug,
+        expected_version,
+        json.dumps(map),
+    )
+    if saved is None:
+        current = await get_pool().fetchval(
+            "SELECT map_version FROM projects WHERE slug = $1", slug
+        )
+        if current is None:
+            raise _no_project(slug)
+        raise MapError(
+            f"the map is at v{current}, not the v{expected_version} you read; "
+            "read it again and reapply your change",
+            409,
+        )
+    return await get_map(slug)
+
+
+async def check_part(part: str, ws_id: uuid.UUID | None) -> None:
+    """Raise MapError (422) unless the map of the workstream's project has this part."""
+    stored = None
+    if ws_id is not None:
+        stored = await get_pool().fetchval(
+            "SELECT p.map FROM workstreams w JOIN projects p ON p.id = w.project_id "
+            "WHERE w.id = $1",
+            ws_id,
+        )
+    if stored is None:
+        raise MapError("a card takes a part only when its project has a map")
+    ids = [p["id"] for p in json.loads(stored)["parts"]]
+    if part not in ids:
+        raise MapError(f"no part {part!r} in this project's map; its parts are {', '.join(ids)}")

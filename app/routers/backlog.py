@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, model_validator
 
 from app.backlog import service, store
-from app.board import autolink, events, plans, projects
+from app.board import autolink, events, plan_map, plans, projects
 from app.board import service as board_service
 from app.jobs.service import JobError
 
@@ -36,6 +36,7 @@ class ItemCreate(BaseModel):
     rank: int | None = Field(None, ge=1, le=999)  # same as /move with this position
     plan: str | None = Field(None, max_length=80)
     plan_section: str | None = Field(None, max_length=80)
+    part: str | None = None
     allow_similar: bool = False
     similar_reason: str | None = Field(None, max_length=500)
 
@@ -96,6 +97,7 @@ class ItemUpdate(BaseModel):
     workstream_id: uuid.UUID | None = None  # sent as null, it takes the item off its workstream
     plan: str | None = Field(None, max_length=80)  # sent as null, it unlinks the plan
     plan_section: str | None = Field(None, max_length=80)
+    part: str | None = None
     link: SessionLink | None = None
 
 
@@ -127,6 +129,13 @@ async def _check_workstream(ws_id: uuid.UUID | None) -> None:
         raise HTTPException(422, f"No workstream {ws_id}; list them with GET /board/projects")
 
 
+async def _check_part(part: str, ws_id: uuid.UUID | None) -> None:
+    try:
+        await projects.check_part(part, ws_id)
+    except plan_map.MapError as e:
+        raise HTTPException(e.status, str(e)) from e
+
+
 async def _plan_link(slug: str | None, section: str | None) -> dict:
     if slug is None:
         return {"plan_id": None, "plan_section": None, "plan_version": None}
@@ -146,6 +155,8 @@ async def _plan_link(slug: str | None, section: str | None) -> dict:
 @router.post("", status_code=201)
 async def create_item(body: ItemCreate):
     await _check_workstream(body.workstream_id)
+    if body.part is not None:
+        await _check_part(body.part, body.workstream_id)
     link = await _plan_link(body.plan, body.plan_section) if body.plan else {}
     fields = body.model_dump(exclude={"plan", "plan_section", "similar_reason", "rank"}) | link
     if body.allow_similar:
@@ -188,6 +199,16 @@ async def update_item(item_id: uuid.UUID, body: ItemUpdate):
     if "workstream_id" in body.model_fields_set:
         await _check_workstream(body.workstream_id)
         fields["workstream_id"] = body.workstream_id
+    if "part" in body.model_fields_set:
+        if body.part is not None:
+            ws_id = body.workstream_id
+            if "workstream_id" not in body.model_fields_set:
+                item = await store.get_item(item_id)
+                if item is None:
+                    raise HTTPException(404, "Item not found")
+                ws_id = item["workstream_id"]
+            await _check_part(body.part, ws_id)
+        fields["part"] = body.part
     rank = fields.pop("rank", None)
     if not fields and rank is None:
         raise HTTPException(422, "Nothing to update")

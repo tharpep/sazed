@@ -119,6 +119,7 @@ async def create_item(
     plan_id: uuid.UUID | None = None,
     plan_section: str | None = None,
     plan_version: int | None = None,
+    part: str | None = None,
     note: str | None = None,
     db: asyncpg.Connection | asyncpg.Pool | None = None,
 ) -> dict[str, Any]:
@@ -126,8 +127,8 @@ async def create_item(
         """
         INSERT INTO backlog_items
             (type, title, summary, why, repos, effort, impact, sources, fingerprint, source,
-             workstream_id, plan_id, plan_section, plan_version, note)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15)
+             workstream_id, plan_id, plan_section, plan_version, part, note)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16)
         RETURNING *
         """,
         type_,
@@ -144,6 +145,7 @@ async def create_item(
         plan_id,
         plan_section,
         plan_version,
+        part,
         note,
     )
     return _row(rec)
@@ -166,6 +168,7 @@ async def update_item(item_id: uuid.UUID, **fields: Any) -> dict[str, Any] | Non
         "plan_id",
         "plan_section",
         "plan_version",
+        "part",
         "session_label",
         "session_branch",
         "pr_repo",

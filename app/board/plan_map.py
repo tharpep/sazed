@@ -11,7 +11,7 @@ MAX_STOPS = 80
 MAX_EDGES = 120
 MAX_BYTES = 64 * 1024
 MAX_DEPTH = 16
-TEXT_LIMITS = {"title": 60, "sub": 80, "note": 300}
+TEXT_LIMITS = {"title": 60, "sub": 80, "note": 300, "needs": 60}
 STATUSES = ("done", "needs_me", "in_flight", "blocked", "next", "planned", "dropped")
 DROPPED = ("dismissed", "stale")
 
@@ -87,8 +87,10 @@ def _stop(stop: Any, lane_ids: set[str]) -> str:
     if not isinstance(lane, str) or lane not in lane_ids:
         raise _fail(f"stop {sid!r} is in lane {lane!r}, which does not exist")
     _text(stop.get("title"), f"stop {sid!r} title", TEXT_LIMITS["title"], required=True)
-    for field in ("sub", "note"):
+    for field in ("sub", "note", "needs"):
         _text(stop.get(field, ""), f"stop {sid!r} {field}", TEXT_LIMITS[field])
+    if "part" in stop:
+        _id(stop["part"], f"stop {sid!r} part")
     links = stop.get("links", [])
     if not isinstance(links, list):
         raise _fail(f"stop {sid!r}: links must be a list")
@@ -142,7 +144,7 @@ def _too_deep(value: Any) -> bool:
     stack = [(value, 1)]
     while stack:
         item, depth = stack.pop()
-        if isinstance(item, (dict, list)):
+        if isinstance(item, dict | list):
             if depth > MAX_DEPTH:
                 return True
             children = item.values() if isinstance(item, dict) else item
@@ -349,6 +351,9 @@ def resolve(
             else:
                 problems.append({"stop": stop["id"], "link": link})
                 broken += 1
-        stop["resolved"] = _read(stop, list(found.values()), clean=not broken)
+        read = _read(stop, list(found.values()), clean=not broken)
+        if stop.get("needs") and read["status"] not in ("done", "dropped"):
+            read["status"] = "needs_me"
+        stop["resolved"] = read
     out["problems"] = problems
     return out
