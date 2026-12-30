@@ -592,15 +592,32 @@ async def test_a_session_that_is_gone_holds_nothing(db, http, gone):
 
 
 @pytest.mark.parametrize(
-    ("mine", "taken"),
-    [({"branch": "feature/walk-2"}, True), (SECOND, False)],
-    ids=["no label", "a label"],
+    ("label", "mine"),
+    [(None, {"branch": "feature/walk-2"}), (None, SECOND), ("walk-2", SECOND)],
+    ids=["no label anywhere", "a labelled caller", "the callers label on the card"],
 )
-async def test_a_reporting_sessions_branch_counts_only_without_a_label(db, http, mine, taken):
-    _, own = await garden(db)
+async def test_a_session_reported_on_the_callers_branch_is_the_caller(db, http, label, mine):
+    ws, _ = await garden(db)
+    own = await card(db, ws, "Fill the pond", session_label=label)
     await report(db, card_id=own, branch="feature/walk-2")
     got = await start(http, card=own, **mine)
-    assert got["taken"] is taken
+    assert (got["taken"], got["not_taken"]) == (True, None)
+
+
+@pytest.mark.parametrize(
+    ("label", "branch", "minutes"),
+    [("walk-1", "feature/walk-2", 0), ("walk-1", "feature/walk-2", 31), (None, "main", 0)],
+    ids=["another sessions label", "another sessions old label", "main"],
+)
+async def test_a_session_reported_on_that_branch_still_holds(db, http, label, branch, minutes):
+    ws, _ = await garden(db)
+    own = await card(db, ws, "Fill the pond", session_label=label)
+    await age(db, own, minutes=minutes)
+    await report(db, card_id=own, branch=branch)
+    before = await stored(db, own)
+    got = await start(http, card=own, session="walk-2", branch=branch)
+    assert got["taken"] is False and got["held_by"]
+    assert await stored(db, own) == before
 
 
 @pytest.mark.parametrize(
