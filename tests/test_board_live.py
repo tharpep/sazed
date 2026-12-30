@@ -604,6 +604,34 @@ def test_a_plan_to_approve_is_a_plan_entry():
     assert iso(entry["since"]) == ago(7200)
 
 
+def test_a_cards_name_stands_for_the_source_where_the_source_is_its_title():
+    name = "Photos are backed up every night"
+    card = {"id": "item:invented", "title": "Upload queue", "stage": "doing", "short": name}
+    asking = session(repo=None, branch=None, card=card, asking=question(), state="idle")
+    in_a_repo = session("sess-2", card=card, asking=question(), state="idle")
+    needs = [
+        needs_card() | {"short": name},
+        needs_card(asking=None, next_text="Review the plan") | {"short": name},
+    ]
+    plans = [plan_card() | {"short": name}]
+
+    payload = assemble(
+        command=command(sessions=[asking, in_a_repo], needs=needs, plans_to_approve=plans)
+    )
+
+    def named(entry):
+        return {k: v for k, v in entry.items() if k in ("short", "source_short")}
+
+    found = sorted((e["kind"], e["source"], named(e)) for e in payload["needs_you"])
+    assert found == [
+        ("card", "Pick a merge strategy", {"source_short": name}),
+        ("job", "Pick a merge strategy", {"source_short": name}),
+        ("plan", "sazed", {"short": name}),
+        ("question", "Upload queue", {"source_short": name}),
+        ("question", "sazed", {}),
+    ]
+
+
 def test_confirmations_add_one_entry_only_above_zero():
     assert assemble(confirmations=0)["needs_you"] == []
 

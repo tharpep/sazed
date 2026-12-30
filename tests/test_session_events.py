@@ -624,6 +624,27 @@ async def test_home_lists_live_sessions_with_card_project_doing_host_and_pr(monk
     assert part["session_health"]["idle_silent_after_s"] == 86_400
 
 
+async def test_a_listed_sessions_card_carries_its_name(monkeypatch):
+    now = datetime.now(UTC)
+    live = _session()
+
+    async def projects():
+        return {}
+
+    async def last_heard():
+        return live["last_heard_at"]
+
+    monkeypatch.setattr(store, "projects_by_workstream", projects)
+    monkeypatch.setattr(store, "last_heard_at", last_heard)
+    cards = [_card(CARD, "feature/session-events", short="Sessions can be watched")]
+    links = {live["session_id"]: sessions.link(live, sessions.candidates_from_cards(cards))}
+
+    part = await sessions.command_part(sessions.BoardRead(cards, [live], links), now)
+
+    [row] = part["sessions"]
+    assert row["card"]["short"] == "Sessions can be watched"
+
+
 async def test_the_stale_list_holds_building_cards_no_session_is_reporting_for(monkeypatch):
     async def no_projects():
         return {}

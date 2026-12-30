@@ -13,7 +13,7 @@ import uuid
 
 import pytest
 
-from app.board import plan_map, plan_text
+from app.board import plan_map, plan_text, plans
 from app.board.plan_map import MapError
 
 PLAN = "11111111-0000-0000-0000-000000000001"
@@ -470,6 +470,58 @@ def test_replacing_over_half_the_stops_with_put_map_needs_rewrite_too():
         len(plan_map.apply(ten(), [{"op": "put_map", "map": new}], "rewrite: new map")["stops"])
         == 10
     )
+
+
+def test_a_stops_card_carries_its_name():
+    linked = f"item:{uuid.UUID(int=7)}"
+    card = {
+        "id": linked,
+        "title": "Upload queue",
+        "stage": "next",
+        "short": "Photos are backed up",
+        "plan_id": None,
+        "plan_section": None,
+    }
+
+    out = plan_map.resolve(with_stop(links=[linked]), [card], [], str(uuid.UUID(int=2)))
+
+    (shown,) = out["stops"][-1]["resolved"]["cards"]
+    assert shown["short"] == "Photos are backed up"
+
+
+async def test_a_card_that_left_the_board_is_named_only_for_the_title_it_has(monkeypatch):
+    kept, renamed = uuid.UUID(int=7), uuid.UUID(int=8)
+    m = with_stop(links=[f"item:{kept}", f"item:{renamed}"])
+
+    def left(card_id, short_for):
+        return {
+            "id": card_id,
+            "title": "Upload queue",
+            "status": "dismissed",
+            "plan_id": None,
+            "plan_section": None,
+            "short": "Photos are backed up",
+            "short_for": short_for,
+        }
+
+    class Pool:
+        async def fetchrow(self, sql, *args):
+            if sql.startswith("SELECT body, map"):
+                return {"body": "", "map": json.dumps(m)}
+            return {"id": uuid.UUID(int=3), "current_version": 1}
+
+        async def fetch(self, sql, *args):
+            return [left(kept, "Upload queue"), left(renamed, "An older title")]
+
+    monkeypatch.setattr(plans, "get_pool", Pool)
+
+    out = await plans.get_map("invented-plan", cards=[])
+
+    shown = out["map"]["stops"][-1]["resolved"]["cards"]
+    assert {c["id"]: c.get("short") for c in shown} == {
+        f"item:{kept}": "Photos are backed up",
+        f"item:{renamed}": None,
+    }
 
 
 def card(n: int, stage: str, section: str | None = None, plan: str = PLAN, **extra) -> dict:

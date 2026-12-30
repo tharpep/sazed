@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+from contextlib import suppress
 from types import SimpleNamespace
+from typing import NamedTuple
 
+import anthropic
 import httpx
 import pytest
 import pytest_asyncio
@@ -21,40 +24,66 @@ TITLE = "feat(photos): nightly upload queue (slice 2)"
 NEW_TITLE = "fix(router): drop stale lease on reboot"
 NAME = "Photos are backed up every night"
 NEW_NAME = "The network comes back after a restart"
+BAD_TITLE = "Invented card that goes wrong"
+_REQUEST = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+
+
+class Reply(NamedTuple):
+    """An answer sent word for word, with why the model stopped."""
+
+    text: str
+    stop_reason: str = "end_turn"
 
 
 class Model:
-    """The small model: answers each listed card with `answers[title]`, else a plain line."""
+    """The small model: names the one card it is shown with `answers[title]`, else a plain line.
+
+    An answer that is a `Reply` is sent as written, and one that is an exception is raised."""
 
     def __init__(self) -> None:
         self.messages = self
         self.calls: list[dict] = []
         self.answers: dict[str, object] = {TITLE: NAME, NEW_TITLE: NEW_NAME}
-        self.down = False
-        self.hangs = False
-        self.raw: str | None = None
-        self.stop_reason = "end_turn"
+        self.fault: Exception | None = None
+        self.hangs: set[str] = set()
         self.meanwhile = None
+        self.busy = 0
+        self.most_at_once = 0
 
-    def asked(self, call: int = -1) -> list[dict]:
+    def with_options(self, **options):
+        return self
+
+    def asked(self, call: int = -1) -> dict:
         return json.loads(self.calls[call]["messages"][-1]["content"])
+
+    def titles(self) -> list[str]:
+        return [self.asked(i)["title"] for i in range(len(self.calls))]
 
     async def create(self, **kwargs):
         self.calls.append(kwargs)
-        if self.down:
-            raise RuntimeError("the model is down")
-        if self.hangs:
+        title = self.asked()["title"]
+        self.busy += 1
+        self.most_at_once = max(self.most_at_once, self.busy)
+        try:
+            return await self._answer(title)
+        finally:
+            self.busy -= 1
+
+    async def _answer(self, title: str):
+        answer = self.fault or self.answers.get(title, "A plain line")
+        if title in self.hangs:
             await asyncio.Event().wait()
-        listed = self.asked()
+        if not isinstance(answer, Exception):
+            await asyncio.sleep(0.02)
         if self.meanwhile:
             meanwhile, self.meanwhile = self.meanwhile, None
             await meanwhile()
-        given = [
-            {"n": c["n"], "name": self.answers.get(c["title"], "A plain line")} for c in listed
-        ]
+        if isinstance(answer, Exception):
+            raise answer
+        reply = answer if isinstance(answer, Reply) else Reply(json.dumps({"name": answer}))
         return SimpleNamespace(
-            content=[SimpleNamespace(type="text", text=self.raw or json.dumps({"names": given}))],
-            stop_reason=self.stop_reason,
+            content=[SimpleNamespace(type="text", text=reply.text)],
+            stop_reason=reply.stop_reason,
             usage=SimpleNamespace(
                 input_tokens=120,
                 output_tokens=30,
@@ -62,6 +91,15 @@ class Model:
                 cache_creation_input_tokens=0,
             ),
         )
+
+
+def api_status(kind: type[anthropic.APIStatusError], status: int) -> anthropic.APIStatusError:
+    response = httpx.Response(status, request=_REQUEST)
+    return kind("invented", response=response, body=None)
+
+
+def unreachable() -> anthropic.APIConnectionError:
+    return anthropic.APIConnectionError(request=_REQUEST)
 
 
 @pytest.fixture
@@ -99,9 +137,35 @@ async def namer(db, model, monkeypatch):
     await names.stop()
 
 
+@pytest_asyncio.fixture
+async def unsaveable(db):
+    """Every write of a short name fails until the returned call lifts it."""
+    await db.execute(
+        "CREATE OR REPLACE FUNCTION refuse_short() RETURNS trigger LANGUAGE plpgsql AS"
+        " $$ BEGIN RAISE EXCEPTION 'invented save failure'; END $$"
+    )
+    await db.execute(
+        "CREATE TRIGGER refuse_short BEFORE UPDATE OF short ON backlog_items"
+        " FOR EACH ROW EXECUTE FUNCTION refuse_short()"
+    )
+
+    async def lift() -> None:
+        await db.execute("DROP TRIGGER IF EXISTS refuse_short ON backlog_items")
+
+    yield lift
+    await lift()
+    await db.execute("DROP FUNCTION refuse_short()")
+
+
 async def add(title: str = TITLE, summary: str = "") -> str:
     card = await backlog.create_item(type_="idea", title=title, source="console", summary=summary)
     return str(card["id"])
+
+
+async def add_many(count: int) -> dict[str, str]:
+    """`count` cards as {title: id}, the last one added being the first a run takes."""
+    titles = [f"Invented card number {n:03}" for n in range(count)]
+    return {title: await add(title) for title in titles}
 
 
 async def row(db, card_id: str) -> tuple:
@@ -109,6 +173,10 @@ async def row(db, card_id: str) -> tuple:
         "SELECT short, short_for FROM backlog_items WHERE id = $1::uuid", card_id
     )
     return found["short"], found["short_for"]
+
+
+async def count_named(db) -> int:
+    return await db.fetchval("SELECT count(*) FROM backlog_items WHERE short IS NOT NULL")
 
 
 async def sent(api, card_id: str) -> list:
@@ -159,36 +227,44 @@ async def test_no_call_is_made_when_no_card_needs_a_name(db, model):
     assert model.calls == []
 
 
-async def test_several_cards_go_in_one_call_with_only_the_first_sentence(db, model):
-    cards = [await add(f"Invented card number {n}") for n in range(4)]
-    cards.append(await add(TITLE, "Uploads run at night. The second sentence stays behind."))
+async def test_each_card_is_asked_alone_with_only_its_first_sentence(db, model):
+    words = ["lantern", "kettle", "ferry", "orchard", "violin"]
+    cards = {}
+    for word in words:
+        title = f"Invented {word} card"
+        summary = f"The {word} opens at dawn. The {word} tail stays behind."
+        cards[word] = await add(title, summary)
+        model.answers[title] = f"The {word} works"
 
     await names.name_due()
 
-    assert len(model.calls) == 1
-    said = json.dumps(model.calls[0]["messages"])
-    assert TITLE in said and "Uploads run at night." in said
-    assert "second sentence" not in said
-    assert all([(await row(db, card))[0] for card in cards])
+    assert len(model.calls) == len(words)
+    seen = []
+    for call in model.calls:
+        said = json.dumps([call["system"], call["messages"]])
+        (word,) = [w for w in words if w in said]
+        assert f"Invented {word} card" in said and f"The {word} opens at dawn." in said
+        assert "tail stays behind" not in said
+        seen.append(word)
+    assert sorted(seen) == sorted(words)
+    for word, card in cards.items():
+        assert await row(db, card) == (f"The {word} works", f"Invented {word} card")
 
 
-async def test_one_run_takes_a_bounded_number_and_later_runs_take_the_rest(db, model):
-    for n in range(120):
-        await add(f"Invented card number {n}")
-
-    async def named() -> int:
-        return await db.fetchval("SELECT count(*) FROM backlog_items WHERE short IS NOT NULL")
+async def test_a_run_asks_for_at_most_twenty_cards_and_at_most_four_at_once(db, model):
+    cards = await add_many(45)
 
     await names.name_due()
-    first = await named()
-    assert len(model.calls) == 1
-    assert 0 < first == len(model.asked()) < 120
 
-    for _ in range(120):
-        await names.name_due()
+    assert len(model.calls) == 20
+    assert await count_named(db) == 20
+    assert 1 < model.most_at_once <= 4
 
-    assert await named() == 120
-    assert sum(len(model.asked(i)) for i in range(len(model.calls))) == 120
+    await names.name_due()
+    await names.name_due()
+
+    assert await count_named(db) == 45
+    assert sorted(model.titles()) == sorted(cards)
 
 
 async def test_open_and_lately_finished_cards_are_named_and_older_ones_are_not(db, model):
@@ -264,40 +340,101 @@ async def test_an_answer_for_a_card_renamed_meanwhile_is_not_stored(api, db, mod
 
 @pytest.mark.parametrize(
     "answer",
-    ["x" * 61, "Two\nlines", "See https://example.test/a", "", "   "],
-    ids=["too-long", "line-break", "link", "empty", "blank"],
+    [
+        "x" * 61,
+        "Two\nlines",
+        "See https://example.test/a",
+        "",
+        "   ",
+        Reply('{"name": "Photos are', "max_tokens"),
+        Reply('{"name": "Photos are"}', "max_tokens"),
+        Reply("Sure! Here is a name."),
+        Reply('{"title": "Photos are safe"}'),
+        Reply("", "refusal"),
+        api_status(anthropic.BadRequestError, 400),
+        api_status(anthropic.PermissionDeniedError, 403),
+        api_status(anthropic.UnprocessableEntityError, 422),
+    ],
+    ids=[
+        "too-long",
+        "line-break",
+        "link",
+        "empty",
+        "blank",
+        "cut-off",
+        "cut-off-though-it-parses",
+        "not-json",
+        "no-name",
+        "declined",
+        "400",
+        "403",
+        "422",
+    ],
 )
-async def test_a_refused_card_stays_unnamed_while_it_rests_and_the_others_are_named(
-    db, model, answer
-):
-    good = await add()
-    bad = await add("Invented card that gets a bad answer")
-    model.answers["Invented card that gets a bad answer"] = answer
+async def test_a_cards_own_fault_rests_that_card_alone(db, model, answer):
+    others = await add_many(6)
+    bad = await add(BAD_TITLE)
+    model.answers[BAD_TITLE] = answer
 
     await names.name_due()
     await names.name_due()
 
     assert await row(db, bad) == (None, None)
-    assert await row(db, good) == (NAME, TITLE)
-    assert len(model.calls) == 1
+    for title, card in others.items():
+        assert await row(db, card) == ("A plain line", title)
+    assert sorted(model.titles()) == sorted([BAD_TITLE, *others])
 
 
 @pytest.mark.parametrize(
-    ("raw", "stop_reason"),
-    [("Sure! Here are some names.", "end_turn"), ('{"names": [{"n": 1, "na', "max_tokens")],
-    ids=["not-json", "cut-off"],
+    "fault",
+    [
+        api_status(anthropic.RateLimitError, 429),
+        api_status(anthropic.InternalServerError, 500),
+        api_status(anthropic.InternalServerError, 529),
+        anthropic.APITimeoutError(request=_REQUEST),
+        unreachable(),
+    ],
+    ids=["429", "500", "529", "timeout", "no-connection"],
 )
-async def test_an_unreadable_answer_names_nothing_and_is_not_asked_again_at_once(
-    db, model, raw, stop_reason
+async def test_a_fault_that_is_not_the_cards_ends_the_run_and_rests_nobody(db, model, fault):
+    await add_many(11)
+    bad = await add(BAD_TITLE)
+    model.answers[BAD_TITLE] = fault
+
+    with suppress(Exception):
+        await names.name_due()
+
+    assert len(model.calls) <= 4, "no more cards are asked than were already in flight"
+    assert await row(db, bad) == (None, None)
+
+    del model.answers[BAD_TITLE]
+    await names.name_due()
+
+    assert await row(db, bad) == ("A plain line", BAD_TITLE)
+    assert await count_named(db) == 12
+
+
+async def test_a_save_that_fails_rests_nobody_and_nothing_is_asked_again_at_once(
+    db, model, namer, unsaveable
 ):
-    card = await add()
-    model.raw, model.stop_reason = raw, stop_reason
+    await add_many(12)
+    await namer()
 
-    await names.name_due()
+    async def asked() -> bool:
+        return bool(model.calls)
+
+    await eventually(asked)
+    for _ in range(30):
+        names.name_soon()
+        await asyncio.sleep(0.01)
+
+    assert len(model.titles()) == len(set(model.titles()))
+    assert await count_named(db) == 0
+
+    await unsaveable()
     await names.name_due()
 
-    assert await row(db, card) == (None, None)
-    assert len(model.calls) == 1
+    assert await count_named(db) == 12
 
 
 async def test_a_refused_card_is_asked_again_once_its_rest_is_over(db, model, monkeypatch):
@@ -336,7 +473,7 @@ async def test_card_text_cannot_change_the_instructions(db, model):
     assert attacked["system"] == plain["system"]
     assert "instructions" in str(attacked["system"]).lower()
     assert {m["role"] for m in attacked["messages"]} == {"user"}
-    assert model.asked()[0]["title"] == attack
+    assert model.asked()["title"] == attack
 
 
 async def test_the_call_is_written_to_the_spend_log(db, model, monkeypatch):
@@ -367,14 +504,22 @@ async def test_a_filed_or_renamed_card_is_named_without_waiting_for_the_timer(ap
     await eventually(lambda: called(NEW_NAME))
 
 
-@pytest.mark.parametrize("fault", ["down", "hangs"])
+@pytest.mark.parametrize("trouble", ["down", "hangs"])
 async def test_filing_a_card_neither_waits_for_the_model_nor_fails_with_it(
-    api, db, model, namer, fault
+    api, db, model, namer, trouble
 ):
-    setattr(model, fault, True)
-    await add("Invented card already waiting")
+    waiting = "Invented card already waiting"
+    if trouble == "down":
+        model.fault = unreachable()
+    else:
+        model.hangs = {waiting}
+    await add(waiting)
     await namer()
 
+    async def asked() -> bool:
+        return bool(model.calls)
+
+    await eventually(asked)
     async with asyncio.timeout(2):
         filed = await api.post("/backlog", json={"type": "idea", "title": TITLE})
 
@@ -386,17 +531,20 @@ async def test_a_failed_call_is_tried_again_later_and_never_in_a_tight_loop(
     db, model, namer, monkeypatch
 ):
     monkeypatch.setattr(names, "CHECK_SECONDS", 0.2)
-    model.down = True
+    model.fault = unreachable()
     card = await add()
     await namer()
 
+    loop = asyncio.get_running_loop()
+    started = loop.time()
     for _ in range(50):
         names.name_soon()
         await asyncio.sleep(0.01)
+    elapsed = loop.time() - started
 
-    assert 1 <= len(model.calls) <= 4
+    assert 1 <= len(model.calls) <= elapsed / names.CHECK_SECONDS + 2
     assert await row(db, card) == (None, None)
-    model.down = False
+    model.fault = None
 
     async def named() -> bool:
         return await row(db, card) == (NAME, TITLE)
