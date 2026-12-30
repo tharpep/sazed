@@ -666,7 +666,8 @@ def test_a_lane_has_every_part_of_its_stops_once_each_in_order():
         stop("sweep", "paths"),
         *filler(14),
     ]
-    out = build(cards=cards, plan=road_plan(made, lanes=("paths", "huts"), cards=cards))
+    plan = road_plan(made, lanes=("paths", "huts"), cards=cards)
+    out = build(cards=cards, streams=[ws(1)], plan=plan)
     assert steps(out)["paths"]["parts"] == ["base", "you", "place"]
     assert steps(out)["huts"]["parts"] == []
 
