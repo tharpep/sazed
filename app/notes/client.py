@@ -44,14 +44,14 @@ async def _call(
 
 
 async def list_notes(
-    folder: str | None = None,
+    folder: str | list[str] | None = None,
     topic: str = "",
     query: str = "",
     limit: int = 50,
     offset: int = 0,
     meaning: bool = False,
 ) -> dict:
-    params: dict[str, str | int] = {"limit": limit, "offset": offset}
+    params: dict[str, str | int | list[str]] = {"limit": limit, "offset": offset}
     if folder:
         params["folder"] = folder
     if topic:

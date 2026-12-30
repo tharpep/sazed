@@ -58,6 +58,7 @@ from app.routers import (
     sessions,
     think,
     tools,
+    use,
     voice,
     worker,
 )
@@ -185,6 +186,7 @@ app.include_router(
 app.include_router(
     buzzes.router, prefix="/buzzes", tags=["buzzes"], dependencies=[Depends(verify_api_key)]
 )
+app.include_router(use.router, prefix="/use", tags=["use"], dependencies=[Depends(verify_api_key)])
 app.include_router(
     journal.router, prefix="/journal", tags=["journal"], dependencies=[Depends(verify_api_key)]
 )
