@@ -70,6 +70,45 @@ def _by_workstream(cards: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]
     return result
 
 
+async def _parked(project_ids: list[uuid.UUID]) -> dict[str, int]:
+    """Each step's number of parked cards, which the board's cards leave out."""
+    rows = await get_pool().fetch(
+        """
+        SELECT b.workstream_id, COUNT(*) AS parked
+        FROM backlog_items b JOIN workstreams w ON w.id = b.workstream_id
+        WHERE b.status = 'parked' AND w.project_id = ANY($1::uuid[])
+        GROUP BY b.workstream_id
+        """,
+        project_ids,
+    )
+    return {str(r["workstream_id"]): r["parked"] for r in rows}
+
+
+def _for_lines(
+    project: dict[str, Any],
+    moves: dict[uuid.UUID, datetime],
+    made: dict[str, datetime],
+    parked: dict[str, int],
+) -> dict[str, Any]:
+    """A copy of the project as `lines` reads it, so what it adds is not sent out."""
+    steps = [
+        step
+        | {
+            "parked": parked.get(step["id"], 0),
+            "cards": [
+                card
+                | {
+                    "moved_at": moves.get(_card_uuid(card)),
+                    "created_at": made.get(card["id"], card.get("created_at")),
+                }
+                for card in step["cards"]
+            ],
+        }
+        for step in project["workstreams"]
+    ]
+    return project | {"workstreams": steps}
+
+
 def _road_slugs(row: dict[str, Any]) -> list[str]:
     """A mapped project's road plans, the one its map names first; none without a map."""
     if not row.get("map"):
@@ -100,12 +139,15 @@ async def _build(
     with_lines: bool = False,
 ) -> list[dict[str, Any]]:
     ids = [r["id"] for r in rows]
+    made: dict[str, datetime] = {}
     cards, moves = read or await asyncio.gather(
-        service.cards(all_done=True), board_store.last_moves()
+        service.cards(all_done=True, made=made), board_store.last_moves()
     )
     streams, plan_saves = await asyncio.gather(_workstreams(ids), _plan_saves(ids))
     by_ws = _by_workstream(cards)
-    roads = await _roads(rows, cards) if with_lines else {}
+    roads, parked = (
+        await asyncio.gather(_roads(rows, cards), _parked(ids)) if with_lines else ({}, {})
+    )
     now = datetime.now(UTC)
     result = []
     for row in rows:
@@ -120,7 +162,8 @@ async def _build(
             row, steps, now, plan_saved_at=plan_saves.get(row["id"]), card_moves=moved
         )
         if with_lines:
-            project["lines"] = lines.lines(project, now, roads.get(row["id"], []))
+            read_by_lines = _for_lines(project, moves, made, parked)
+            project["lines"] = lines.lines(read_by_lines, now, roads.get(row["id"], []))
         if not with_cards:
             for step in steps:
                 step.pop("cards")
@@ -149,8 +192,10 @@ async def board() -> dict[str, Any]:
     return service.board(shown) | {"next_ready": sum(c["ready"] for c in shown)}
 
 
-async def list_projects(include_closed: bool = False) -> list[dict[str, Any]]:
-    return await _build(await _rows(include_closed), with_cards=False, with_lines=True)
+async def list_projects(
+    include_closed: bool = False, with_lines: bool = True
+) -> list[dict[str, Any]]:
+    return await _build(await _rows(include_closed), with_cards=False, with_lines=with_lines)
 
 
 async def get_project(slug: str) -> dict[str, Any] | None:

@@ -302,6 +302,8 @@ def project_brief(project: dict, cards: bool) -> dict[str, Any]:
             "latest_update",
         )
     }
+    if "lines" in project:
+        out["lines"] = project["lines"]
     out["steps"] = [_step_brief(step, cards) for step in project.get("workstreams", [])]
     return out
 

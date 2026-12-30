@@ -55,8 +55,8 @@ def _name(card: dict[str, Any], project: str) -> str:
     return card.get("short") or trim(card["title"], project)
 
 
-def _day(moment: datetime) -> str:
-    return moment.astimezone(LOCAL).date().isoformat()
+def _day(moment: datetime) -> str | None:
+    return None if moment == _NEVER else moment.astimezone(LOCAL).date().isoformat()
 
 
 def _impact(card: dict[str, Any]) -> int:
@@ -95,16 +95,18 @@ def _kind(card: dict[str, Any]) -> str:
 
 
 def _mergeable(card: dict[str, Any]) -> bool:
+    if card["stage"] == "needs_me" and card.get("next") != "Ready to merge":
+        return False
     pr = card.get("pr") or {}
     checks = (pr.get("checks") or {}).get("state")
     return pr.get("state") == "open" and checks != "failing" and _verdict(card) != "request_changes"
 
 
 def _moved(card: dict[str, Any]) -> datetime:
-    """The card's last change, or later when a session working on it was heard from."""
+    """The card's last real move, or later when a session working on it was heard from."""
     link = card.get("session_link") or {}
     heard = link.get("last_heard_at") if link.get("session_status") == "running" else None
-    return max(card.get("updated_at") or _NEVER, heard or _NEVER)
+    return max(card.get("moved_at") or card.get("updated_at") or _NEVER, heard or _NEVER)
 
 
 def _still(card: dict[str, Any], now: datetime) -> bool:
@@ -188,9 +190,7 @@ def _next(
         if card and card["stage"] == "next":
             return _ready_act(card), card, None
 
-    waiting = [
-        (w, c) for w in steps if w["state"] != "dropped" for c in w["cards"] if c["stage"] == "next"
-    ]
+    waiting = [(w, c) for w in steps for c in w["cards"] if c["stage"] == "next"]
     if waiting:
         _, card = min(
             waiting,
@@ -206,21 +206,24 @@ def _next(
         )
         return _ready_act(card), card, None
 
-    over = [c for c in started if _still(c, now) and _kind(c) not in _UNFINISHED]
+    over = [c for c in started if _kind(c) not in _UNFINISHED]
     if over:
         return "close", min(over, key=lambda c: _KINDS.index(_kind(c))), None
     if started:
         return "wait", None, None
 
-    open_steps = sorted(
-        (w for w in steps if w["state"] == "open"),
+    unparked = sorted(
+        (w for w in steps if w["state"] == "open" and not w.get("parked")),
         key=lambda w: (_STEP_ORDER.index(w["status"]), w["position"]),
     )
-    for step in open_steps:
+    for step in unparked:
         if step["cards"] and all(c["stage"] == "done" for c in step["cards"]):
             return "close_step", None, step
-    if open_steps:
-        return "split", None, open_steps[0]
+    if unparked:
+        return "split", None, unparked[0]
+    holding = [w for w in steps if w.get("parked")]
+    if holding:
+        return "unpark", None, holding[0] if len(holding) == 1 else None
     return "finish", None, None
 
 
@@ -266,19 +269,23 @@ def lines(project: dict[str, Any], now: datetime, road: Sequence[str] = ()) -> d
     """The `lines` of a rolled-up project whose steps still hold their cards; `road` is the card
     ids of its map's road, in order."""
     steps = project["workstreams"]
-    cards = [c for w in steps for c in w["cards"]]
+    live = [w for w in steps if w["state"] != "dropped"]
+    cards = [c for w in live for c in w["cards"]]
     title = project["title"]
-    act, card, step = _next(cards, steps, road, now)
-    if card:
+    act, card, step = _next(cards, live, road, now) if steps else ("split", None, None)
+    if act == "unpark":
+        parked = sum(w.get("parked", 0) for w in live)
+        text = f"{parked} parked card{'' if parked == 1 else 's'}"
+    elif card:
         text = _name(card, title)
     elif step:
         text = trim(step["title"], title)
     else:
-        text = "It is moving" if act == "wait" else "Nothing left"
+        text = {"wait": "It is moving", "split": "No steps yet", "finish": "Nothing left"}[act]
     half = _half(cards, card, title, now)
     return {
         "group": _group(project, act, half),
-        "landed": _landed(cards, steps, title),
+        "landed": _landed([c for w in steps for c in w["cards"]], steps, title),
         "half": half,
         "next": {
             "text": text,

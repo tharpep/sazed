@@ -407,7 +407,7 @@ async def summary() -> dict[str, Any]:
         "automations": _read("automations", automations.running_runs(), [], failed, gate),
         "held": _read("held", record.pending_held(), [], failed, gate),
         "confirmations": _read("confirmations", record.confirmations_pending(), 0, failed, gate),
-        "projects": _read("projects", projects.list_projects(), [], failed, gate),
+        "projects": _read("projects", projects.list_projects(with_lines=False), [], failed, gate),
         "plans": _read("plans", plans.list_plans(state="active"), [], failed, gate),
         "recent_jobs": _read("recent", board_store.finished_since(RECENT_HOURS), [], failed, gate),
         "recent_runs": _read("recent", automations.finished_runs(RECENT_HOURS), [], failed, gate),
