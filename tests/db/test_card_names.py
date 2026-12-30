@@ -157,8 +157,8 @@ async def unsaveable(db):
     await db.execute("DROP FUNCTION refuse_short()")
 
 
-async def add(title: str = TITLE, summary: str = "") -> str:
-    card = await backlog.create_item(type_="idea", title=title, source="console", summary=summary)
+async def add(title: str = TITLE, summary: str = "", type_: str = "idea") -> str:
+    card = await backlog.create_item(type_=type_, title=title, source="console", summary=summary)
     return str(card["id"])
 
 
@@ -220,6 +220,19 @@ async def test_a_card_gets_its_name_once_and_every_read_sends_it(api, db, model)
     assert await sent(api, card) == [NAME, NAME, NAME]
     assert len(model.calls) == 1
     assert model.calls[0]["model"] == settings.haiku_model
+
+
+@pytest.mark.parametrize("type_", ["bug", "gap", "known_issue", "planned"])
+async def test_the_model_is_told_the_card_s_type(db, model, type_):
+    await add("The lantern goes out at noon", type_=type_)
+
+    await names.name_due()
+
+    assert model.asked() == {
+        "type": type_,
+        "title": "The lantern goes out at noon",
+        "summary": "",
+    }
 
 
 async def test_no_call_is_made_when_no_card_needs_a_name(db, model):
