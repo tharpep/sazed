@@ -479,7 +479,7 @@ TWO_LANES = [("b1", "b"), ("a1", "a"), ("a2", "a"), ("b2", "b"), ("a3", "a")]
 ORDER = {
     "lanes side by side, in lane order": ("ab", TWO_LANES, [], (), "a1 b1 a2 b2 a3"),
     "lane order breaks a tie": ("ba", TWO_LANES, [], (), "b1 a1 b2 a2 a3"),
-    "an edge pushes a stop later": ("ab", TWO_LANES, [("a2", "b1")], (), "a1 a2 b1 a3 b2"),
+    "an edge pushes a stop later": ("ab", TWO_LANES, [("a2", "b1")], (), "a1 a2 a3 b1 b2"),
     "the deepest of the stops before counts": (
         "ba",
         TWO_LANES,
