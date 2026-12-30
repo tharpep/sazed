@@ -197,6 +197,7 @@ async def _build(
     )
     by_id = waits.stamped(cards, active)
     moved_by_id = _by_card_id(turned)
+    heard_by_id = _by_card_id(moves) if with_moved else {}
     step_of = {c["id"]: c.get("workstream_id") for c in cards}
     now = datetime.now(UTC)
     result = []
@@ -227,13 +228,8 @@ async def _build(
                 part_of=project_road.card_parts(the_map, road, steps, cards) if the_map else {},
             )
         if with_moved:
-            project["moved"] = looks.counted(
-                seen.get(row["id"]),
-                [card for step in steps for card in step["cards"]],
-                _by_card_id(moves),
-                moved_by_id,
-                now,
-            )
+            own = [card for step in steps for card in step["cards"]]
+            project["moved"] = looks.counted(seen.get(row["id"]), own, heard_by_id, now)
         if not with_cards:
             for step in steps:
                 step.pop("cards")
@@ -263,10 +259,10 @@ async def board() -> dict[str, Any]:
 
 
 async def list_projects(
-    include_closed: bool = False, with_lines: bool = True
+    include_closed: bool = False, with_lines: bool = True, with_moved: bool = False
 ) -> list[dict[str, Any]]:
     return await _build(
-        await _rows(include_closed), with_cards=False, with_lines=with_lines, with_moved=with_lines
+        await _rows(include_closed), with_cards=False, with_lines=with_lines, with_moved=with_moved
     )
 
 
@@ -422,8 +418,7 @@ async def get_map(slug: str) -> dict[str, Any]:
     ladder = rollup.workstreams(streams, _by_workstream(cards))
     road = (row["map"] or {}).get("road")
     plan = await _road(road, cards) or await _road(row["plan"], cards)
-    now = datetime.now(UTC)
-    body = project_map.build(row, cards, ladder, plan, now)
+    body = project_map.build(row, cards, ladder, plan, datetime.now(UTC))
     stops = project_road.asking(row["map"], plan["map"], ladder, cards) if plan else []
     body["waits"] = _waits(
         ladder,
@@ -437,7 +432,7 @@ async def get_map(slug: str) -> dict[str, Any]:
     for wait in body["waits"]:
         if wait["kind"] == "say" and wait["step"] not in drawn:
             wait["step"] = None
-    body["moved"] = looks.moved(seen.get(row["id"]), body, turned, now)
+    body["moved"] = looks.moved(seen.get(row["id"]), body)
     return body
 
 

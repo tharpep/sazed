@@ -76,7 +76,7 @@ async def get_live():
 
 @router.get("/projects")
 async def list_projects(all: bool = Query(False, description="Include done and dropped")):
-    return {"projects": await projects.list_projects(include_closed=all)}
+    return {"projects": await projects.list_projects(include_closed=all, with_moved=True)}
 
 
 @router.post("/projects", status_code=201)
@@ -104,13 +104,13 @@ async def update_project(slug: str, body: ProjectUpdate):
 
 
 class Look(BaseModel):
-    opened: str | None = Field(None, max_length=120, pattern=r"^[^:\x00]+:[^\x00]+$")
+    opened: str | None = Field(None, min_length=1, max_length=120, pattern=r"^[^\x00]*$")
 
 
-@router.post("/projects/{slug}/look", status_code=204)
+@router.post("/projects/{slug}/look")
 async def look_at_project(slug: str, body: Look | None = None):
     try:
-        await looks.look(slug, body.opened if body else None)
+        return {"moved": await looks.look(slug, body.opened if body else None)}
     except projects.ProjectError as e:
         raise _error(e) from e
 
