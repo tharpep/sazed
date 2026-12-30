@@ -352,7 +352,6 @@ async def test_an_answer_for_a_card_renamed_meanwhile_is_not_stored(api, db, mod
         Reply('{"title": "Photos are safe"}'),
         Reply("", "refusal"),
         api_status(anthropic.BadRequestError, 400),
-        api_status(anthropic.PermissionDeniedError, 403),
         api_status(anthropic.UnprocessableEntityError, 422),
     ],
     ids=[
@@ -367,7 +366,6 @@ async def test_an_answer_for_a_card_renamed_meanwhile_is_not_stored(api, db, mod
         "no-name",
         "declined",
         "400",
-        "403",
         "422",
     ],
 )
@@ -389,6 +387,7 @@ async def test_a_cards_own_fault_rests_that_card_alone(db, model, answer):
     "fault",
     [
         api_status(anthropic.AuthenticationError, 401),
+        api_status(anthropic.PermissionDeniedError, 403),
         api_status(anthropic.NotFoundError, 404),
         api_status(anthropic.RateLimitError, 429),
         api_status(anthropic.InternalServerError, 500),
@@ -396,7 +395,7 @@ async def test_a_cards_own_fault_rests_that_card_alone(db, model, answer):
         anthropic.APITimeoutError(request=_REQUEST),
         unreachable(),
     ],
-    ids=["401", "404", "429", "500", "529", "timeout", "no-connection"],
+    ids=["401", "403", "404", "429", "500", "529", "timeout", "no-connection"],
 )
 async def test_a_fault_that_is_not_the_cards_ends_the_run_and_rests_nobody(db, model, fault):
     await add_many(11)
