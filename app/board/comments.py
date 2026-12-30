@@ -13,6 +13,7 @@ from app.db import get_pool
 CLOSED_DAYS = 30
 
 SAZED_TRIES = ("sazed", "sazed again")
+PICK_ANSWERED = "null"
 
 _SELECT = "SELECT c.*, p.slug FROM project_comments c JOIN projects p ON p.id = c.project_id "
 _NEWEST = " ORDER BY c.created_at DESC, c.id"
@@ -39,7 +40,10 @@ def _view(row: Mapping[str, Any]) -> dict[str, Any]:
         "answer": row["answer"],
         "choices": json.loads(row["choices"]) if row["choices"] else None,
         "picked": row["picked"],
-        "changes": json.loads(row["changes"]),
+        "changes": [
+            {key: value for key, value in change.items() if key != "step"}
+            for change in json.loads(row["changes"])
+        ],
         "press": row["press"],
         "by": None if row["taken_by"] in SAZED_TRIES else row["taken_by"],
         "undone": row["undone_at"] is not None,
@@ -52,6 +56,11 @@ def _view(row: Mapping[str, Any]) -> dict[str, Any]:
 def _waiting(reader: str) -> str:
     """The state of a comment its reader has not read yet."""
     return "kept" if reader == "claude" else "sent"
+
+
+def no_question(row: Mapping[str, Any]) -> str | None:
+    """`choices` for an answer that asks nothing, which still says a pick was answered."""
+    return None if row["picked"] is None else PICK_ANSWERED
 
 
 def _woken(view: dict[str, Any]) -> dict[str, Any]:
@@ -153,6 +162,10 @@ async def change(
             fields["reader"] = reader
         if reader or picked is not None:
             fields |= {"state": _waiting(reader or row["reader"]), "taken_by": None}
+        if closed and row["reader"] == "sazed" and row["state"] in ("reading", "working"):
+            unread_pick = row["picked"] is not None and row["choices"] != PICK_ANSWERED
+            stands = row["answer"] is not None and not unread_pick
+            fields |= {"state": "done" if stands else "sent", "taken_by": None}
         view = await save(conn, comment_id, fields)
     return _woken(view)
 
@@ -179,7 +192,7 @@ async def answer(
             "taken_by": by,
             "answer": answer,
             "state": state,
-            "choices": None if choices is None else json.dumps(choices),
+            "choices": json.dumps(choices or []) if state == "asks" else no_question(row),
             "press": press,
         }
         if state == "asks":

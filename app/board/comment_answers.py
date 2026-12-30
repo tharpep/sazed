@@ -142,21 +142,20 @@ class Plan:
     map: dict[str, Any] | None = None
     changes: list[dict[str, Any]] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
+    why: str | None = None
+    spared: bool = False
 
 
 class _Cannot(Exception):
     """A change that names nothing on the page, or lacks the words it needs."""
 
 
-class _Moved(Exception):
-    """The map was saved by someone else between its read and its write."""
-
-
 def page(comment: Mapping[str, Any], drawn: Mapping[str, Any]) -> str:
     """The user message: the comment's view and the project's page as `get_map` returns it."""
     the_map = drawn["map"] or {"parts": [], "links": []}
     picked = comment.get("picked")
-    earlier = [{"question": comment.get("answer"), "picked": picked}] if picked else []
+    asked = picked and comment.get("choices") is not None
+    earlier = [{"question": comment.get("answer"), "picked": picked}] if asked else []
     shown = {
         "project": {"name": drawn["title"], "summary": drawn["summary"]},
         "boxes": [
@@ -248,6 +247,36 @@ def _new_id(name: str, taken: set[str]) -> str:
     return pid
 
 
+def _chain(holders: Mapping[str, str | None], pid: str) -> list[str]:
+    """A box and what holds it, nearest first, stopping where it would go round."""
+    chain = [pid]
+    while (up := holders.get(chain[-1])) is not None and up not in chain:
+        chain.append(up)
+    return chain
+
+
+def _held_links(the_map: Mapping[str, Any]) -> list[str]:
+    """The arrows that join a box to what holds it, which the map refuses."""
+    holders = {p["id"]: p.get("in") for p in the_map["parts"]}
+    found = []
+    for link in the_map.get("links", []):
+        start, _, stop = link.partition(" > ")
+        if start in _chain(holders, stop) or stop in _chain(holders, start):
+            found.append(link)
+    return found
+
+
+def _why(the_map: Mapping[str, Any]) -> str | None:
+    """Why the map was refused, only where it can be said in plain words."""
+    holders = {p["id"]: p.get("in") for p in the_map["parts"]}
+    chains = [_chain(holders, pid) for pid in holders]
+    if any(holders.get(chain[-1]) is not None for chain in chains):
+        return "a box can't go inside itself"
+    if any(len(chain) > project_map.MAX_LEVELS for chain in chains):
+        return f"boxes only go {project_map.MAX_LEVELS} deep"
+    return None
+
+
 class _Boxes:
     """The map being changed, and the names an answer's new boxes go by."""
 
@@ -300,10 +329,14 @@ class _Boxes:
                 "to": holder,
                 "toName": self.names.get(holder),
             }
+            before = _held_links(self.map)
             part.pop("in", None)
             part.pop("at", None)
             if holder:
                 part["in"] = holder
+            if gone := [link for link in _held_links(self.map) if link not in before]:
+                self.map["links"] = [link for link in self.map["links"] if link not in gone]
+                record["links"] = gone
             return record
         key, value = ("name", "name") if kind == "rename" else ("what", "text")
         new = _words(change.get(value))
@@ -388,7 +421,7 @@ def plan(answer: Any, drawn: Mapping[str, Any]) -> Plan:
     records: dict[int, dict[str, Any]] = {}
     refused: dict[int, str] = {}
     box_changes = [(at, c) for at, c in asked if c["kind"] in _BOX_KINDS]
-    broken = False
+    broken, why = False, None
     for at, change in box_changes:
         try:
             if record := boxes.change(at, change):
@@ -399,7 +432,7 @@ def plan(answer: Any, drawn: Mapping[str, Any]) -> Plan:
         try:
             project_map.validate(boxes.map)
         except MapError:
-            broken = True
+            broken, why = True, _why(boxes.map)
     new_map = boxes.map if records and not broken else None
     if broken:
         records.clear()
@@ -413,7 +446,9 @@ def plan(answer: Any, drawn: Mapping[str, Any]) -> Plan:
         except _Cannot:
             refused[at] = _not_done(change, boxes, cards)
     left_out = [refused[at] for at in sorted(refused)]
-    if len(answer["changes"]) > MAX_CHANGES:
+    over = answer["changes"][MAX_CHANGES:]
+    spared = bool(over) and not left_out and all(c["kind"] not in _BOX_KINDS for c in over)
+    if over:
         left_out.append("make the changes past the first five")
     return Plan(
         answer=_words(answer["answer"], ANSWER_CHARS),
@@ -421,17 +456,21 @@ def plan(answer: Any, drawn: Mapping[str, Any]) -> Plan:
         map=new_map,
         changes=[records[at] for at in sorted(records)],
         refused=left_out,
+        why=why,
+        spared=spared,
     )
 
 
-def _with_refused(answer: str, refused: list[str]) -> str:
-    """The answer, ending with one sentence that names what was not done."""
+def _said(answer: str, refused: list[str], why: str | None, done: bool) -> str:
+    """The model's words only where something was done, then what was not."""
     if not refused:
         return answer
     listed = refused[0] if len(refused) == 1 else f"{', '.join(refused[:-1])} or {refused[-1]}"
-    sentence = f"I could not {listed}."
-    head = answer[: max(ANSWER_CHARS - len(sentence) - 1, 0)]
-    return f"{head} {sentence}".strip()[:ANSWER_CHARS]
+    sentence = f"I could not {listed}{f': {why}' if why else ''}."
+    if not (done and answer):
+        return sentence[:ANSWER_CHARS]
+    head = answer[: max(ANSWER_CHARS - len(sentence) - len(" But "), 0)]
+    return f"{head} But {sentence}".strip()[:ANSWER_CHARS]
 
 
 async def _ask(system: str, user: str) -> dict[str, Any]:
@@ -462,7 +501,8 @@ async def _recover() -> None:
         """
         UPDATE project_comments SET
             state = CASE WHEN taken_by = $1 THEN 'failed' ELSE 'sent' END,
-            answer = CASE WHEN taken_by = $1 THEN $2 ELSE answer END,
+            answer = CASE WHEN taken_by = $1 AND picked IS NULL THEN $2 ELSE answer END,
+            choices = CASE WHEN taken_by = $1 AND picked IS NULL THEN NULL ELSE choices END,
             updated_at = NOW()
         WHERE reader = 'sazed' AND state IN ('reading', 'working') AND closed_at IS NULL
           AND updated_at < NOW() - make_interval(mins => $3)
@@ -512,12 +552,19 @@ async def _begin(claim: Mapping[str, Any]) -> dict[str, Any] | None:
         return await comments.save(conn, claim["id"], {"state": "working"})
 
 
+def _failed(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A failed comment's fields; a question he has picked from stays for the next try."""
+    fields = {"state": "failed", "press": None}
+    if row["picked"] is None:
+        fields |= {"answer": FAILED, "choices": None}
+    return fields
+
+
 async def _fail(claim: Mapping[str, Any]) -> None:
     async with get_pool().acquire() as conn, conn.transaction():
         row = await comments.locked(conn, claim["id"])
         if _held(row, claim, "reading", "working"):
-            fields = {"state": "failed", "answer": FAILED, "choices": None, "press": None}
-            await comments.save(conn, claim["id"], fields)
+            await comments.save(conn, claim["id"], _failed(row))
 
 
 async def _current_step(slug: str) -> uuid.UUID | None:
@@ -526,8 +573,16 @@ async def _current_step(slug: str) -> uuid.UUID | None:
 
 
 async def _stored_map(conn: Connection, project_id: uuid.UUID) -> tuple[dict | None, int]:
-    row = await conn.fetchrow("SELECT map, map_version FROM projects WHERE id = $1", project_id)
+    """The map and its version, with the project locked until the transaction ends."""
+    row = await conn.fetchrow(
+        "SELECT map, map_version FROM projects WHERE id = $1 FOR NO KEY UPDATE", project_id
+    )
     return json.loads(row["map"]) if row["map"] else None, row["map_version"]
+
+
+async def _save_map(conn: Connection, slug: str, the_map: dict[str, Any], version: int) -> None:
+    if not await projects.write_map(conn, slug, the_map, version):
+        raise RuntimeError(f"the map of {slug} changed under its lock")
 
 
 async def _own_card(
@@ -555,7 +610,11 @@ async def _set_part(conn: Connection, card_id: str, part: str | None) -> None:
 
 
 async def _make_changes(
-    conn: Connection, project_id: uuid.UUID, step: uuid.UUID | None, planned: Plan
+    conn: Connection,
+    project_id: uuid.UUID,
+    step: uuid.UUID | None,
+    planned: Plan,
+    boxes: set[str],
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Make the card changes; returns every record to keep and what could not be done."""
     made: list[dict[str, Any]] = []
@@ -569,7 +628,8 @@ async def _make_changes(
             if card["part"] == change["to"]:
                 continue
             await _set_part(conn, change["card"], change["to"])
-            change = change | {"from": card["part"], "title": card["title"]}
+            was_on = card["part"] if card["part"] in boxes else None
+            change = change | {"from": was_on, "title": card["title"]}
         elif change["kind"] == "card":
             if step is None:
                 refused.append(_not_filed(change["card"]["title"]))
@@ -582,7 +642,8 @@ async def _make_changes(
                 part=change["card"]["part"],
                 db=conn,
             )
-            change = {"kind": "card", "card": change["card"] | {"id": f"item:{item['id']}"}}
+            filed = change["card"] | {"id": f"item:{item['id']}"}
+            change = {"kind": "card", "card": filed, "step": str(step)}
         made.append(change)
     return made, refused
 
@@ -601,19 +662,20 @@ async def _apply(
         the_map, version = await _stored_map(conn, row["project_id"])
         planned = plan(reply, dict(drawn) | {"map": the_map})
         if planned.map is not None:
-            if not await projects.write_map(conn, row["slug"], planned.map, version):
-                raise _Moved
-        made, refused = await _make_changes(conn, row["project_id"], step, planned)
-        fields: dict[str, Any] = {"press": planned.press, "choices": None}
+            await _save_map(conn, row["slug"], planned.map, version)
+        now = planned.map or the_map or {"parts": []}
+        boxes = {p["id"] for p in now["parts"]}
+        made, refused = await _make_changes(conn, row["project_id"], step, planned, boxes)
+        fields: dict[str, Any] = {"press": planned.press, "choices": comments.no_question(row)}
         if planned.question:
             fields |= {"state": "asks", "answer": planned.question, "picked": None}
-            if planned.choices:
-                fields["choices"] = json.dumps(planned.choices)
+            fields["choices"] = json.dumps(planned.choices)
         elif not (planned.answer or made or refused):
-            fields |= {"state": "failed", "answer": FAILED}
+            fields = _failed(row)
         else:
-            fields["state"] = "failed" if refused and not made else "done"
-            fields["answer"] = _with_refused(planned.answer, refused)
+            done = bool(made) or not refused or (planned.spared and len(refused) == 1)
+            fields["state"] = "done" if done else "failed"
+            fields["answer"] = _said(planned.answer, refused, planned.why, done)
         before = [] if row["undone_at"] else json.loads(row["changes"])
         fields["changes"] = json.dumps(before + made)
         if made:
@@ -629,10 +691,7 @@ async def _answer(claim: Mapping[str, Any]) -> None:
     reply = await _ask(SYSTEM, page(comment, drawn))
     files = any(c["kind"] == "card" for c in plan(reply, drawn).changes)
     step = await _current_step(comment["project"]) if files else None
-    try:
-        await _apply(claim, reply, drawn, step)
-    except _Moved:
-        await _apply(claim, reply, drawn, step)
+    await _apply(claim, reply, drawn, step)
 
 
 async def answer_next() -> bool:
@@ -681,17 +740,19 @@ def _restore(the_map: dict[str, Any], change: Mapping[str, Any]) -> None:
         part[key] = change["from"]
         return
     now = (part.get("in"), part.get("at"))
-    if now == (change["from"], change["at"]):
-        return
-    if now != (change["to"], None):
-        raise _refuse(f"“{part['name']}” has moved since")
-    if change["from"] and change["from"] not in parts:
-        raise _refuse(f"the box “{part['name']}” was in is gone")
-    part.pop("in", None)
-    if change["from"]:
-        part["in"] = change["from"]
-    if change["at"]:
-        part["at"] = change["at"]
+    if now != (change["from"], change["at"]):
+        if now != (change["to"], None):
+            raise _refuse(f"“{part['name']}” has moved since")
+        if change["from"] and change["from"] not in parts:
+            raise _refuse(f"the box “{part['name']}” was in is gone")
+        part.pop("in", None)
+        if change["from"]:
+            part["in"] = change["from"]
+        if change["at"]:
+            part["at"] = change["at"]
+    for link in change.get("links", []):
+        if link not in the_map.get("links", []) and set(link.split(" > ")) <= parts.keys():
+            the_map.setdefault("links", []).append(link)
 
 
 async def _check_empty(conn: Connection, project_id: uuid.UUID, part: Mapping[str, Any]) -> None:
@@ -724,22 +785,40 @@ async def _unplace(
     await _set_part(conn, change["card"], change["from"])
 
 
-async def _unfile(conn: Connection, filed: Mapping[str, Any]) -> None:
+def _changed(row: Mapping[str, Any], change: Mapping[str, Any]) -> bool:
+    """Whether the card differs from what was filed; its rank and short name don't count."""
+    filed = change["card"]
+    step = change.get("step")
+    written = {"title": filed["title"], "part": filed["part"], "type": "planned", "status": "new"}
+    empty = ("summary", "why", "note", "effort", "impact", "plan_id", "plan_section")
+    unset = (*empty, "plan_version", "plan_approved_at", "repos")
+    return (
+        any(row[column] != value for column, value in written.items())
+        or any(row[column] for column in unset)
+        or json.loads(row["sources"]) != []
+        or (step is not None and str(row["workstream_id"]) != step)
+    )
+
+
+async def _unfile(conn: Connection, change: Mapping[str, Any]) -> None:
+    filed = change["card"]
     item_id = uuid.UUID(filed["id"].partition(":")[2])
     row = await conn.fetchrow(
         """
-        SELECT title, part, status, started_at, session_label, job_id, pr_number, plan_approved_at
-        FROM backlog_items WHERE id = $1 FOR UPDATE
+        SELECT b.*, EXISTS (SELECT 1 FROM agent_sessions s WHERE s.card_id = b.id) AS linked
+        FROM backlog_items b WHERE b.id = $1 FOR UPDATE OF b
         """,
         item_id,
     )
     if row is None or row["status"] in ("dismissed", "stale"):
         return
-    taken = ("started_at", "session_label", "job_id", "pr_number", "plan_approved_at")
-    if row["status"] not in backlog.OPEN or any(row[column] for column in taken):
-        raise _refuse(f"“{filed['title']}” was started or taken up since")
-    if (row["title"], row["part"]) != (filed["title"], filed["part"]):
-        raise _refuse(f"the card “{filed['title']}” has changed since")
+    taken = ("started_at", "session_label", "session_branch", "pr_repo", "pr_number", "job_id")
+    if row["status"] == "parked":
+        raise _refuse(f"“{filed['title']}” is parked now")
+    if row["linked"] or any(row[column] for column in taken):
+        raise _refuse(f"“{filed['title']}” was started since")
+    if _changed(row, change):
+        raise _refuse(f"“{filed['title']}” has changed since")
     await conn.execute(
         "UPDATE backlog_items SET status = 'dismissed', note = concat_ws(E'\\n', note, $2::text), "
         "decided_at = NOW(), updated_at = NOW() WHERE id = $1",
@@ -748,7 +827,7 @@ async def _unfile(conn: Connection, filed: Mapping[str, Any]) -> None:
     )
 
 
-async def _undo_once(comment_id: uuid.UUID) -> dict[str, Any]:
+async def _undo(comment_id: uuid.UUID) -> dict[str, Any]:
     async with get_pool().acquire() as conn, conn.transaction():
         row = await comments.locked(conn, comment_id)
         changes = json.loads(row["changes"])
@@ -756,40 +835,31 @@ async def _undo_once(comment_id: uuid.UUID) -> dict[str, Any]:
             raise _refuse("it is already undone")
         if not changes:
             raise _refuse("this comment changed nothing")
-        if row["state"] in ("reading", "working"):
-            raise _refuse(
-                f"the comment is being {'read' if row['state'] == 'reading' else 'worked'}"
-            )
+        open_to_sazed = row["reader"] == "sazed" and row["closed_at"] is None
+        if open_to_sazed and row["state"] in ("reading", "working"):
+            raise _refuse("the comment is being worked")
         stored, version = await _stored_map(conn, row["project_id"])
         the_map = copy.deepcopy(stored) or {"parts": [], "links": []}
         for change in reversed(changes):
             if change["kind"] == "placed":
                 await _unplace(conn, row["project_id"], change, the_map)
             elif change["kind"] == "card":
-                await _unfile(conn, change["card"])
+                await _unfile(conn, change)
             else:
                 if change["kind"] == "box":
                     await _check_empty(conn, row["project_id"], change["part"])
                 _restore(the_map, change)
         if stored is not None and the_map != stored:
             try:
-                saved = await projects.write_map(conn, row["slug"], the_map, version)
+                await _save_map(conn, row["slug"], the_map, version)
             except MapError as e:
-                raise _refuse(str(e)) from e
-            if not saved:
-                raise _Moved
+                raise _refuse("the map has changed since") from e
         return await comments.save(conn, comment_id, {"undone_at": datetime.now(UTC)})
 
 
 async def undo(comment_id: uuid.UUID) -> dict[str, Any]:
     """Put back what a comment changed, all of it or none; CommentError says why not."""
-    try:
-        view = await _undo_once(comment_id)
-    except _Moved:
-        try:
-            view = await _undo_once(comment_id)
-        except _Moved:
-            raise _refuse("the map keeps changing; try again") from None
+    view = await _undo(comment_id)
     if any(c["kind"] == "card" for c in view["changes"]):
         await backlog.normalize_ranks()
     return view
