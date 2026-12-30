@@ -105,6 +105,11 @@ def _lane_cards(stops: list[dict[str, Any]], by_id: dict[str, Any]) -> list[str]
     return list(dict.fromkeys(c for s in stops for c in _stop_cards(s, by_id)))
 
 
+def road_cards(m: dict[str, Any], by_id: dict[str, Any]) -> list[str]:
+    """The cards of a resolved plan map's open stops, in road order."""
+    return _lane_cards(_road_order(m), by_id)
+
+
 def _by_lane(m: dict[str, Any]) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     return [(lane, [s for s in m["stops"] if s["lane"] == lane["id"]]) for lane in m["lanes"]]
 

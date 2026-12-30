@@ -192,11 +192,15 @@ def within_done_window(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [c for c in cards if c["stage"] != "done" or c["done_at"] >= cutoff]
 
 
-async def read(*, all_done: bool = False) -> sessions.BoardRead:
+async def read(
+    *, all_done: bool = False, made: dict[str, datetime] | None = None
+) -> sessions.BoardRead:
     """The cards with their reporting sessions. Links are worked out against every item card's
     stage, so the card side and the session side agree on which cards are open."""
     plan_states = await events.states()
     items = [item | plan_states.get(item["id"], {}) for item in await store.items()]
+    if made is not None:
+        made.update({f"item:{item['id']}": item["created_at"] for item in items})
     chains = await store.chains()
     active = await store.active_jobs()
     snaps = await store.pr_snapshots()
@@ -218,8 +222,11 @@ async def read(*, all_done: bool = False) -> sessions.BoardRead:
     return sessions.BoardRead(sorted(result, key=_order), reporting_sessions, links, active_plans)
 
 
-async def cards(*, all_done: bool = False) -> list[dict[str, Any]]:
-    return (await read(all_done=all_done)).cards
+async def cards(
+    *, all_done: bool = False, made: dict[str, datetime] | None = None
+) -> list[dict[str, Any]]:
+    """The board's cards; `made` is filled with when each item was filed, which no card carries."""
+    return (await read(all_done=all_done, made=made)).cards
 
 
 async def card(card_id: str) -> dict[str, Any] | None:
