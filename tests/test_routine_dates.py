@@ -101,6 +101,14 @@ def test_an_undo_puts_back_the_exact_state(act):
     assert dates.undo(act(before)) == before
 
 
+def test_undoing_a_stop_keeps_the_tick_before_it_undoable():
+    before = _routine(TWO_WEEKS, "2026-12-20", date(2026, 12, 6), [15])
+    ticked = dates.done(before, TUESDAY)
+    back = dates.undo(dates.stop(ticked))
+    assert back == ticked
+    assert dates.undo(back) == before
+
+
 def test_a_skip_leaves_the_last_time_alone():
     skipped = dates.skip(_routine(WEDNESDAYS, "2026-12-30", date(2026, 12, 23), [7]), TUESDAY)
     assert (skipped.last_done, skipped.next, skipped.gaps) == (

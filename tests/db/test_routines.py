@@ -39,7 +39,12 @@ async def api(db):
 
 
 async def _tap(api, verb: str, next_day: str, key: str = ONE) -> httpx.Response:
-    return await api.post(f"/routines/{key}/{verb}", json={"day": DAY, "next": next_day})
+    body = {"day": DAY, "rev": 1, "next": next_day}
+    return await api.post(f"/routines/{key}/{verb}", json=body)
+
+
+async def _undo(api) -> list[dict]:
+    return (await api.post(f"/routines/{ONE}/undo", json={"day": DAY, "rev": 2})).json()["routines"]
 
 
 async def test_every_field_comes_back_from_the_table(api):
@@ -53,12 +58,12 @@ async def test_every_field_comes_back_from_the_table(api):
             "next": "2026-12-28",
             "gaps": [],
             "ticked_today": False,
+            "rev": 1,
         }
     ]
     ticked = (await _tap(api, "done", "2026-12-28")).json()["routines"][0]
     assert (ticked["next"], ticked["gaps"], ticked["ticked_today"]) == ("2027-01-12", [15], True)
-    undone = await api.post(f"/routines/{ONE}/undo", json={"day": DAY})
-    assert undone.json()["routines"] == saved
+    assert await _undo(api) == [saved[0] | {"rev": 3}]
 
 
 async def test_two_taps_at_once_count_once(api, db):
@@ -79,8 +84,7 @@ async def test_a_stopped_routine_keeps_its_row_and_returns_to_its_place(api, db)
     left = (await _tap(api, "stop", "2026-12-28")).json()["routines"]
     assert [r["id"] for r in left] == [TWO]
     assert await db.fetchval("SELECT count(*) FROM routines") == 2
-    back = (await api.post(f"/routines/{ONE}/undo", json={"day": DAY})).json()["routines"]
-    assert [r["id"] for r in back] == [ONE, TWO]
+    assert [r["id"] for r in await _undo(api)] == [ONE, TWO]
 
 
 async def test_the_migration_applies_twice_and_keeps_the_routines(api, db, database_dsn):

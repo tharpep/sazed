@@ -46,6 +46,7 @@ class Routine:
     gaps: list[int] = field(default_factory=list)
     prev: dict[str, Any] | None = None
     stopped: bool = False
+    rev: int = 1
 
 
 def _in_month(year: int, month: int, day: int) -> date:
@@ -128,12 +129,14 @@ def later(routine: Routine, on: date) -> Routine:
 
 
 def stop(routine: Routine) -> Routine:
-    """Take it off the list."""
-    return replace(routine, stopped=True, prev=_before(routine, "stop"))
+    """Take it off the list; the tap before it can still be undone once it is back."""
+    return replace(routine, stopped=True)
 
 
 def undo(routine: Routine) -> Routine:
     """Put back the state before the last tap."""
+    if routine.stopped:
+        return replace(routine, stopped=False)
     was = routine.prev
     if was is None:
         return routine
@@ -143,7 +146,6 @@ def undo(routine: Routine) -> Routine:
         next=date.fromisoformat(was["next"]),
         gaps=was["gaps"],
         prev=None,
-        stopped=False,
     )
 
 
