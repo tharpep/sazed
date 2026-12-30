@@ -239,9 +239,11 @@ async def _build(
             if the_map:
                 parts[row["slug"]] = [{"id": p["id"], "name": p["name"]} for p in the_map["parts"]]
         if with_moved:
-            own = [card for step in steps for card in step["cards"]]
+            shown = dict.fromkeys(card["id"] for step in steps for card in step["cards"])
+            shown |= dict.fromkeys(project_road.drawn_cards(road, by_id) if road else [])
+            on_page = [by_id[i] for i in shown if i in by_id]
             project["moved"] = looks.counted(
-                seen.get(row["id"]), own, project["waits"], heard_by_id, now
+                seen.get(row["id"]), on_page, project["waits"], heard_by_id, now
             )
         if not with_cards:
             for step in steps:
