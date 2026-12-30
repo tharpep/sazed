@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.board import plan_map, plan_text, service, store
+from app.board import names, plan_map, plan_text, service, store
 from app.board.plan_map import MapError
 from app.db import get_pool
 
@@ -302,7 +302,8 @@ async def _resolved(
     )
     if missing or linked:
         rows = await get_pool().fetch(
-            "SELECT id, title, status, plan_id, plan_section FROM backlog_items "
+            "SELECT id, title, status, plan_id, plan_section, short, short_for "
+            "FROM backlog_items "
             "WHERE (id = ANY($1::uuid[]) "
             "OR (plan_id = $2::uuid AND plan_section = ANY($3::text[]))) "
             "AND status = ANY($4::text[])",
@@ -315,6 +316,7 @@ async def _resolved(
             {
                 "id": f"item:{r['id']}",
                 "title": r["title"],
+                "short": names.shown(r),
                 "stage": r["status"],
                 "plan_id": str(r["plan_id"]) if r["plan_id"] else None,
                 "plan_section": r["plan_section"],

@@ -8,6 +8,7 @@ from typing import Any
 
 import asyncpg
 
+from app.board import names
 from app.db import get_pool
 
 TYPES = ("idea", "bug", "gap", "optimization", "planned", "known_issue", "guard")
@@ -52,6 +53,9 @@ def _row(rec) -> dict[str, Any]:
         d["job_meta"] = json.loads(d["job_meta"])
     if isinstance(d.get("job_params"), str):
         d["job_params"] = json.loads(d["job_params"])
+    if "short" in d:
+        d["short"] = names.shown(d)
+        d.pop("short_for", None)
     return d
 
 
@@ -154,6 +158,7 @@ async def create_item(
         part,
         note,
     )
+    names.name_soon()
     return _row(rec)
 
 
@@ -199,6 +204,8 @@ async def update_item(item_id: uuid.UUID, **fields: Any) -> dict[str, Any] | Non
         f"WHERE id = ${len(args)} RETURNING id",
         *args,
     )
+    if rec and "title" in fields:
+        names.name_soon()
     if rec and "status" in fields:
         await normalize_ranks()  # leaving (or re-entering) the open views shifts the order
     return await get_item(item_id) if rec else None

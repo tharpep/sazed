@@ -266,6 +266,7 @@ def build(
             {
                 "id": card_id,
                 "title": card["title"],
+                "short": card.get("short"),
                 "stage": card["stage"],
                 "status": _card_status(card, now),
                 "done_at": card["done_at"],

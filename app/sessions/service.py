@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError, model_validator
 
+from app.board import names
 from app.board.autolink import UNMATCHED_BRANCHES
 from app.config import settings
 from app.sessions import store
@@ -382,6 +383,7 @@ def view(
         "link": linked,
         "card": (
             {"id": card["id"], "title": card["title"], "stage": card["stage"], "next": card["next"]}
+            | names.ref_short(card)
             if card
             else None
         ),
