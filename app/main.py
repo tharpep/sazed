@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 import sentry_sdk
 from fastapi import Depends, FastAPI
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sentry_sdk.integrations.logging import LoggingIntegration
@@ -56,6 +57,7 @@ from app.routers import (
     record,
     routines,
     sessions,
+    stored,
     think,
     tools,
     voice,
@@ -144,6 +146,8 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=[audio.ENGINE_HEADER],
 )
+
+app.add_exception_handler(RequestValidationError, stored.refused)
 
 app.include_router(health.router)
 app.include_router(

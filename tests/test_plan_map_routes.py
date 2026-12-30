@@ -184,6 +184,20 @@ def test_a_patch_with_text_postgres_cannot_hold_is_a_422_and_saves_nothing(
 PLAN = {"body": "text", "author": "agent:claude", "reason": "a reason"}
 
 
+@pytest.fixture
+def sazed(monkeypatch):
+    """Send a body to the whole app, whose 422 this is about."""
+    from app.config import settings
+    from app.main import app
+
+    monkeypatch.setattr(settings, "api_key", "")
+    client = TestClient(app)
+    headers = {"content-type": "application/json"}
+    return lambda method, path, sent: client.request(
+        method, path, content=json.dumps(sent), headers=headers
+    )
+
+
 @pytest.mark.parametrize(
     ("method", "path", "sent", "field"),
     [
@@ -195,14 +209,20 @@ PLAN = {"body": "text", "author": "agent:claude", "reason": "a reason"}
         ("post", "/board/projects/garden/workstreams", {"title": "Step"}, "title"),
     ],
 )
-def test_a_nul_in_any_text_the_board_stores_is_a_422(client, method, path, sent, field):
-    res = getattr(client, method)(path, json=sent | {field: f"{sent[field]}\x00"})
+@pytest.mark.parametrize("bad", ["\x00", "\ud800"], ids=["a NUL", "a lone surrogate"])
+def test_text_postgres_cannot_hold_is_a_422_on_every_board_body(
+    sazed, method, path, sent, field, bad
+):
+    res = sazed(method, path, sent | {field: f"{sent[field]}{bad}"})
     assert res.status_code == 422
-    assert res.json()["detail"][0]["loc"] == ["body", field]
+    [error] = res.json()["detail"]
+    assert error["loc"] == ["body", field]
+    assert "input" not in error
 
 
-def test_a_nul_in_a_projects_repos_is_a_422(client):
-    res = client.patch("/board/projects/garden", json={"repos": ["a", "b\x00"]})
+@pytest.mark.parametrize("bad", ["\x00", "\ud800"], ids=["a NUL", "a lone surrogate"])
+def test_text_postgres_cannot_hold_in_a_projects_repos_is_a_422(sazed, bad):
+    res = sazed("patch", "/board/projects/garden", {"repos": ["a", f"b{bad}"]})
     assert res.status_code == 422
 
 
