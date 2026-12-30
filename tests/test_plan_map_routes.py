@@ -181,6 +181,31 @@ def test_a_patch_with_text_postgres_cannot_hold_is_a_422_and_saves_nothing(
     pool.acquire.assert_not_called()
 
 
+PLAN = {"body": "text", "author": "agent:claude", "reason": "a reason"}
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "sent", "field"),
+    [
+        ("post", "/board/plans/p31/map", body(), "reason"),
+        ("post", "/board/plans", PLAN | {"slug": "p99", "title": "A plan"}, "title"),
+        ("post", "/board/plans", PLAN | {"slug": "p99", "title": "A plan"}, "body"),
+        ("post", "/board/projects", {"slug": "garden", "title": "Garden"}, "title"),
+        ("patch", "/board/projects/garden", {"latest_update": "moved"}, "latest_update"),
+        ("post", "/board/projects/garden/workstreams", {"title": "Step"}, "title"),
+    ],
+)
+def test_a_nul_in_any_text_the_board_stores_is_a_422(client, method, path, sent, field):
+    res = getattr(client, method)(path, json=sent | {field: f"{sent[field]}\x00"})
+    assert res.status_code == 422
+    assert res.json()["detail"][0]["loc"] == ["body", field]
+
+
+def test_a_nul_in_a_projects_repos_is_a_422(client):
+    res = client.patch("/board/projects/garden", json={"repos": ["a", "b\x00"]})
+    assert res.status_code == 422
+
+
 def _stop(n: int, cards: int) -> dict:
     return {
         "id": f"s{n}",

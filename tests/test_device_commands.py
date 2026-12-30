@@ -263,6 +263,14 @@ def test_send_to_an_unapproved_device_is_409(client, fake):
     assert fake.commands == {}
 
 
+@pytest.mark.parametrize("field", ["text", "title", "source"])
+def test_a_send_with_a_nul_is_a_422_and_queues_nothing(client, fake, field):
+    row = fake.add()
+    body = {"kind": "text", "text": "hi", field: "h\x00i"}
+    assert client.post(f"/devices/{row['id']}/send", json=body).status_code == 422
+    assert fake.commands == {}
+
+
 def test_link_and_text_queue_a_receive_for_24_hours(client, fake):
     row = fake.add()
     link = client.post(

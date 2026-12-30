@@ -185,6 +185,8 @@ def test_register_returns_the_token_once_and_stores_only_its_hash(client, fake):
         {"name": "x" * 81, "kind": "desktop"},
         {"name": "Desk", "kind": "toaster"},
         {"name": "Desk", "kind": "desktop", "platform": "p" * 41},
+        {"name": "De\x00sk", "kind": "desktop"},
+        {"name": "Desk", "kind": "desktop", "platform": "win\x00"},
     ],
 )
 def test_register_rejects_bad_bodies(client, body):
