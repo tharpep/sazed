@@ -38,7 +38,8 @@ async def buzzes(start: datetime, end: datetime) -> Record:
         " count(*) FILTER (WHERE buzzed_at >= $1 AND buzzed_at < $2 AND opened_at IS NOT NULL)"
         " AS opened,"
         " count(DISTINCT CASE WHEN correction ? 'waiting' THEN id::text"
-        " ELSE kind || ' ' || state END) FILTER (WHERE at >= $1 AND at < $2 AND correction IS NOT NULL) AS wrong"
+        " ELSE kind || ' ' || state END)"
+        " FILTER (WHERE at >= $1 AND at < $2 AND correction IS NOT NULL) AS wrong"
         " FROM buzzes",
         start,
         end,
