@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
 from app.automations import store as automations
-from app.board import command, dispatch, names, open_units, plans, projects
+from app.board import command, dispatch, names, open_units, plans, projects, waits
 from app.board import store as board_store
 from app.board.open_units import (
     PULSE_BUCKETS,
@@ -49,6 +49,7 @@ BLOCKING_NEXT = ("Approve the job", "Answer its question")
 READS_AT_ONCE = 4
 JOB_OUTCOMES = {"succeeded": "done", "failed": "failed", "timed_out": "timed_out"}
 RUN_OUTCOMES = {"success": "done", "error": "failed"}
+_NEVER = datetime.min.replace(tzinfo=UTC)
 
 
 def _now() -> datetime:
@@ -60,10 +61,38 @@ def _source_short(card: dict[str, Any] | None) -> dict[str, str]:
     return {f"source_{key}": value for key, value in names.ref_short(card).items()}
 
 
+_UNNAMED = {"act": None, "project": None, "part": None}
+
+
+def _board(cmd: dict[str, Any], projects: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Every card either read saw, by id, command's winning since it alone carries `question`."""
+    needs = {n["id"]: n for n in cmd["needs"] if n["kind"] != "dispatch"}
+    plans_to_approve = cmd["plans_to_approve"]
+    active = {c["plan_id"] for c in plans_to_approve}
+    by_hand = {c["id"]: c for c in getattr(cmd, "by_hand", [])}
+    read = by_hand | getattr(projects, "cards", {})
+    return read | needs | waits.stamped(plans_to_approve, active)
+
+
+def _waiting(
+    known: dict[str, dict[str, Any]], projects: list[dict[str, Any]]
+) -> list[tuple[dict[str, Any], str | None]]:
+    """Each wait with its project: the active projects' own, then cards on no project read."""
+    found = [(w, p["slug"]) for p in projects if p["tier"] == "active" for w in p.get("waits", [])]
+    homed = {w["id"] for p in projects for w in p["workstreams"]}
+    loose = [c for c in known.values() if c.get("workstream_id") not in homed]
+    moved = getattr(projects, "moved", {})
+    listed = waits.listed(loose, [], moved=moved, step_of={}, part_of={})
+    return found + [(w, None) for w in listed]
+
+
 def _needs(
-    cmd: dict[str, Any], held: list[dict[str, Any]], confirmations: int
+    cmd: dict[str, Any],
+    held: list[dict[str, Any]],
+    confirmations: int,
+    projects: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    found: list[tuple[bool, datetime, dict[str, Any]]] = []
+    found: list[tuple[bool, datetime | None, dict[str, Any]]] = []
 
     def add(kind, title, source, since, ref, blocking=True, named=None):
         entry = {
@@ -74,7 +103,11 @@ def _needs(
             "ref": ref,
             "blocking": blocking,
         }
-        found.append((blocking, since, entry | (named or {})))
+        found.append((blocking, since, entry | _UNNAMED | (named or {})))
+
+    known = _board(cmd, projects)
+    homes = {w["id"]: p["slug"] for p in projects for w in p["workstreams"]}
+    parts = {w["card_id"]: w["part"] for p in projects for w in p.get("waits", [])}
 
     for s in cmd["sessions"]:
         if s["question"] and s["state"] != "ended":
@@ -83,7 +116,8 @@ def _needs(
             ref = {"session_id": s["session_id"], "agent_id": q["agent_id"]}
             title = first_line(q["text"], "A question")
             card = None if s["repo"] else s["card"]
-            add("question", title, source, q["asked_at"], ref, named=_source_short(card))
+            named = _source_short(card) | {"project": (s["project"] or {}).get("slug")}
+            add("question", title, source, q["asked_at"], ref, named=named)
     for h in held:
         add("held", h["title"], "Held action", h["created_at"], {"approval_id": h["id"]})
     for n in cmd["needs"]:
@@ -92,18 +126,30 @@ def _needs(
         elif n.get("question"):
             ref = {"card_id": n["id"], "job_id": n["job_id"]}
             title = first_line(n["question"], n["title"])
-            add("job", title, n["title"], n["updated_at"], ref, named=_source_short(n))
+            named = _source_short(n) | {
+                "act": "answer",
+                "project": homes.get(n.get("workstream_id")),
+                "part": parts.get(n["id"]),
+            }
+            add("job", title, n["title"], n["updated_at"], ref, named=named)
+    for w, slug in _waiting(known, projects):
+        since = datetime.fromisoformat(w["since"]) if w["since"] else None
+        named = {"act": w["kind"], "project": slug, "part": w["part"]}
+        if w["kind"] == "say":
+            add("card", w["text"], w["title"], since, {}, False, named)
+            continue
+        card, ref = known[w["card_id"]], {"card_id": w["card_id"]}
+        if card.get("question"):
+            continue
+        if w["kind"] == "plan":
+            ref["plan_id"] = card["plan_id"]
+            named |= names.ref_short(card)
+            add("plan", w["title"], card["repo"] or "plan", since, ref, False, named)
         else:
-            ref = {"card_id": n["id"]}
-            blocking = n["next"] in BLOCKING_NEXT
-            named = _source_short(n)
-            add("card", n["next"], n["title"], n["updated_at"], ref, blocking, named)
-    for c in cmd["plans_to_approve"]:
-        ref = {"card_id": c["id"], "plan_id": c["plan_id"]}
-        source = c["repo"] or "plan"
-        named = names.ref_short(c)
-        add("plan", c["title"], source, c["updated_at"], ref, blocking=False, named=named)
-    found.sort(key=lambda item: (not item[0], item[1]))
+            title = waits.HAND_NAME if w["kind"] == "hand" else card["next"]
+            named |= _source_short(card)
+            add("card", title, w["title"], since, ref, card["next"] in BLOCKING_NEXT, named)
+    found.sort(key=lambda item: (not item[0], item[1] is None, item[1] or _NEVER))
     entries = [{**entry, "since": iso(since)} for _, since, entry in found]
     if confirmations > 0:
         entries.append(
@@ -114,6 +160,7 @@ def _needs(
                 "since": None,
                 "ref": {},
                 "blocking": False,
+                **_UNNAMED,
             }
         )
     return entries
@@ -196,21 +243,15 @@ def _project(row: dict[str, Any]) -> dict[str, Any]:
         state, step = "quiet", None
     else:
         progress = current["progress"]
-        state = (
-            "needs_you"
-            if progress["needs_me"]
-            else "running"
-            if progress["in_flight"]
-            else "ready"
-            if progress["next"]
-            else "quiet"
-        )
+        state = "running" if progress["in_flight"] else "ready" if progress["next"] else "quiet"
         step = {
             "position": current["position"],
             "title": current["title"],
             "done": progress["done"],
             "total": progress["total"],
         }
+    if any(w["kind"] in waits.WAITING for w in row.get("waits", [])):
+        state = "needs_you"
     return {"slug": row["slug"], "title": row["title"], "state": state, "step": step}
 
 
@@ -313,6 +354,16 @@ def assemble(
     running, paused, last_event = _running(
         command, session_events, job_events, dispatch_steps, automation_runs, now, failed
     )
+    homes = {w["id"]: p["slug"] for p in projects for w in p["workstreams"]}
+    job_projects = {
+        c["job_id"]: homes.get(c.get("workstream_id"))
+        for c in _board(command, projects).values()
+        if c.get("job_id")
+    } | {
+        f"{w['plan']}:{w['task']}": w.get("project")
+        for w in command["working"]
+        if w["kind"] == "dispatch"
+    }
     opened = open_units.build(
         command=command,
         reports=reports or [],
@@ -325,6 +376,7 @@ def assemble(
         failed=failed,
         ended=ended,
         job_last=job_last,
+        job_projects=job_projects,
     )
     finished = open_units.recent(
         recent or [],
@@ -336,7 +388,7 @@ def assemble(
     return {
         "now": now.isoformat(),
         "pulse_end": datetime.fromtimestamp(pulse_boundary(now), UTC).isoformat(),
-        "needs_you": _needs(command, held, confirmations),
+        "needs_you": _needs(command, held, confirmations, projects),
         "running": running,
         "paused_sessions": paused,
         "recent": _recent(finished, now),

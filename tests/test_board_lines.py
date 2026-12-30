@@ -125,6 +125,11 @@ def of(*cards, road=(), **fields) -> dict:
 
 
 def merge(key="merge", **kw):
+    return card(key, "needs_me", pull=pr(verdict="approve"), reason="Ready to merge", **kw)
+
+
+def reviewed(key="merge", **kw):
+    """A card still being built, whose open pull request has an approving review."""
     return card(key, "doing", pull=pr(verdict="approve"), **kw)
 
 
@@ -219,7 +224,7 @@ def test_a_merged_or_closed_card_is_to_be_closed_at_once(make, key, ago):
 
 
 @pytest.mark.parametrize("status", ["queued", "running", "paused"])
-@pytest.mark.parametrize("make", [merge, merged, shut, failing])
+@pytest.mark.parametrize("make", [reviewed, merged, shut, failing])
 def test_a_card_whose_job_is_at_work_is_moving_whatever_its_pull_request_says(make, status):
     out = of(make(ago=HOUR) | {"job_status": status})
     assert (out["next"]["act"], out["group"]) == ("wait", "moving")
@@ -332,7 +337,15 @@ def test_a_card_in_a_dropped_step_is_never_offered():
     assert read(project(gone))["next"]["act"] == "finish"
 
 
-@pytest.mark.parametrize("make", [merge, question, failing, draft, begun, merged, shut, card])
+@pytest.mark.parametrize("make, act", [(merge, "merge"), (question, "answer")])
+def test_a_merge_or_an_answer_in_a_dropped_step_is_still_yours(make, act):
+    gone = step("gone", make("dead"), state="dropped", position=1)
+    out = read(project(gone, step("live", card("live"), position=2)))
+    is_next(out, act, "dead")
+    assert out["group"] == "you"
+
+
+@pytest.mark.parametrize("make", [failing, draft, begun, merged, shut, card])
 def test_a_card_in_a_dropped_step_shows_in_neither_next_nor_half_done(make):
     dead = make("dead")
     gone = step("gone", dead, state="dropped", position=1)
@@ -346,7 +359,7 @@ def test_a_card_in_a_dropped_step_shows_in_neither_next_nor_half_done(make):
 
 
 def test_half_done_does_not_count_a_dropped_steps_cards():
-    gone = step("gone", merge("a"), begun("b"), state="dropped", position=1)
+    gone = step("gone", failing("a"), begun("b"), state="dropped", position=1)
     live = step("live", merge("c", rank=1), fresh("d"), position=2)
     out = read(project(gone, live))["half"]
     assert (out["card_id"], out["count"], out["moving"]) == (cid("d"), 1, 1)
@@ -455,10 +468,81 @@ def test_a_reviewed_pull_request_with_running_checks_that_just_moved_is_moving()
 
 @pytest.mark.parametrize("checks", ["passing", "none", None])
 @pytest.mark.parametrize("verdict", ["approve", "approve_with_nits"])
-def test_a_reviewed_pull_request_is_to_merge_whatever_the_stage_says(checks, verdict):
-    out = of(card("a", "doing", pull=pr(checks=checks, verdict=verdict)))
+def test_a_reviewed_pull_request_is_to_merge_once_its_card_needs_pryce(checks, verdict):
+    pull = pr(checks=checks, verdict=verdict)
+    out = of(card("a", "needs_me", pull=pull, reason="Ready to merge"))
     is_next(out, "merge", "a")
     assert out["group"] == "you"
+
+
+@pytest.mark.parametrize("ago", [HOUR, STALE], ids=str)
+@pytest.mark.parametrize("checks", ["passing", "none", None])
+def test_a_card_still_being_built_is_never_yours_whatever_its_review(checks, ago):
+    out = of(card("a", "doing", pull=pr(checks=checks, verdict="approve"), ago=ago))
+    assert out["next"]["act"] not in ("merge", "answer")
+    assert out["group"] != "you"
+
+
+def hand_card(key="hand", stage="next", **kw):
+    return card(key, stage, title="Hand steps", **kw)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [failing, in_review, draft, begun, merged, shut, fresh, card],
+    ids=lambda make: make.__name__,
+)
+def test_an_open_hand_steps_card_leads_everything_that_is_not_waiting(other):
+    mine = other("other", rank=1)
+    out = of(mine, hand_card(), road=[mine["id"]])
+    is_next(out, "hand", "hand")
+    assert out["group"] == "you"
+
+
+def test_a_started_hand_steps_card_that_stopped_is_still_done_by_hand():
+    out = of(hand_card(stage="doing", ago=STALE))
+    is_next(out, "hand", "hand")
+    assert out["group"] == "you"
+
+
+@pytest.mark.parametrize("make, act", [(merge, "merge"), (question, "answer")])
+def test_what_is_yours_comes_before_a_hand_steps_card(make, act):
+    is_next(of(hand_card(rank=1), make("mine")), act, "mine")
+
+
+def test_a_hand_steps_card_in_a_blocked_step_still_waits():
+    blocked = step("b", hand_card(), status="blocked", position=1)
+    open_one = step("o", failing(), position=2)
+    out = read(project(blocked, open_one))
+    is_next(out, "hand", "hand")
+    assert out["group"] == "you"
+
+
+def test_a_hand_steps_card_in_a_dropped_step_does_not_wait():
+    gone = step("gone", hand_card(), state="dropped", position=1)
+    out = read(project(gone, step("live", card("live"), position=2)))
+    is_next(out, "ask", "live")
+    assert out["group"] == "open"
+
+
+@pytest.mark.parametrize(
+    "cards",
+    [
+        [merge()],
+        [question()],
+        [hand_card(), failing()],
+        [hand_card(stage="done", done=DAY), card("a")],
+        [reviewed()],
+        [card("a", plan=True, reason="Plan to approve") | {"plan_active": True}],
+        [begun(), fresh(), card("a")],
+    ],
+    ids=["merge", "answer", "hand", "done_hand", "reviewed", "plan", "none"],
+)
+def test_a_project_is_under_you_exactly_when_a_card_waits(cards):
+    from app.board import waits
+
+    waiting = any(waits.kind(c) in ("merge", "answer", "hand") for c in cards)
+    assert (of(*cards)["group"] == "you") is waiting
 
 
 def test_a_review_asking_for_changes_needs_a_fix_even_with_passing_checks():

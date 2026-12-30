@@ -14,7 +14,7 @@ Runs only where the worker is configured (WORKER_KEY set).
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 POLL_SECONDS = 90
 MAX_FIX_ATTEMPTS = 2
-NO_CI_AFTER = timedelta(minutes=15)
+NO_CI_AFTER = prs.NO_CI_AFTER
 PR_SYNC_EVERY = 7  # ticks: about every 10 minutes
 # Each PR is fetched at most every prs.SNAPSHOT_AGE, so this caps a burst (first deploy, many
 # PRs linked at once), not the steady rate.
@@ -80,8 +80,10 @@ def _fix_instruction(ci: dict[str, Any], attempt: int) -> str:
     ]
     for f in ci.get("failures", [])[:3]:
         steps = ", ".join(f.get("failed_steps") or []) or "unknown step"
-        parts.append(f"\n## {f.get('workflow')} / {f.get('job')} (failed: {steps})\n"
-                     f"```\n{(f.get('log_tail') or '')[-3500:]}\n```")
+        parts.append(
+            f"\n## {f.get('workflow')} / {f.get('job')} (failed: {steps})\n"
+            f"```\n{(f.get('log_tail') or '')[-3500:]}\n```"
+        )
     return "\n".join(parts)
 
 
@@ -180,7 +182,12 @@ async def _snapshot_checks(
     ci = await _ci(ref["repo"], sha)
     if ci is None:
         return final, None
-    return True, prs.checks(ci)
+    found = prs.checks(ci)
+    if ci.get("state") == "none":
+        same = old and old["head_sha"] == sha and old["state"] == prs.state(pr)
+        since = (old_checks or {}).get("since") if same else None
+        found["since"] = since or datetime.now(UTC).isoformat()
+    return True, found
 
 
 async def _snapshot(ref: dict[str, Any], old: dict[str, Any] | None) -> bool:
@@ -276,4 +283,3 @@ async def start() -> None:
 async def stop() -> None:
     if _task is not None:
         _task.cancel()
-

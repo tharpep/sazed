@@ -7,6 +7,8 @@ Stages are fixed and fit any kind of work; code detail stays on the card as fiel
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.board import prs
+
 STAGES = ("inbox", "next", "doing", "needs_me", "done")
 
 # store.awaiting_ci stops looking after this, so a PR still without a result won't get one.
@@ -61,8 +63,7 @@ def _finished(job: dict[str, Any], meta: dict[str, Any], now: datetime) -> Stage
 
 
 def _linked_pr(pr: dict[str, Any] | None) -> Stage:
-    """A session-linked card's PR, from its last snapshot. Only an open, green PR with no
-    "request changes" verdict is a merge call; no stored review never blocks one."""
+    """A linked PR's stage: a merge call when green, or approved in a repo with no checks."""
     if pr is None or pr["fetched_at"] is None:
         return "doing", "Being built in a terminal session"
     if pr["state"] == "merged":
@@ -71,7 +72,8 @@ def _linked_pr(pr: dict[str, Any] | None) -> Stage:
         return "doing", "PR closed without merging"
     if pr["state"] == "draft":
         return "doing", "Draft PR"
-    if (pr["review"] or {}).get("verdict") == "request_changes":
+    verdict = (pr["review"] or {}).get("verdict") or ""
+    if verdict == "request_changes":
         return "doing", "Review asked for changes"
     checks = (pr["checks"] or {}).get("state")
     if checks == "passing":
@@ -79,6 +81,11 @@ def _linked_pr(pr: dict[str, Any] | None) -> Stage:
     if checks == "failing":
         return "doing", "Checks failing"
     if checks == "running":
+        return "doing", "Checks running"
+    since = (pr["checks"] or {}).get("since")
+    if since and verdict.startswith("approve"):
+        if pr["fetched_at"] - datetime.fromisoformat(since) >= prs.NO_CI_AFTER:
+            return "needs_me", "Ready to merge"
         return "doing", "Checks running"
     return "doing", "No checks reported yet"
 

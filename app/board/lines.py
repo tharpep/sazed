@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from app.board import waits
+
 LOCAL = ZoneInfo("America/New_York")
 BURST = timedelta(days=7)
 LEAST = 5
@@ -25,7 +27,6 @@ _LABEL = re.compile(r"\b(slice|part|phase|step)\s*\d|\b[SL]\d+\b", re.IGNORECASE
 _NUMBERED = re.compile(r"^[SL]\d+\.\s*")
 _COLON = re.compile(r"^([^:]{1,60}):\s+(.+)$")
 _JOINT = re.compile(r", | so | and | with | before | because | when |; ")
-_HAND = re.compile(r"hand steps?", re.IGNORECASE)
 
 
 def trim(title: str, project: str) -> str:
@@ -46,13 +47,9 @@ def trim(title: str, project: str) -> str:
     return s[:1].upper() + s[1:]
 
 
-def _is_hand(card: dict[str, Any]) -> bool:
-    return bool(_HAND.fullmatch(card["title"]))
-
-
 def _name(card: dict[str, Any], project: str) -> str:
-    if _is_hand(card):
-        return "Things only you can do"
+    if waits.is_hand(card):
+        return waits.HAND_NAME
     return card.get("short") or trim(card["title"], project)
 
 
@@ -80,7 +77,7 @@ def _approved(card: dict[str, Any]) -> bool:
 def _kind(card: dict[str, Any]) -> str:
     """How far a started card got; "yours" waits for Pryce."""
     pr = card.get("pr")
-    if card["stage"] == "needs_me":
+    if waits.kind(card) in ("merge", "answer"):
         return "yours"
     if not pr or card.get("job_status") in _JOB_BUSY:
         return "begun"
@@ -89,18 +86,7 @@ def _kind(card: dict[str, Any]) -> str:
     if pr["state"] == "draft":
         return "draft"
     checks = (pr.get("checks") or {}).get("state")
-    verdict = _verdict(card)
-    if checks == "failing" or verdict == "request_changes":
-        return "fix"
-    return "yours" if verdict.startswith("approve") and checks != "running" else "review"
-
-
-def _mergeable(card: dict[str, Any]) -> bool:
-    if card["stage"] == "needs_me" and card.get("next") != "Ready to merge":
-        return False
-    pr = card.get("pr") or {}
-    checks = (pr.get("checks") or {}).get("state")
-    return pr.get("state") == "open" and checks != "failing" and _verdict(card) != "request_changes"
+    return "fix" if checks == "failing" or _verdict(card) == "request_changes" else "review"
 
 
 def _moved(card: dict[str, Any]) -> datetime:
@@ -115,8 +101,6 @@ def _still(card: dict[str, Any], now: datetime) -> bool:
 
 
 def _ready_act(card: dict[str, Any]) -> str:
-    if _is_hand(card):
-        return "hand"
     if _approved(card):
         return "start"
     return "plan" if card.get("plan_id") else "ask"
@@ -175,7 +159,11 @@ def _next(
             yours,
             key=lambda c: (not _verdict(c).startswith("approve"), _rank(c), _moved(c)),
         )
-        return "merge" if _mergeable(card) else "answer", card, None
+        return waits.kind(card), card, None
+
+    by_hand = [c for c in cards if waits.kind(c) == "hand"]
+    if by_hand:
+        return "hand", min(by_hand, key=lambda c: (_rank(c), _moved(c))), None
 
     unfinished = [c for c in started if _kind(c) in _UNFINISHED]
     if unfinished and all(_still(c, now) for c in unfinished):
@@ -271,7 +259,7 @@ def lines(project: dict[str, Any], now: datetime, road: Sequence[str] = ()) -> d
     ids of its map's road, in order."""
     steps = project["workstreams"]
     live = [w for w in steps if w["state"] != "dropped"]
-    cards = [c for w in live for c in w["cards"]]
+    cards = [c for w in steps for c in w["cards"] if waits.stands(c, w["state"])]
     title = project["title"]
     act, card, step = _next(cards, live, road, now) if steps else ("split", None, None)
     if act == "unpark":

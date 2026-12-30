@@ -236,6 +236,7 @@ def _session_row(
         "helpers": [{"name": h["name"], "since": iso(h["since"])} for h in helpers],
         "pulse": None if no_pulse else pulse(steps, now),
         "computer": report["device_name"] if by_report else None,
+        "project": ((view or {}).get("project") or {}).get("slug"),
     }
 
 
@@ -257,6 +258,7 @@ def build(
     failed: frozenset[str],
     ended: dict[str, datetime] | None = None,
     job_last: dict[str, datetime | None] | None = None,
+    job_projects: dict[str, str | None] | None = None,
 ) -> list[dict[str, Any]]:
     """The `open` rows by state; `job_last` is each job's newest event, None when unreadable."""
     views = {s["session_id"]: s for s in command["sessions"]}
@@ -303,6 +305,7 @@ def build(
                 "helpers": [],
                 "pulse": w["pulse"] if w["has_activity_data"] else None,
                 "computer": None,
+                "project": (job_projects or {}).get(w["id"]),
             }
         )
     rows.sort(key=_rank)

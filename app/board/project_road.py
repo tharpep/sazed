@@ -208,6 +208,57 @@ def _card_status(card: dict[str, Any], now: datetime) -> str:
     return "stalled" if moved and now - moved > STALLED_AFTER else "in_flight"
 
 
+def _part_ids(the_map: dict[str, Any] | None) -> set[str]:
+    return {p["id"] for p in the_map["parts"]} if the_map else set()
+
+
+def _carried(
+    parts: set[str], workstreams: list[dict[str, Any]], by_id: dict[str, Any]
+) -> dict[str, str]:
+    """The part each of the project's own cards names."""
+    own = {c["id"] for ws in workstreams for c in ws["cards"]}
+    return {i: c["part"] for i, c in by_id.items() if i in own and c.get("part") in parts}
+
+
+def _from_stops(m: dict[str, Any], by_id: dict[str, Any], parts: set[str]) -> dict[str, str]:
+    """The part of the first stop naming one that each card is on, open stops first."""
+    found: dict[str, str] = {}
+    for stop in [*_road_order(m), *(s for s in m["stops"] if not _is_open(s))]:
+        if stop.get("part") in parts:
+            for card_id in _stop_cards(stop, by_id):
+                found.setdefault(card_id, stop["part"])
+    return found
+
+
+def _on_board(cards: list[dict[str, Any]]) -> dict[str, Any]:
+    return {c["id"]: c for c in cards if c["stage"] not in OFF_BOARD}
+
+
+def card_parts(
+    the_map: dict[str, Any] | None,
+    plan_map_: dict[str, Any] | None,
+    workstreams: list[dict[str, Any]],
+    cards: list[dict[str, Any]],
+) -> dict[str, str]:
+    """Each card's part by id: its own, else the one its stop on the road names."""
+    parts, by_id = _part_ids(the_map), _on_board(cards)
+    from_stops = _from_stops(plan_map_, by_id, parts) if plan_map_ else {}
+    return from_stops | _carried(parts, workstreams, by_id)
+
+
+def asking(
+    the_map: dict[str, Any] | None,
+    plan_map_: dict[str, Any],
+    workstreams: list[dict[str, Any]],
+    cards: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The road's open stops that need something of Pryce with nothing open before them."""
+    parts, by_id = _part_ids(the_map), _on_board(cards)
+    carried = _carried(parts, workstreams, by_id)
+    steps = _stop_steps(plan_map_, _road_order(plan_map_), by_id, parts, carried)
+    return [s for s in steps if s["needs"] and not s["later"]]
+
+
 def build(
     project: dict[str, Any],
     cards: list[dict[str, Any]],
@@ -217,21 +268,17 @@ def build(
 ) -> dict[str, Any]:
     """The body of GET /board/projects/{slug}/map; `plan` is the road's resolved plan map."""
     the_map = project["map"]
-    parts = {p["id"] for p in the_map["parts"]} if the_map else set()
-    by_id = {c["id"]: c for c in cards if c["stage"] not in OFF_BOARD}
+    parts = _part_ids(the_map)
+    by_id = _on_board(cards)
     own = {c["id"] for ws in workstreams for c in ws["cards"]}
-    carried = {i: c["part"] for i, c in by_id.items() if i in own and c["part"] in parts}
+    carried = _carried(parts, workstreams, by_id)
     done_lanes: list[tuple[dict[str, Any], list[str]]] = []
-    stop_part: dict[str, str] = {}
+    placed = card_parts(the_map, plan["map"] if plan else None, workstreams, cards)
     if plan is None:
         steps = _workstream_steps(workstreams, by_id, carried)
     else:
         m = plan["map"]
         ordered = _road_order(m)
-        for stop in [*ordered, *(s for s in m["stops"] if not _is_open(s))]:
-            if stop.get("part") in parts:
-                for card_id in _stop_cards(stop, by_id):
-                    stop_part.setdefault(card_id, stop["part"])
         if len(ordered) <= MAX_STOP_STEPS:
             steps = _stop_steps(m, ordered, by_id, parts, carried)
         else:
@@ -275,7 +322,7 @@ def build(
                 "stage": card["stage"],
                 "status": _card_status(card, now),
                 "done_at": card["done_at"],
-                "part": carried.get(card_id) or stop_part.get(card_id),
+                "part": placed.get(card_id),
                 "step": on_step.get(card_id),
             }
         )

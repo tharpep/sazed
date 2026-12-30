@@ -162,6 +162,112 @@ def test_the_merge_call_for_a_session_linked_card(pr, stage, why):
     assert stages.item_stage(_linked(), None, pr=pr) == (stage, why)
 
 
+def _aged(value, by):
+    """A stored row as it reads `by` later: every time in it that much further back."""
+    if isinstance(value, datetime):
+        return value - by
+    if isinstance(value, dict):
+        return {k: _aged(v, by) for k, v in value.items()}
+    if isinstance(value, str) and value[4:5] == "-" and value[10:11] == "T":
+        return (datetime.fromisoformat(value) - by).isoformat()
+    return value
+
+
+@pytest.fixture
+def watched(monkeypatch):
+    """One approved open PR, fetched by the CI watcher as often as a test asks."""
+    from app.jobs import ci_watch
+
+    seen = {"row": None, "head": "abc1234", "ci": {"state": "none", "runs": []}}
+
+    async def pull_request(repo, number):
+        return {"state": "open", "draft": False, "merged": False, "head_sha": seen["head"]}
+
+    async def ci(repo, sha):
+        return seen["ci"]
+
+    async def approval(repo, number):
+        return {"agent": "agy", "result": "## Verdict\n**Approve**", "meta": {}}
+
+    async def save(key, snap):
+        now = datetime.now(UTC)
+        seen["row"] = snap | {"fetched_at": now, "attempted_at": now, "failures": 0}
+
+    monkeypatch.setattr(ci_watch, "pull_request", pull_request)
+    monkeypatch.setattr(ci_watch, "_ci", ci)
+    monkeypatch.setattr(ci_watch.board_store, "latest_review", approval)
+    monkeypatch.setattr(ci_watch.board_store, "save_pr_snapshot", save)
+
+    async def look(minutes=0):
+        ref = {"repo": "someone/garden", "number": 7, "known": "open"}
+        old = seen["row"] and _aged(seen["row"], timedelta(minutes=minutes))
+        assert await ci_watch._snapshot(ref, old)
+        return stages.item_stage(_linked(), None, pr=prs.block(ref, seen["row"]))
+
+    return seen, look
+
+
+async def test_no_checks_is_a_merge_only_after_fifteen_minutes_as_it_is(watched):
+    _, look = watched
+    assert (await look())[0] == "doing"
+    assert (await look(minutes=1))[0] == "doing"
+    assert await look(minutes=15) == ("needs_me", "Ready to merge")
+
+
+async def test_a_new_head_starts_the_wait_for_checks_again(watched):
+    seen, look = watched
+    await look()
+    seen["head"] = "def5678"
+    assert (await look(minutes=16))[0] == "doing"
+
+
+async def test_no_checks_keeps_its_since_until_a_new_head_or_a_check(watched):
+    seen, look = watched
+    await look()
+    first = seen["row"]["checks"]["since"]
+    await look(minutes=5)
+    kept = seen["row"]["checks"]["since"]
+    assert kept == _aged(first, timedelta(minutes=5))
+    seen["head"] = "def5678"
+    await look(minutes=5)
+    assert seen["row"]["checks"]["since"] > _aged(kept, timedelta(minutes=5))
+    seen["ci"] = {"state": "success", "runs": [{"name": "test", "conclusion": "success"}]}
+    await look()
+    assert "since" not in seen["row"]["checks"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"ci": {"state": "mystery", "runs": []}}, {"head": None}],
+    ids=["unknown_ci_state", "no_head"],
+)
+async def test_an_unknown_state_or_a_missing_head_is_not_no_checks(watched, change):
+    seen, look = watched
+    seen.update(change)
+    await look()
+    assert (await look(minutes=16))[0] == "doing"
+
+
+@pytest.mark.parametrize(
+    "pr, why",
+    [
+        (_pr(checks=None), "No checks reported yet"),
+        (_pr(checks="none", verdict="request_changes"), "Review asked for changes"),
+        (_pr(checks="failing", verdict="approve"), "Checks failing"),
+        (_pr(checks="running", verdict="approve"), "Checks running"),
+        (_pr(state="draft", checks="none", verdict="approve"), "Draft PR"),
+        (_pr(state="merged", checks="none", verdict="approve"), "PR merged"),
+        (_pr(state="closed", checks="none", verdict="approve"), "PR closed without merging"),
+        (
+            _pr(checks=None, verdict="approve", fetched=None),
+            "Being built in a terminal session",
+        ),
+    ],
+)
+def test_the_review_alone_makes_nothing_else_a_merge(pr, why):
+    assert stages.item_stage(_linked(), None, pr=pr) == ("doing", why)
+
+
 def test_a_done_linked_card_stays_done_whatever_its_pr():
     assert stages.item_stage(_linked("done"), None, pr=_pr())[0] == "done"
 

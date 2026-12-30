@@ -44,6 +44,8 @@ LIST_MAX = 100
 _ROW_TEXT = 300
 _PLAN_CARD_FIELDS = ("id", "title", "stage")
 _PLAN_CARD_TEXT = 150
+_WAIT_FIELDS = ("kind", "card_id", "title", "text")
+_WAITS_MAX = 10
 _PLAN_BODY_MIN = 10_000
 _MAP_PROBLEMS = 20
 
@@ -304,6 +306,12 @@ def project_brief(project: dict, cards: bool) -> dict[str, Any]:
     }
     if "lines" in project:
         out["lines"] = project["lines"]
+    if "waits" in project:
+        out["waits"] = [
+            {k: _cut(w.get(k), _PLAN_CARD_TEXT) for k in _WAIT_FIELDS}
+            for w in project["waits"][:_WAITS_MAX]
+        ]
+        out["waits_omitted"] = len(project["waits"]) - len(out["waits"])
     out["steps"] = [_step_brief(step, cards) for step in project.get("workstreams", [])]
     return out
 

@@ -354,7 +354,8 @@ class Stores:
         self.runs = [{"id": "run-1", "name": "Nightly sync", "started_at": now}]
         self.held = [{"id": "h1", "title": "Push to main", "created_at": now}]
         self.confirmations = 2
-        self.projects = [{"slug": "board", "title": "Board", "tier": "active", "workstreams": []}]
+        live_project = {"state": "active", "tier": "active", "workstreams": [], "waits": []}
+        self.projects = [{"slug": "board", "title": "Board"} | live_project]
         self.plans = [
             {
                 "slug": "map-1",

@@ -474,6 +474,7 @@ async def command_parts(now: datetime) -> tuple[list[dict], list[dict]]:
                     "kind": "dispatch",
                     "plan": plan,
                     "task": task,
+                    "project": meta.get("project"),
                     "title": _title(defn),
                     "model": defn.get("model"),
                     "profile": defn.get("profile"),
