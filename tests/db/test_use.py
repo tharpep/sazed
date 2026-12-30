@@ -221,12 +221,13 @@ async def buzz(
     sent: datetime | None | str = "at once",
     opened: datetime | None = None,
     corrected: bool = False,
+    kind: str = "run_failed",
 ) -> None:
     """A row of `buzzes`: first asked for at `at`; `sent` None means it never reached the phone."""
     sent = at if sent == "at once" else sent
     await db.execute(
         "INSERT INTO buzzes (id, at, last_at, kind, title, message, state, why, buzzed_at,"
-        " opened_at, correction) VALUES ($1, $2, $2, 'run_failed', 'Invented run failed', 'boom',"
+        " opened_at, correction) VALUES ($1, $2, $2, $7, 'Invented run failed', 'boom',"
         " $3, 'invented', $4, $5, $6::jsonb)",
         uuid.uuid4(),
         at,
@@ -234,6 +235,7 @@ async def buzz(
         sent,
         opened,
         '{"sentence": "Held back from now on."}' if corrected else None,
+        kind,
     )
 
 
@@ -528,7 +530,7 @@ async def test_reached_is_what_buzzed_in_the_week_and_opened_is_those_of_them_op
 async def test_wrong_is_what_was_first_asked_in_the_week_and_carries_a_correction(api, db):
     await buzz(db, dec(29), corrected=True)
     await buzz(db, dec(29), sent=None, corrected=True)
-    await buzz(db, dec(23, 22), sent=dec(24, 7), corrected=True)
+    await buzz(db, dec(23, 22), sent=dec(24, 7), corrected=True, kind="deploy_failed")
     await buzz(db, dec(10))
 
     found = (await week(api))["buzzes"]
