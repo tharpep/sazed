@@ -83,21 +83,18 @@ def work_units(
     now: datetime,
     failed: frozenset[str],
 ) -> Iterator[dict[str, Any]]:
-    """Each working job, dispatch task and automation run, as both live board lists read it."""
+    """Each working job, dispatch task and automation run, before it becomes an `open` row."""
     for w in command["working"]:
         if w["kind"] == "job":
             started = datetime.fromtimestamp(now.timestamp() - w["elapsed_s"], UTC)
             times = [e["at"] for e in job_events.get(w["job_id"], [])]
-            last = max(times, default=started)
             yield {
                 "kind": "job",
                 "id": w["job_id"],
                 "title": w["title"],
                 "doing": w["steps"][0] if w["steps"] else None,
-                "status": w["status"],
                 "started": started,
-                "last": last,
-                "last_step": last,
+                "last_step": max(times, default=started),
                 "pulse": pulse(times, now),
                 "has_activity_data": "job_events" not in failed,
             }
@@ -110,9 +107,7 @@ def work_units(
                 "id": unit_id,
                 "title": w["title"],
                 "doing": w["line"] or (w["steps"][0] if w["steps"] else None),
-                "status": "running",
                 "started": started,
-                "last": max(map(moment, times), default=w["heartbeat_at"] or started),
                 "last_step": max(map(moment, times), default=w["heartbeat_at"]),
                 "pulse": pulse(times, now),
                 "has_activity_data": "dispatch_steps" not in failed,
@@ -123,9 +118,7 @@ def work_units(
             "id": r["id"],
             "title": r["name"],
             "doing": None,
-            "status": "running",
             "started": r["started_at"],
-            "last": r["started_at"],
             "last_step": None,
             "pulse": [0] * PULSE_BUCKETS,
             "has_activity_data": False,

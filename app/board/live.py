@@ -16,9 +16,6 @@ from app.board.open_units import (
     PULSE_WIDTH_S,
     first_line,
     iso,
-    moment,
-    pulse,
-    pulse_boundary,
     session_name,
 )
 from app.jobs import store as jobs
@@ -105,74 +102,6 @@ def _needs(
             }
         )
     return entries
-
-
-def _unit(kind, unit_id, title, now, **fields) -> tuple[datetime, dict[str, Any]]:
-    """A running unit and the moment it was last active, which orders the list."""
-    last = fields.pop("last")
-    started = fields.pop("started")
-    return last, {
-        "kind": kind,
-        "id": unit_id,
-        "title": title,
-        "project": fields.pop("project", None),
-        "doing": fields.pop("doing", None),
-        "elapsed_s": max(0, int((now - started).total_seconds())),
-        "quiet": fields.pop("quiet", False),
-        "quiet_s": max(0, int((now - last).total_seconds())),
-        "status": fields.pop("status", "running"),
-        "pulse": fields.pop("pulse", [0] * PULSE_BUCKETS),
-        "has_activity_data": fields.pop("has_activity_data", True),
-    }
-
-
-def _running(
-    cmd: dict[str, Any],
-    session_events: list[dict[str, Any]],
-    job_events: dict[str, list[dict[str, Any]]],
-    dispatch_steps: dict[str, list[dict[str, Any]]],
-    automation_runs: list[dict[str, Any]],
-    now: datetime,
-    failed: frozenset[str] = frozenset(),
-) -> tuple[list[dict[str, Any]], int, datetime | None]:
-    """The running units latest first, the paused-session count and the newest unit activity."""
-    by_session: dict[str, list[float]] = defaultdict(list)
-    for e in session_events:
-        by_session[e["session_id"]].append(e["ts"])
-    units = []
-    seen: list[datetime] = []
-    paused = 0
-    for s in cmd["sessions"]:
-        if s["state"] == "ended" or s["question"]:
-            continue
-        if s["status"] == "idle":
-            paused += 1
-            continue
-        card = s["card"] if s["card"] and s["card"]["stage"] != "done" else None
-        name = card["title"] if card else session_name(s["repo"], s["branch"])
-        seen.append(max([s["last_heard_at"], *map(moment, by_session[s["session_id"]])]))
-        units.append(
-            _unit(
-                "session",
-                s["session_id"],
-                name or "session",
-                now,
-                project=(s["project"] or {}).get("slug"),
-                doing=s["doing"],
-                started=s["working_since"],
-                last=s["last_heard_at"],
-                quiet=s["status"] == "not_heard_from",
-                status=s["status"],
-                pulse=pulse(by_session[s["session_id"]], now),
-                has_activity_data="session_events" not in failed,
-            )
-        )
-    for w in open_units.work_units(cmd, job_events, dispatch_steps, automation_runs, now, failed):
-        unit_id, title = w.pop("id"), w.pop("title")
-        units.append(_unit(w.pop("kind"), unit_id, title, now, **w))
-        seen.append(units[-1][0])
-    units.sort(key=lambda pair: (pair[1]["quiet"], -pair[0].timestamp()))
-    return [unit for _, unit in units], paused, max(seen, default=None)
 
 
 def _project(row: dict[str, Any]) -> dict[str, Any]:
@@ -298,9 +227,6 @@ def assemble(
     job_last: dict[str, datetime | None] | None = None,
 ) -> dict[str, Any]:
     failed = frozenset(degraded or [])
-    running, paused, last_event = _running(
-        command, session_events, job_events, dispatch_steps, automation_runs, now, failed
-    )
     opened = open_units.build(
         command=command,
         reports=reports or [],
@@ -323,12 +249,8 @@ def assemble(
     )
     return {
         "now": now.isoformat(),
-        "pulse_end": datetime.fromtimestamp(pulse_boundary(now), UTC).isoformat(),
         "needs_you": _needs(command, held, confirmations),
-        "running": running,
-        "paused_sessions": paused,
         "recent": _recent(finished, now),
-        "last_event_at": iso(last_event),
         "projects": [_project(p) for p in projects if p["tier"] == "active"],
         "maps": _maps(plans),
         "degraded": degraded or [],

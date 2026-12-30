@@ -417,7 +417,7 @@ async def test_session_events_become_that_sessions_pulse(stores):
 
     payload = await live.summary()
 
-    units = by_id(payload["running"])
+    units = by_id(payload["open"])
     assert units["live-1"]["pulse"][-1] == 2
     assert sum(units["quiet-1"]["pulse"]) == 0
 
@@ -463,7 +463,7 @@ async def test_job_event_times_are_keyed_by_job_id(stores):
 
     payload = await live.summary()
 
-    units = by_id(payload["running"])
+    units = by_id(payload["open"])
     assert units[JOB_A]["pulse"][-1] == 2
     assert units[JOB_B]["pulse"][-1] == 3
 
@@ -474,7 +474,7 @@ async def test_a_job_with_no_event_rows_has_a_flat_pulse(stores):
 
     payload = await live.summary()
 
-    assert sum(by_id(payload["running"])[JOB_B]["pulse"]) == 0
+    assert sum(by_id(payload["open"])[JOB_B]["pulse"]) == 0
 
 
 async def test_dispatch_steps_are_read_once_from_when_each_task_started_inside_the_window(stores):
@@ -512,7 +512,7 @@ async def test_dispatch_steps_become_that_tasks_pulse(stores):
 
     payload = await live.summary()
 
-    (unit,) = payload["running"]
+    (unit,) = payload["open"]
     assert unit["kind"] == "dispatch"
     assert unit["pulse"][-1] == 2
     assert sum(unit["pulse"]) == 3
@@ -538,7 +538,7 @@ async def test_held_actions_confirmations_and_runs_reach_the_payload(stores):
     assert needs["held"]["title"] == "Push to main"
     assert needs["held"]["ref"] == {"approval_id": "h1"}
     assert needs["confirmations"]["title"] == "2 confirmations wait in chat"
-    automation = by_id(payload["running"])["run-1"]
+    automation = by_id(payload["open"])["run-1"]
     assert (automation["kind"], automation["title"]) == ("automation", "Nightly sync")
 
 
@@ -574,7 +574,7 @@ async def test_no_live_sessions_and_no_jobs_still_gives_a_payload(stores):
 
     assert stores.events_since_calls[0][0] == []
     assert all(ids == [] for ids, _ in stores.event_time_calls)
-    assert payload["running"] == []
+    assert payload["open"] == []
     assert payload["needs_you"] == []
     assert payload["projects"] == []
     assert payload["maps"] == []
@@ -589,12 +589,8 @@ async def test_an_empty_command_summary_still_gives_a_payload(stores):
     assert stores.events_since_calls[0][0] == []
     assert set(payload) == {
         "now",
-        "pulse_end",
         "needs_you",
-        "running",
-        "paused_sessions",
         "recent",
-        "last_event_at",
         "projects",
         "maps",
         "degraded",
@@ -604,8 +600,6 @@ async def test_an_empty_command_summary_still_gives_a_payload(stores):
     assert payload["open"] == []
     assert payload["computers"] == []
     assert payload["recent"] == []
-    assert payload["paused_sessions"] == 0
-    assert payload["last_event_at"] is None
 
 
 async def test_now_is_taken_once_after_every_read_has_finished(stores):
@@ -618,19 +612,15 @@ async def test_now_is_taken_once_after_every_read_has_finished(stores):
     assert datetime.fromisoformat(payload["now"]).timestamp() >= stores.reads_finished_at
 
 
-async def test_one_now_dates_the_payload_and_the_unit_ages(stores):
-    stores.command["sessions"] = [session("live-1")]
+async def test_one_now_dates_the_payload_and_a_jobs_start(stores):
+    stores.command["working"] = [job(JOB_A, "Job A")]
     stores.slow_confirmations_s = 5
 
     payload = await live.summary()
 
     now = datetime.fromisoformat(payload["now"])
-    heard = stores.command["sessions"][0]["last_heard_at"]
-    (unit,) = payload["running"]
-    assert unit["quiet_s"] == int((now - heard).total_seconds())
-    assert unit["elapsed_s"] == int(
-        (now - stores.command["sessions"][0]["started_at"]).total_seconds()
-    )
+    (row,) = payload["open"]
+    assert (now - datetime.fromisoformat(row["since"])).total_seconds() == 60
 
 
 async def test_a_healthy_read_reports_nothing_degraded(stores):
@@ -643,7 +633,7 @@ async def test_a_healthy_read_reports_nothing_degraded(stores):
 
 def lost_by(source: str, payload: dict) -> None:
     """What each source feeds, so a failed one leaves exactly that missing and the rest shown."""
-    units = by_id(payload["running"])
+    units = by_id(payload["open"])
     assert ("run-1" in units) is (source != "automations")
     assert ("held" in kinds(payload)) is (source != "held")
     assert ("confirmations" in kinds(payload)) is (source != "confirmations")
@@ -675,36 +665,36 @@ async def test_a_failing_command_keeps_held_confirmations_automations_projects_a
     payload = await live.summary()
 
     assert kinds(payload) == {"held", "confirmations"}
-    assert [u["id"] for u in payload["running"]] == ["run-1"]
+    assert [u["id"] for u in payload["open"]] == ["run-1"]
     assert [p["slug"] for p in payload["projects"]] == ["board"]
     assert [m["slug"] for m in payload["maps"]] == ["map-1"]
     assert {e["kind"] for e in payload["recent"]} == {"job", "automation", "session", "dispatch"}
 
 
-async def test_failing_session_events_leave_session_units_with_flat_pulses(stores):
+async def test_failing_session_events_leave_session_units_with_no_pulse(stores):
     stores.fill()
     stores.failing = {"session_events"}
 
     payload = await live.summary()
 
-    units = by_id(payload["running"])
-    assert units["live-1"]["pulse"] == [0] * 12
+    units = by_id(payload["open"])
+    assert units["live-1"]["pulse"] is None
     assert units[JOB_A]["pulse"][-1] == 3
     assert "question" in kinds(payload)
 
 
-async def test_failing_job_events_leave_the_job_with_a_flat_pulse(stores):
+async def test_failing_job_events_leave_the_job_with_no_pulse(stores):
     stores.fill()
     stores.failing = {"job_events"}
 
     payload = await live.summary()
 
-    units = by_id(payload["running"])
-    assert units[JOB_A]["pulse"] == [0] * 12
+    units = by_id(payload["open"])
+    assert units[JOB_A]["pulse"] is None
     assert units["live-1"]["pulse"][-1] == 2
 
 
-async def test_failing_dispatch_steps_leave_the_dispatch_unit_flat_and_the_panel_alone(stores):
+async def test_failing_dispatch_steps_leave_the_dispatch_unit_no_pulse_and_the_panel_alone(stores):
     stores.fill()
     healthy = await live.summary()
     stores.failing = {"dispatch_steps"}
@@ -712,12 +702,10 @@ async def test_failing_dispatch_steps_leave_the_dispatch_unit_flat_and_the_panel
     payload = await live.summary()
 
     assert healthy["degraded"] == []
-    assert by_id(healthy["running"])["plan-x:t1"]["pulse"][-1] == 4
+    assert by_id(healthy["open"])["plan-x:t1"]["pulse"][-1] == 4
     assert payload["degraded"] == ["dispatch_steps"]
-    unit = by_id(payload["running"])["plan-x:t1"]
-    assert unit["pulse"] == [0] * 12
-    assert unit["has_activity_data"] is False
-    units = by_id(payload["running"])
+    units = by_id(payload["open"])
+    assert units["plan-x:t1"]["pulse"] is None
     assert units["live-1"]["pulse"][-1] == 2
     assert units[JOB_A]["pulse"][-1] == 3
     assert kinds(payload) == kinds(healthy)
@@ -726,12 +714,12 @@ async def test_failing_dispatch_steps_leave_the_dispatch_unit_flat_and_the_panel
     assert payload["maps"] == healthy["maps"]
 
 
-async def test_a_healthy_read_leaves_every_unit_but_automations_with_activity_data(stores):
+async def test_a_healthy_read_leaves_every_unit_but_automations_with_a_pulse(stores):
     stores.fill()
 
     payload = await live.summary()
 
-    flags = {u["kind"]: u["has_activity_data"] for u in payload["running"]}
+    flags = {u["kind"]: u["pulse"] is not None for u in payload["open"]}
     assert flags == {"session": True, "job": True, "dispatch": True, "automation": False}
 
 
@@ -739,7 +727,7 @@ async def test_a_healthy_read_leaves_every_unit_but_automations_with_activity_da
     ("source", "kind"),
     [("session_events", "session"), ("job_events", "job"), ("dispatch_steps", "dispatch")],
 )
-async def test_a_failed_pulse_source_leaves_only_the_units_it_feeds_without_activity_data(
+async def test_a_failed_pulse_source_leaves_only_the_units_it_feeds_without_a_pulse(
     stores, source, kind
 ):
     stores.fill()
@@ -747,7 +735,7 @@ async def test_a_failed_pulse_source_leaves_only_the_units_it_feeds_without_acti
 
     payload = await live.summary()
 
-    flags = {u["kind"]: u["has_activity_data"] for u in payload["running"]}
+    flags = {u["kind"]: u["pulse"] is not None for u in payload["open"]}
     assert flags == {
         "session": kind != "session",
         "job": kind != "job",
@@ -757,13 +745,13 @@ async def test_a_failed_pulse_source_leaves_only_the_units_it_feeds_without_acti
 
 
 @pytest.mark.parametrize("source", ["held", "plans", "projects", "automations", "recent_jobs"])
-async def test_a_failure_elsewhere_leaves_activity_data_alone(stores, source):
+async def test_a_failure_elsewhere_leaves_the_pulses_alone(stores, source):
     stores.fill()
     stores.failing = {source}
 
     payload = await live.summary()
 
-    flags = {u["kind"]: u["has_activity_data"] for u in payload["running"]}
+    flags = {u["kind"]: u["pulse"] is not None for u in payload["open"]}
     assert flags["session"] and flags["job"] and flags["dispatch"]
 
 
@@ -832,7 +820,7 @@ async def test_several_failing_sources_are_all_named(stores):
 
     assert sorted(payload["degraded"]) == ["automations", "held", "plans"]
     assert payload["maps"] == []
-    assert "run-1" not in by_id(payload["running"])
+    assert "run-1" not in by_id(payload["open"])
     assert "question" in kinds(payload)
 
 
@@ -844,12 +832,10 @@ async def test_every_source_failing_still_gives_an_empty_payload(stores):
 
     assert sorted(payload["degraded"]) == sorted(s for s in SOURCES if s != "dispatch_steps")
     assert payload["needs_you"] == []
-    assert payload["running"] == []
+    assert payload["open"] == []
     assert payload["projects"] == []
     assert payload["maps"] == []
     assert payload["recent"] == []
-    assert payload["paused_sessions"] == 0
-    assert payload["last_event_at"] is None
     assert datetime.fromisoformat(payload["now"]).tzinfo is not None
 
 
@@ -961,12 +947,12 @@ async def test_an_ended_session_is_named_by_its_card_and_left_out_with_no_name(s
     assert titles == {"carded": "Live board feed", "repo-only": "sazed"}
 
 
-async def test_ended_sessions_do_not_enter_running_or_the_pulse_reads(stores):
+async def test_ended_sessions_do_not_enter_open_or_the_pulse_reads(stores):
     stores.ended_sessions = [ended_session("gone-1", 100)]
 
     payload = await live.summary()
 
-    assert payload["running"] == []
+    assert payload["open"] == []
     assert stores.events_since_calls[0][0] == []
 
 
@@ -1080,7 +1066,7 @@ async def test_one_failing_recent_read_logs_one_warning_naming_recent(stores, ca
     assert len(named) == 1
 
 
-async def test_a_failing_recent_read_does_not_touch_running_or_needs(stores):
+async def test_a_failing_recent_read_does_not_touch_open_or_needs(stores):
     stores.fill()
     healthy = await live.summary()
     stores.failing = set(RECENT_SOURCES)
@@ -1088,11 +1074,11 @@ async def test_a_failing_recent_read_does_not_touch_running_or_needs(stores):
     payload = await live.summary()
 
     assert payload["recent"] == []
-    assert [u["id"] for u in payload["running"]] == [u["id"] for u in healthy["running"]]
+    assert [u["id"] for u in payload["open"]] == [u["id"] for u in healthy["open"]]
     assert kinds(payload) == kinds(healthy)
 
 
-async def test_idle_sessions_are_counted_as_paused_and_leave_running(stores):
+async def test_idle_sessions_are_your_turn_and_not_working(stores):
     stores.command["sessions"] = [
         session("busy-1"),
         session("idle-1", state="idle"),
@@ -1101,39 +1087,11 @@ async def test_idle_sessions_are_counted_as_paused_and_leave_running(stores):
 
     payload = await live.summary()
 
-    assert [u["id"] for u in payload["running"]] == ["busy-1"]
-    assert payload["paused_sessions"] == 2
-
-
-async def test_pulse_end_is_a_25_second_boundary_just_after_now(stores):
-    payload = await live.summary()
-
-    now = datetime.fromisoformat(payload["now"])
-    end = datetime.fromisoformat(payload["pulse_end"])
-    assert end.tzinfo is not None
-    assert end.timestamp() % 25 == 0
-    assert now <= end < now + timedelta(seconds=25)
-
-
-async def test_last_event_at_is_the_newest_event_the_pulses_read(stores):
-    now = clock.now()
-    stores.command["sessions"] = [session("live-1")]
-    stores.command["sessions"][0]["last_heard_at"] = now - timedelta(seconds=300)
-    stores.session_events = [{"session_id": "live-1", "ts": now.timestamp() - 12}]
-
-    payload = await live.summary()
-
-    assert datetime.fromisoformat(payload["last_event_at"]).timestamp() == pytest.approx(
-        now.timestamp() - 12, abs=0.001
-    )
-
-
-async def test_last_event_at_is_null_when_nothing_is_running(stores):
-    stores.ended_sessions = [ended_session("gone-1", 30)]
-
-    payload = await live.summary()
-
-    assert payload["last_event_at"] is None
+    assert {u["id"]: u["state"] for u in payload["open"]} == {
+        "busy-1": "working",
+        "idle-1": "your_turn",
+        "idle-2": "your_turn",
+    }
 
 
 @pytest.fixture
