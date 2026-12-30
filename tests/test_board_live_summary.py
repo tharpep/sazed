@@ -31,6 +31,8 @@ SOURCES = [
     "projects",
     "plans",
     "recent",
+    "open_sessions",
+    "helpers",
 ]
 MID_BUCKET = datetime(2026, 12, 23, 12, 0, 10, tzinfo=UTC)
 RECENT_SOURCES = ["recent_jobs", "recent_runs", "recent_sessions", "recent_dispatch"]
@@ -75,6 +77,8 @@ def session(session_id: str, state: str = "running", question: dict | None = Non
         "card": None,
         "project": None,
         "doing": None,
+        "doing_source": None,
+        "ended_at": None,
         "question": question,
         "started_at": now - timedelta(seconds=90),
         "working_since": now - timedelta(seconds=90),
@@ -194,6 +198,12 @@ class Stores:
         self.ended_sessions: list[dict] = []
         self.finished_dispatch: list[dict] = []
         self.recent_hours: dict[str, int] = {}
+        self.reports: list[dict] = []
+        self.helper_rows: list[dict] = []
+        self.computers: list[dict] = []
+        self.report_hours: list[int] = []
+        self.helper_calls: list[tuple[list[str], float]] = []
+        self.last_event_calls: list[list[uuid.UUID]] = []
 
         def check(name: str) -> None:
             if name in self.failing:
@@ -215,7 +225,16 @@ class Stores:
                 Row(uuid.UUID(j), e["at"])
                 for j, events in self.job_events.items()
                 for e in events
-                if uuid.UUID(j) in job_ids
+                if uuid.UUID(j) in job_ids and e["at"] >= since
+            ]
+
+        async def last_event_times(job_ids):
+            check("last_event_times")
+            self.last_event_calls.append(list(job_ids))
+            return [
+                Row(uuid.UUID(j), max(e["at"] for e in events))
+                for j, events in self.job_events.items()
+                if events and uuid.UUID(j) in job_ids
             ]
 
         async def get_recent_events(job_id, limit):
@@ -276,6 +295,24 @@ class Stores:
             self.recent_hours["dispatch"] = hours
             return self.finished_dispatch
 
+        async def open_reports(hours):
+            check("open_sessions")
+            self.report_hours.append(hours)
+            return self.reports
+
+        async def helpers(session_ids, since):
+            check("helpers")
+            self.helper_calls.append((list(session_ids), since))
+            return self.helper_rows
+
+        async def computers(hours):
+            check("computers")
+            return self.computers
+
+        monkeypatch.setattr(live.sessions, "open_reports", open_reports)
+        monkeypatch.setattr(live.sessions, "helpers", helpers)
+        monkeypatch.setattr(live.sessions, "computers", computers)
+        monkeypatch.setattr(live.jobs, "last_event_times", last_event_times)
         monkeypatch.setattr(clock, "at", MID_BUCKET)
         monkeypatch.setattr(live, "_now", clock.now)
         monkeypatch.setattr(live.command, "summary", command_summary)
@@ -554,7 +591,11 @@ async def test_an_empty_command_summary_still_gives_a_payload(stores):
         "projects",
         "maps",
         "degraded",
+        "computers",
+        "open",
     }
+    assert payload["open"] == []
+    assert payload["computers"] == []
     assert payload["recent"] == []
     assert payload["paused_sessions"] == 0
     assert payload["last_event_at"] is None

@@ -373,7 +373,11 @@ def test_payload_has_exactly_the_documented_keys_and_empty_defaults():
         "projects",
         "maps",
         "degraded",
+        "computers",
+        "open",
     }
+    assert payload["open"] == []
+    assert payload["computers"] == []
     assert iso(payload["now"]) == NOW
     assert iso(payload["pulse_end"]) == NOW
     assert payload["degraded"] == []

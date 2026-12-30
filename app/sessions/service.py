@@ -403,6 +403,15 @@ def _step(e: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def finished(started_ts: float | None, stopped_ts: float | None) -> bool:
+    """A subagent is done once it stopped at or after it last started, whatever came after."""
+    return stopped_ts is not None and (started_ts is None or stopped_ts >= started_ts)
+
+
+def _newest_ts(steps: list[dict[str, Any]], kind: str) -> float | None:
+    return max((e["ts"] for e in steps if e["kind"] == kind), default=None)
+
+
 def agents(events: list[dict[str, Any]], session_state: str) -> list[dict[str, Any]]:
     """The main thread first, then subagents in the order they were first heard. Each holds its
     kept steps (the newest 80), oldest first."""
@@ -417,7 +426,8 @@ def agents(events: list[dict[str, Any]], session_state: str) -> list[dict[str, A
         if agent_id == "":
             state = session_state
         else:
-            state = "done" if steps[-1]["kind"] == "agent_stop" else "running"
+            stopped = finished(_newest_ts(steps, "agent_start"), _newest_ts(steps, "agent_stop"))
+            state = "done" if stopped else "running"
         result.append(
             {
                 "agent_id": agent_id or None,

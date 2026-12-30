@@ -1,4 +1,4 @@
-"""SQL for devices, their presence and the commands sent to them (migrations 047 and 051)."""
+"""SQL for devices: presence, open sessions and sent commands (migrations 047, 051 and 061)."""
 
 import json
 import uuid
@@ -85,6 +85,64 @@ async def set_state(device_id: uuid.UUID, conn_id: uuid.UUID, state: str) -> boo
         state,
     )
     return found is not None
+
+
+_UPSERT_OPEN = """
+    INSERT INTO open_sessions AS o
+        (session_id, device_id, name, status, waiting_for, started_at, since, heard_at, open)
+    VALUES ($1::text, $2, $3, $4::text, $5, $6,
+        CASE WHEN $4::text = 'waiting'
+             AND NOT EXISTS (SELECT 1 FROM agent_sessions a WHERE a.session_id = $1::text)
+             THEN NOW() END,
+        NOW(), TRUE)
+    ON CONFLICT (session_id) DO UPDATE SET
+        device_id = EXCLUDED.device_id,
+        name = COALESCE(EXCLUDED.name, o.name),
+        status = EXCLUDED.status,
+        waiting_for = EXCLUDED.waiting_for,
+        started_at = EXCLUDED.started_at,
+        since = CASE WHEN o.status <> EXCLUDED.status OR NOT o.open THEN NOW() ELSE o.since END,
+        heard_at = NOW(),
+        open = TRUE,
+        closed_at = NULL
+"""
+
+
+async def set_open_sessions(
+    device_id: uuid.UUID, conn_id: uuid.UUID, rows: list[dict[str, Any]]
+) -> bool:
+    """Replace the device's open sessions with `rows`; False when a newer socket owns the device."""
+    rows = sorted(rows, key=lambda r: r["id"])
+    async with get_pool().acquire() as conn, conn.transaction():
+        found = await conn.fetchval(
+            "UPDATE devices SET sessions_at = NOW(), last_seen_at = NOW()"
+            " WHERE id = $1 AND conn_id = $2 RETURNING id",
+            device_id,
+            conn_id,
+        )
+        if found is None:
+            return False
+        await conn.executemany(
+            _UPSERT_OPEN,
+            [
+                (
+                    r["id"],
+                    device_id,
+                    r["name"],
+                    r["status"],
+                    r["waiting_for"],
+                    r["started_at"],
+                )
+                for r in rows
+            ],
+        )
+        await conn.execute(
+            "UPDATE open_sessions SET open = FALSE, closed_at = NOW()"
+            " WHERE device_id = $1 AND open AND session_id <> ALL($2::text[])",
+            device_id,
+            [r["id"] for r in rows],
+        )
+    return True
 
 
 async def release(device_id: uuid.UUID, conn_id: uuid.UUID) -> None:

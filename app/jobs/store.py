@@ -168,6 +168,15 @@ async def event_times_since(job_ids: list[uuid.UUID], since: datetime) -> list[A
     return list(rows)
 
 
+async def last_event_times(job_ids: list[uuid.UUID]) -> list[Any]:
+    """The `(job_id, at)` of each of these jobs' newest event, however old."""
+    rows = await get_pool().fetch(
+        "SELECT job_id, MAX(at) AS at FROM job_events WHERE job_id = ANY($1) GROUP BY job_id",
+        job_ids,
+    )
+    return list(rows)
+
+
 async def count_recent(agent: str) -> int:
     """Capped jobs for this agent in the last 24h, by the same prefixes the policy caps (webhook
     reviews included; the hand-written list here had missed them)."""

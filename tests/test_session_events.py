@@ -517,6 +517,26 @@ def test_no_match_an_unknown_card_and_a_default_branch_link_nothing():
     assert sessions.link(_session(branch="main"), main)["status"] == "none"
 
 
+@pytest.mark.parametrize(
+    ("kinds", "state"),
+    [
+        (["agent_start", "agent_stop", "tool"], "done"),
+        (["agent_stop", "tool"], "done"),
+        (["agent_start", "agent_stop", "agent_start"], "running"),
+    ],
+)
+def test_a_subagent_is_done_from_its_stop_until_it_starts_again(kinds, state):
+    rows = [
+        {"agent_id": "a1", "agent_type": "Explore", "ts": float(n), "seq": 0, "kind": kind,
+         "tool": None, "target": None, "text": "", "error": False}
+        for n, kind in enumerate(kinds, 1)
+    ]  # fmt: skip
+
+    [agent] = sessions.agents(rows, "running")
+
+    assert agent["state"] == state
+
+
 async def test_get_session_shows_an_ambiguous_link_and_its_agents(monkeypatch):
     found = _session(branch="feature/shared")
     rows = [

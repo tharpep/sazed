@@ -6,7 +6,7 @@ import json
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -20,9 +20,15 @@ MAX_FRAME_BYTES = 16 * 1024
 TEXT_MAX = 40
 ACTIONS_MAX = 64
 ACTION_MAX = 64
+SESSIONS_MAX = 60
+SESSION_ID_MAX = 64
+SESSION_NAME_MAX = 200
+WAITING_FOR_MAX = 60
+STARTED_MS_MAX = 4_102_444_800_000
 
 Kind = Literal["desktop", "laptop", "phone", "display", "console"]
 STATES = frozenset({"active", "idle", "locked"})
+SESSION_STATUSES = ("busy", "waiting", "idle")
 
 CLOSE_UNSUPPORTED = 1003
 CLOSE_TOO_BIG = 1009
@@ -143,11 +149,57 @@ def frame_state(frame: dict[str, Any]) -> str | None:
     return state if frame.get("type") == "state" and state in STATES else None
 
 
+def _storable(value: str) -> str:
+    """`value` without what Postgres text cannot hold: NUL and lone surrogates."""
+    return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
+def _words(value: Any, limit: int) -> str | None:
+    return _storable(value).strip()[:limit] or None if isinstance(value, str) else None
+
+
+def _started(value: Any) -> datetime | None:
+    """The moment `value` names in epoch milliseconds, or None when it names none."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return datetime.fromtimestamp(value / 1000, UTC) if 0 <= value < STARTED_MS_MAX else None
+
+
+def frame_sessions(frame: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The open sessions of a `sessions` frame, bad entries left out, or None when it is not one."""
+    entries = frame.get("sessions")
+    if frame.get("type") != "sessions" or not isinstance(entries, list):
+        return None
+    rows: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        session_id, status = entry.get("id"), entry.get("status")
+        if not isinstance(session_id, str) or not 0 < len(session_id) <= SESSION_ID_MAX:
+            continue
+        if status not in SESSION_STATUSES or session_id != _storable(session_id):
+            continue
+        waiting_for = entry.get("waiting_for") if status == "waiting" else None
+        rows.setdefault(
+            session_id,
+            {
+                "id": session_id,
+                "name": _words(entry.get("name"), SESSION_NAME_MAX),
+                "status": status,
+                "waiting_for": _words(waiting_for, WAITING_FOR_MAX),
+                "started_at": _started(entry.get("started_at")),
+            },
+        )
+    return list(rows.values())[:SESSIONS_MAX]
+
+
 async def record(device_id: uuid.UUID, conn_id: uuid.UUID, frame: dict[str, Any]) -> bool:
     """Store what a frame says; False when a newer socket owns the device."""
     state = frame_state(frame)
     if state is not None:
         return await store.set_state(device_id, conn_id, state)
+    if (rows := frame_sessions(frame)) is not None:
+        return await store.set_open_sessions(device_id, conn_id, rows)
     if not await store.touch(device_id, conn_id):
         return False
     if (result := frame_result(frame)) is not None:
