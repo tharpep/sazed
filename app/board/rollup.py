@@ -98,7 +98,7 @@ def workstreams(
     return result
 
 
-def _current(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+def current_step(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
     for wanted in (_NEEDS_ME, _IN_FLIGHT, _NEXT, _BLOCKED):
         found = next((w for w in steps if w["status"] == wanted), None)
         if found:
@@ -122,7 +122,7 @@ def headline(project: dict[str, Any], steps: list[dict[str, Any]]) -> str:
         return "No workstreams yet."
     done = sum(w["state"] == "done" for w in steps)
     live = [w for w in steps if w["state"] != "dropped"]
-    current = _current(steps)
+    current = current_step(steps)
     lead = f"{current['title']} {_PHRASE[current['status']]}. " if current else ""
     return f"{lead}{done} of {len(live)} workstreams done."
 
@@ -171,7 +171,7 @@ def project(
             ("total", "total"),
         )
     }
-    current = _current(steps)
+    current = current_step(steps)
     last_activity_at = max(
         [row["created_at"], *card_moves, *([plan_saved_at] if plan_saved_at else [])]
     )

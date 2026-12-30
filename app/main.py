@@ -15,6 +15,7 @@ from app.activity import live as activity_live
 from app.activity import public_map
 from app.agent import idle_sessions
 from app.automations import runner as automation_runner
+from app.board import comment_answers
 from app.board import names as card_names
 from app.buzzes import morning as buzz_morning
 from app.config import settings
@@ -117,7 +118,9 @@ async def lifespan(app: FastAPI):
     await public_map.start()
     await device_live.start()
     await card_names.start()
+    await comment_answers.start()
     yield
+    await comment_answers.stop()
     await card_names.stop()
     await device_live.stop()
     await public_map.stop()
