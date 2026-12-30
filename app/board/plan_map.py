@@ -6,6 +6,8 @@ import re
 import uuid
 from typing import Any
 
+from app.board import names
+
 MAX_LANES = 8
 MAX_STOPS = 80
 MAX_EDGES = 120
@@ -297,7 +299,10 @@ def _read(stop: dict[str, Any], cards: list[dict[str, Any]], clean: bool) -> dic
     """One stop's status from the cards behind its links."""
     hand = stop.get("status")
     zero = {"done": 0, "total": 0}
-    shown = [{"id": c["id"], "title": c["title"], "stage": c["stage"]} for c in cards]
+    shown = [
+        {"id": c["id"], "title": c["title"], "stage": c["stage"]} | names.ref_short(c)
+        for c in cards
+    ]
     if not stop.get("links"):
         return {"status": hand or "planned", "progress": zero, "by_hand": True, "cards": []}
     if not cards:

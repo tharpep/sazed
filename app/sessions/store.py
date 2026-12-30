@@ -187,14 +187,20 @@ async def ended_since(hours: int) -> list[dict[str, Any]]:
     rows = await get_pool().fetch(
         """
         SELECT a.session_id, a.repo, a.branch, a.ended_at,
-               COALESCE(named.title, matched.title) AS card_title
+               COALESCE(named.title, matched.title) AS card_title,
+               CASE WHEN named.id IS NULL THEN matched.short
+                    WHEN named.short_for = named.title THEN named.short END AS card_short
         FROM agent_sessions a
         LEFT JOIN backlog_items named ON named.id = a.card_id
         LEFT JOIN LATERAL (
             SELECT CASE WHEN COUNT(*) FILTER (WHERE b.open) = 1
                         THEN MIN(b.title) FILTER (WHERE b.open)
-                        WHEN COUNT(*) = 1 THEN MIN(b.title) END AS title
+                        WHEN COUNT(*) = 1 THEN MIN(b.title) END AS title,
+                   CASE WHEN COUNT(*) FILTER (WHERE b.open) = 1
+                        THEN MIN(b.short) FILTER (WHERE b.open)
+                        WHEN COUNT(*) = 1 THEN MIN(b.short) END AS short
             FROM (SELECT title, session_branch,
+                         CASE WHEN short_for = title THEN short END AS short,
                          status NOT IN ('done', 'dismissed', 'stale', 'parked') AS open
                   FROM backlog_items) b
             WHERE a.card_id IS NULL AND b.session_branch = a.branch AND a.branch <> ALL($2::text[])

@@ -884,6 +884,20 @@ async def test_every_recent_source_is_read_for_the_last_24_hours(stores):
     assert stores.recent_hours == {"jobs": 24, "runs": 24, "sessions": 24, "dispatch": 24}
 
 
+async def test_a_cards_name_reaches_its_running_and_its_finished_session(stores):
+    card = {"id": "item:invented", "title": "Upload queue", "stage": "doing"}
+    running = session("sess-named") | {"card": card | {"short": "Photos are backed up"}}
+    stores.command = stores.command | {"sessions": [running]}
+    stores.ended_sessions = [
+        ended_session("sess-done", 100, card_title="Lease fix") | {"card_short": "Network is back"}
+    ]
+
+    payload = await live.summary()
+
+    assert by_id(payload["running"])["sess-named"]["short"] == "Photos are backed up"
+    assert recent_by_id(payload)["sess-done"]["short"] == "Network is back"
+
+
 async def test_finished_jobs_become_recent_entries_with_their_outcome(stores):
     ids = [str(uuid.uuid4()) for _ in range(3)]
     stores.finished_jobs = [

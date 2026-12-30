@@ -15,12 +15,21 @@ logger = logging.getLogger(__name__)
 
 _client: anthropic.AsyncAnthropic | None = None
 
-# Recognized `purpose` values for log_llm_call / schedule_llm_log — free-form strings,
-# not an enum, but every call site should use one of these so `GET /audit/metrics`'s
-# by_purpose rollup doesn't fragment on a typo. Update this list when adding a call site.
-# chat | synthesis | confirm | title | context_compress | facts | summary
-# | kb_summary | procedure | think | note_file
-
+LLM_PURPOSES = (
+    "chat",
+    "synthesis",
+    "confirm",
+    "title",
+    "context_compress",
+    "facts",
+    "summary",
+    "kb_summary",
+    "procedure",
+    "reflection",
+    "think",
+    "note_file",
+    "card_name",
+)
 
 # Tools and the system prompt are identical across a session's messages, which can be minutes
 # apart on a phone, so they take the 1h cache. The moving message-tail breakpoint stays at the

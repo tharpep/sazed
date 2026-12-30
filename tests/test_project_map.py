@@ -752,10 +752,12 @@ def test_a_listed_card_carries_its_title_stage_date_and_step():
     cards = [card(1, ws=1), card(2, "done", ws=2, done_at=day(11, 18))]
     out = build(cards=cards, streams=[ws(1), ws(2, "done")])
     found = listed(out)
-    assert set(found[cid(1)]) == {"id", "title", "stage", "status", "done_at", "part", "step"}
+    keys = {"id", "title", "short", "stage", "status", "done_at", "part", "step"}
+    assert set(found[cid(1)]) == keys
     assert found[cid(1)] == {
         "id": cid(1),
         "title": "Card 1",
+        "short": None,
         "stage": "next",
         "status": "next",
         "done_at": None,

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.backlog import store as backlog
-from app.board import actions, events, prs, stages, store
+from app.board import actions, events, names, prs, stages, store
 from app.board.about import about
 from app.config import settings
 from app.jobs import store as jobs
@@ -111,6 +111,7 @@ def _item_card(
         "kind": "item",
         "source": "backlog",
         "title": item["title"],
+        "short": names.shown(item),
         "stage": stage,
         "next": next_step,
         "updated_at": updated,
@@ -143,6 +144,7 @@ def _job_card(job: dict[str, Any], snaps: dict[prs.Key, dict[str, Any]]) -> dict
         "kind": "job",
         "source": "jobs",
         "title": job["title"],
+        "short": None,
         "stage": stage,
         "next": next_step,
         "updated_at": updated,

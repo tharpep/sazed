@@ -79,6 +79,17 @@ def test_a_session_only_the_computer_reports_has_no_hook_fields():
     }
 
 
+def test_a_row_titled_by_its_card_carries_the_cards_name():
+    card = {"id": "item:invented", "title": "Upload queue", "stage": "doing"}
+    hooked = [hooks(card=card | {"short": "Photos are backed up"})]
+
+    by_card = one(sessions=hooked)
+    by_report = one(sessions=hooked, reports=[report()])
+
+    assert (by_card["title"], by_card["short"]) == ("Upload queue", "Photos are backed up")
+    assert by_report["title"] == "Trail map runner setup" and "short" not in by_report
+
+
 BY_REPORT = ("needs_you", "PC")
 BY_HOOKS = ("working", None)
 

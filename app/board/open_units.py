@@ -6,6 +6,7 @@ from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from app.board import names
 from app.sessions import service as sessions
 
 PULSE_BUCKETS = 12
@@ -67,11 +68,20 @@ def session_name(repo: str | None, branch: str | None) -> str:
     return f"{repo or ''} {branch or ''}".strip()
 
 
+def _open_card(view: dict[str, Any]) -> dict[str, Any] | None:
+    return view["card"] if view["card"] and view["card"]["stage"] != "done" else None
+
+
+def _card_short(name: str | None, view: dict[str, Any] | None) -> dict[str, str]:
+    """`short` for a session row, only when its card's title is what titles it."""
+    return {} if name or view is None else names.ref_short(_open_card(view))
+
+
 def session_title(name: str | None, view: dict[str, Any] | None) -> str | None:
     """The reported name, else the open card's title, else repo and branch; None with none."""
     if name or view is None:
         return name or None
-    card = view["card"] if view["card"] and view["card"]["stage"] != "done" else None
+    card = _open_card(view)
     return card["title"] if card else session_name(view["repo"], view["branch"]) or None
 
 
@@ -213,10 +223,11 @@ def _session_row(
         asks = asked or (WAITING_ASKS.get(report["waiting_for"]) if by_report else None)
 
     no_pulse = state == "your_turn" or view is None or "session_events" in failed
-    return {
+    name = report and report["name"]
+    return _card_short(name, view) | {
         "kind": "session",
         "id": session_id,
-        "title": session_title(report and report["name"], view) or "New session",
+        "title": session_title(name, view) or "New session",
         "state": state,
         "since": since,
         "doing": _doing(view),
@@ -317,6 +328,7 @@ def recent(
             report = reported.get(row["id"])
             if report and report["name"]:
                 row = {**row, "title": report["name"]}
+                row.pop("short", None)
         kept.append(row)
     held = {row["id"] for row in kept if row["kind"] == "session"}
     for session_id, report in reported.items():
@@ -325,9 +337,11 @@ def recent(
         ended_at = ended.get(session_id)
         if report["open"] and not _ended(report, ended_at):
             continue
-        if title := session_title(report["name"], views.get(session_id)):
+        view = views.get(session_id)
+        if title := session_title(report["name"], view):
             kept.append(
-                {
+                _card_short(report["name"], view)
+                | {
                     "kind": "session",
                     "id": session_id,
                     "title": title,
