@@ -473,6 +473,19 @@ async def test_the_list_counts_the_cards_that_changed_since_the_last_look(world,
     assert datetime.fromisoformat(found["since"]) == world.now - 2 * DAY
 
 
+@pytest.mark.parametrize("drawn", [{}, {"parts": ["place"]}], ids=["no_map", "map"])
+async def test_the_list_counts_the_cards_the_road_borrows(world, http, drawn):
+    orchard = world.project("orchard")
+    garden = world.project("garden", road="garden-road", **drawn)
+    lent = world.card_as("done", "lent", orchard)
+    own = world.card_as("needs_me", "own", garden)
+    world.card_as("done", "elsewhere", orchard)
+    world.road("garden-road", stop("dig", lent, own), stop("gate", lent))
+    world.was(a_page(), "garden")
+    assert (await listed(http))["garden"]["count"] == 2
+    assert sorted((await world.moved())["cards"]) == sorted([lent, own])
+
+
 async def test_the_list_counts_against_seen_and_not_before(world, step, http):
     world.card_as("needs_me", "merge", step)
     world.was(a_page(), seen=await world.page())
