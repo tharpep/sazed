@@ -262,7 +262,7 @@ class Stores:
                 self.reads_finished_at = clock.now().timestamp()
             return self.confirmations
 
-        async def list_projects():
+        async def list_projects(with_lines=True):
             check("projects")
             return self.projects
 
