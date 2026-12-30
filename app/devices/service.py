@@ -146,7 +146,8 @@ def parse_hello(frame: dict[str, Any]) -> Hello | None:
 
 def frame_state(frame: dict[str, Any]) -> str | None:
     state = frame.get("state")
-    return state if frame.get("type") == "state" and state in STATES else None
+    known = isinstance(state, str) and state in STATES
+    return state if frame.get("type") == "state" and known else None
 
 
 def _storable(value: str) -> str:

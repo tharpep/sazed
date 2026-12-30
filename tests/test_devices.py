@@ -373,13 +373,15 @@ def test_no_hello_in_time_closes_4400(client, fake, monkeypatch):
         assert _closed_with(ws) == 4400
 
 
-def test_state_frame_is_stored_and_a_bad_one_ignored(client, fake):
+@pytest.mark.parametrize("bad", ["asleep", None, 3, ["locked"], {"locked": True}])
+def test_state_frame_is_stored_and_a_bad_one_ignored(client, fake, bad):
     row = fake.add()
     with client.websocket_connect("/devices/socket", headers=_auth(row)) as ws:
         ws.send_json(HELLO)
         ws.receive_json()
+        ws.send_json({"type": "state", "state": bad})
         ws.send_json({"type": "state", "state": "locked"})
-        ws.send_json({"type": "state", "state": "asleep"})
+        ws.send_json({"type": "state", "state": bad})
         ws.send_json({"type": "mystery"})
         ws.send_json({"type": "pong"})
     assert fake.rows[row["id"]]["state"] == "locked"
