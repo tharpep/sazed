@@ -446,9 +446,22 @@ def test_a_card_is_moving_up_to_exactly_two_days(ago, act, state, group):
         assert out["half"] is None
 
 
+def test_a_running_session_keeps_a_card_moving_however_long_since_it_changed():
+    out = of(begun(session=("running", timedelta(minutes=1))), card("later"))
+    is_next(out, "ask", "later")
+    assert (out["half"]["state"], out["half"]["moving"], out["group"]) == ("moving", 1, "moving")
+
+
 @pytest.mark.parametrize("status", ["idle", "ended", "not_heard_from"])
-def test_a_session_that_is_not_working_does_not_keep_a_card_moving(status):
+def test_a_session_that_is_not_running_does_not_keep_a_card_moving(status):
     is_next(of(begun(session=(status, HOUR))), "resume", "begun")
+
+
+@pytest.mark.parametrize("still", [failing, in_review, draft, begun])
+def test_an_unfinished_card_that_stopped_is_never_closed_while_another_moves(still):
+    out = of(still(), fresh())
+    assert (out["next"]["act"], out["next"]["card_id"]) == ("wait", None)
+    assert out["half"]["count"] == 2
 
 
 def finished(key, days, **kw):
@@ -545,6 +558,27 @@ def test_the_others_waiting_for_pryce_show_as_yours():
     out = of(merge("a", rank=1), merge("b", rank=2))["half"]
     assert (out["count"], out["card_id"], out["moving"]) == (1, cid("b"), 0)
     assert out["state"] == "yours"
+
+
+def test_half_done_with_one_waiting_and_one_stopped_is_yours():
+    out = of(merge("a", rank=1), merge("b", rank=2), begun("c"))["half"]
+    assert (out["card_id"], out["count"], out["moving"], out["state"]) == (cid("b"), 2, 0, "yours")
+
+
+def test_half_done_with_anything_moving_is_moving_even_when_one_waits_first():
+    out = of(merge("a", rank=1), merge("b", rank=2), fresh("c"))["half"]
+    assert (out["card_id"], out["moving"], out["state"]) == (cid("b"), 1, "moving")
+
+
+@pytest.mark.parametrize("short", [None, "A shorter name"])
+def test_a_hand_steps_card_reads_the_same_on_every_line(short):
+    def hand(key, stage="next", **kw):
+        return card(key, stage, title="Hand steps", short=short, **kw)
+
+    said = "Things only you can do"
+    out = of(hand("done", "done", done=DAY), hand("next"))
+    assert (out["landed"]["text"], out["next"]["text"]) == (said, said)
+    assert of(merge(rank=1), hand("started", "doing"))["half"]["text"] == said
 
 
 def test_half_done_counts_what_is_started_and_how_much_of_it_moves():
@@ -757,7 +791,13 @@ class CountingPool:
                     "latest_update_at": None,
                     "updated_at": then,
                     "created_at": then,
-                    "map": json.dumps({"parts": [], "links": [], "road": road}),
+                    "map": json.dumps(
+                        {
+                            "parts": [{"id": "place", "name": "Places", "what": "Where"}],
+                            "links": [],
+                            "road": road,
+                        }
+                    ),
                     "map_version": 1,
                     "map_saved_at": then,
                 }
