@@ -348,8 +348,9 @@ def project(slug, title, steps, *, tier="active"):
     }
 
 
-def saved_plan(slug, saved_ago, *, state="active"):
+def saved_plan(slug, saved_ago, *, state="active", has_map=True):
     return {
+        "has_map": has_map,
         "id": f"id-{slug}",
         "slug": slug,
         "title": slug.replace("-", " ").title(),
@@ -1251,6 +1252,13 @@ def test_plans_that_are_not_active_are_not_maps():
     )
 
     assert [m["slug"] for m in payload["maps"]] == ["live"]
+
+
+def test_plans_without_a_map_are_left_out_before_the_cap():
+    text_only = [saved_plan(f"text-{n}", n, has_map=False) for n in range(6)]
+    payload = assemble(plans=[*text_only, saved_plan("drawn", 9000)])
+
+    assert [m["slug"] for m in payload["maps"]] == ["drawn"]
 
 
 def test_assemble_names_the_boundary_its_pulses_end_at():

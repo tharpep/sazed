@@ -402,6 +402,7 @@ async def test_a_patch_is_not_plan_activity_for_the_stale_clock_or_the_projects_
     await _card(db, plan_id=pid, plan_section="step-1", plan_version=1, updated_at=now)
 
     before = await plans.get_plan(SLUG)
+    assert before["has_map"] is False
     tier_before = (await projects.get_project("clock"))["tier"]
     assert (before["stale"], before["last_saved_at"]) == (True, saved)
     assert tier_before == "parked"
@@ -417,6 +418,7 @@ async def test_a_patch_is_not_plan_activity_for_the_stale_clock_or_the_projects_
     assert (project["tier"], project["last_activity_at"]) == ("parked", saved)
     [listed] = await plans.list_plans("clock")
     assert listed["last_saved_at"] == saved
+    assert listed["has_map"] is True
 
 
 async def test_a_body_save_after_a_patch_is_activity_again(db):

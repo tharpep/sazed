@@ -19,7 +19,11 @@ class PlanError(ValueError):
 
 _SELECT = """
     SELECT p.*, pr.slug AS project_slug, pr.title AS project_title,
-           v.author AS last_author, v.reason AS last_reason, v.created_at AS last_saved_at
+           v.author AS last_author, v.reason AS last_reason, v.created_at AS last_saved_at,
+           EXISTS (
+               SELECT 1 FROM plan_versions
+               WHERE plan_id = p.id AND version = p.current_version AND map IS NOT NULL
+           ) AS has_map
     FROM plans p
     LEFT JOIN projects pr ON pr.id = p.project_id
     LEFT JOIN LATERAL (
@@ -48,6 +52,7 @@ def _summary(row: dict[str, Any], cards: list[dict[str, Any]]) -> dict[str, Any]
         "last_author": row["last_author"],
         "last_reason": row["last_reason"],
         "last_saved_at": saved,
+        "has_map": row["has_map"],
         "cards_total": len(mine),
         "cards_done": sum(c["stage"] == "done" for c in mine),
         "cards_moved_since": len(moved),
