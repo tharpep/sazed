@@ -163,7 +163,12 @@ def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _time(value: Any) -> datetime | None:
+def failed_runs(found: dict[str, Any]) -> list[str]:
+    """The names of the finished runs in `checks` that did not pass."""
+    return [r["name"] for r in found["runs"] if r["conclusion"] not in (None, *_PASSED)]
+
+
+def parse_time(value: Any) -> datetime | None:
     try:
         return datetime.fromisoformat(value) if isinstance(value, str) else None
     except ValueError:
@@ -191,7 +196,7 @@ def snapshot(
     return {
         "state": state(pr),
         "head_sha": head_sha(pr),
-        "merged_at": _time(pr.get("merged_at")),
+        "merged_at": parse_time(pr.get("merged_at")),
         "additions": _int(pr.get("additions")),
         "deletions": _int(pr.get("deletions")),
         "checks": pr_checks,

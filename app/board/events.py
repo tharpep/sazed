@@ -6,6 +6,7 @@ a card can say who approved its plan, who started it, and whether its plan secti
 
 import json
 import uuid
+from datetime import datetime
 from typing import Any
 
 import asyncpg
@@ -25,7 +26,17 @@ KINDS = (
     "start_withdrawn",
     "pr_linked",
     "pr_link_ambiguous",
+    "merged_here",
+    "merge_refused",
+    "went_live",
+    "not_live",
+    "no_deploy",
+    "undo_opened",
+    "undoes",
 )
+
+LIVE_WORDS = ("went_live", "not_live", "no_deploy")
+MERGE_KINDS = ("merged_here", *LIVE_WORDS, "undo_opened", "undoes")
 
 # Sazed's own writes from a GitHub event. ACTOR cannot match it, so no API caller can claim it
 # (pinned by test_the_server_actor_is_barred_from_the_api).
@@ -223,15 +234,69 @@ async def history(item_id: uuid.UUID) -> list[dict[str, Any]]:
         "SELECT at, kind, actor, detail FROM card_events WHERE item_id = $1 ORDER BY at, id",
         item_id,
     )
-    out = []
-    for r in rows:
-        detail = r["detail"]
-        out.append(
-            {
-                "at": r["at"],
-                "kind": r["kind"],
-                "actor": r["actor"],
-                "detail": json.loads(detail) if isinstance(detail, str) else (detail or {}),
-            }
+    return [
+        {"at": r["at"], "kind": r["kind"], "actor": r["actor"], "detail": _detail(r)} for r in rows
+    ]
+
+
+def _detail(row: Any) -> dict[str, Any]:
+    detail = row["detail"]
+    return json.loads(detail) if isinstance(detail, str) else (detail or {})
+
+
+async def merge_rows(
+    *, item_ids: list[uuid.UUID] | None = None, since: datetime | None = None
+) -> list[dict[str, Any]]:
+    """The merge events of these cards, or of every card since then, oldest first."""
+    rows = await get_pool().fetch(
+        "SELECT item_id, at, kind, detail FROM card_events WHERE kind = ANY($1::text[]) "
+        "AND ($2::uuid[] IS NULL OR item_id = ANY($2)) "
+        "AND ($3::timestamptz IS NULL OR at > $3) ORDER BY at, id",
+        list(MERGE_KINDS),
+        item_ids,
+        since,
+    )
+    return [
+        {"item_id": r["item_id"], "at": r["at"], "kind": r["kind"], "detail": _detail(r)}
+        for r in rows
+    ]
+
+
+def latest_of(rows: list[dict[str, Any]], repo: str, number: int) -> dict[str, dict[str, Any]]:
+    """The newest row of each kind about this pull request."""
+    return {
+        r["kind"]: r
+        for r in rows
+        if str(r["detail"].get("repo") or "").lower() == repo.lower()
+        and str(r["detail"].get("number")) == str(number)
+    }
+
+
+async def record_once(item_id: uuid.UUID, kind: str, actor: str, detail: dict[str, Any]) -> None:
+    """One row per card, kind and pull request, however many reads see the same thing."""
+    async with get_pool().acquire() as conn, conn.transaction():
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"{kind}:{item_id}"
         )
-    return out
+        seen = await conn.fetchval(
+            "SELECT 1 FROM card_events WHERE item_id = $1 AND kind = $2 "
+            "AND lower(detail->>'repo') = lower($3) AND detail->>'number' = $4",
+            item_id,
+            kind,
+            detail["repo"],
+            str(detail["number"]),
+        )
+        if not seen:
+            await record(conn, item_id, kind, actor, detail)
+
+
+async def is_undo(repo: str, number: int) -> bool:
+    """Whether this pull request was opened to take another one back."""
+    return bool(
+        await get_pool().fetchval(
+            "SELECT 1 FROM card_events WHERE kind = 'undoes' "
+            "AND lower(detail->>'repo') = lower($1) AND detail->>'number' = $2",
+            repo,
+            str(number),
+        )
+    )

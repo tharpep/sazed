@@ -5,6 +5,8 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any
 
+from app.board import merge_view
+
 WAITING = ("merge", "answer", "hand", "say")
 HAND_NAME = "Things only you can do"
 
@@ -25,8 +27,30 @@ def _mergeable(card: Mapping[str, Any]) -> bool:
     )
 
 
+def look(card: Mapping[str, Any]) -> list[str]:
+    """The merge view's warning codes, from what the snapshot knows."""
+    if card.get("not_live"):
+        return ["not_live"]
+    pr = card.get("pr") or {}
+    if pr.get("fetched_at") is None:
+        return []
+    flags = pr.get("flags") or []
+    return merge_view.warnings(
+        {
+            "checks": pr.get("checks"),
+            "review": pr.get("review"),
+            "additions": pr.get("additions"),
+            "mergeable": False if "conflict" in flags else None,
+            "protected": "protected" in flags,
+            "undoes": "undo" in flags,
+        }
+    )
+
+
 def kind(card: Mapping[str, Any]) -> str | None:
     """How one board card waits; "plan" is quieter than the rest, which are `WAITING`."""
+    if card["stage"] == "done" and card.get("not_live"):
+        return "merge"
     if card["stage"] in ("done", "inbox"):
         return None
     if card["stage"] == "needs_me":
@@ -61,7 +85,14 @@ def _entry(wait: str, title: str, since: datetime | None = None, **fields: Any) 
         "short": None,
         "text": None,
         "since": since,
+        "look": [],
+        "by_hand": False,
     } | fields
+
+
+def _merge_look(card: Mapping[str, Any]) -> dict[str, Any]:
+    flags = (card.get("pr") or {}).get("flags") or []
+    return {"look": look(card), "by_hand": "by_hand" in flags}
 
 
 def _order(entry: dict[str, Any]) -> tuple[bool, bool, float]:
@@ -88,6 +119,7 @@ def listed(
             step=step_of.get(card["id"]),
             part=part_of.get(card["id"]),
             short=HAND_NAME if wait == "hand" else card.get("short"),
+            **(_merge_look(card) if wait == "merge" else {}),
         )
         for card in cards
         if (wait := kind(card))
