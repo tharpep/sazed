@@ -6,7 +6,7 @@ import pytest
 
 from tests.waits_world import DAY, HOUR, World, stop
 
-KEYS = {"kind", "card_id", "step", "part", "title", "short", "text", "since"}
+KEYS = {"kind", "card_id", "step", "part", "title", "short", "text", "since", "look", "by_hand"}
 
 
 @pytest.fixture
@@ -290,6 +290,8 @@ def a_say(sid: str, text: str) -> dict:
         "short": None,
         "text": text,
         "since": None,
+        "look": [],
+        "by_hand": False,
     }
 
 
@@ -397,3 +399,88 @@ async def test_a_plan_alone_does_not_put_the_project_under_you(world):
     project = await world.one("garden")
     assert brief(project["waits"]) == [("plan", card)]
     assert project["lines"]["group"] != "you"
+
+
+def test_a_done_card_that_did_not_go_live_waits_as_a_merge():
+    assert kind("done", not_live=True) == "merge"
+    assert kind("done", not_live=False) is None
+    assert kind("inbox", not_live=False) is None
+
+
+def snapshot(world: World) -> dict:
+    [found] = world.snaps.values()
+    return found
+
+
+def flagged(*flags: str, checks: str = "passing", **fields):
+    def change(snap: dict) -> None:
+        snap.update(fields)
+        snap["checks"] = snap["checks"] | {"state": checks, "flags": list(flags)}
+
+    return change
+
+
+@pytest.mark.parametrize(
+    "verdict, change, look, by_hand",
+    [
+        ("approve", flagged(), [], False),
+        ("approve_with_nits", flagged(additions=1999), [], False),
+        (None, flagged(), ["unreviewed"], False),
+        ("approve", flagged("conflict"), ["conflict"], False),
+        ("approve", flagged("protected"), ["protected"], False),
+        ("approve", flagged(additions=2000), ["large"], False),
+        (None, flagged("undo"), ["undo"], False),
+        ("approve", flagged("by_hand"), [], True),
+        (
+            None,
+            flagged("by_hand", "protected", "conflict", additions=4775),
+            ["conflict", "protected", "unreviewed", "large"],
+            True,
+        ),
+    ],
+    ids=[
+        "clean",
+        "nits",
+        "unreviewed",
+        "conflict",
+        "protected",
+        "large",
+        "undo",
+        "by_hand",
+        "together",
+    ],
+)
+async def test_a_merge_wait_says_what_to_look_at_from_the_last_snapshot(
+    world, verdict, change, look, by_hand
+):
+    world.merge("merge", world.project("garden"), verdict=verdict)
+    change(snapshot(world))
+    for found in await world.everywhere("garden"):
+        [entry] = found
+        assert (entry["kind"], entry["look"], entry["by_hand"]) == ("merge", look, by_hand)
+
+
+async def test_a_snapshot_taken_before_there_were_flags_still_reads(world):
+    world.merge("merge", world.project("garden"), verdict="approve")
+    assert "flags" not in snapshot(world)["checks"]
+    for found in await world.everywhere("garden"):
+        [entry] = found
+        assert (entry["look"], entry["by_hand"]) == ([], False)
+
+
+async def test_only_a_merge_wait_has_anything_to_look_at(world):
+    cards = four_cards(world, world.project("garden"))
+    for found in await world.everywhere("garden"):
+        others = [e for e in found if e["card_id"] != cards["merge"]]
+        assert len(others) == 3
+        assert all((e["look"], e["by_hand"]) == ([], False) for e in others)
+
+
+async def test_cards_say_whether_they_open_the_merge_view_and_whether_they_went_live(world):
+    from app.board import service
+
+    merge = world.merge("merge", world.project("garden"))
+    bare = world.card("ready")
+    found = {c["id"]: c for c in await service.cards(all_done=True)}
+    assert (found[merge]["merges"], found[merge]["not_live"]) == (True, False)
+    assert (found[bare]["merges"], found[bare]["not_live"]) == (False, False)

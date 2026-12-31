@@ -95,6 +95,15 @@ async def test_cards_on_no_project_are_kept_by_the_same_rules(world):
     check_every_kind(world, rows, cards, None)
 
 
+@pytest.mark.parametrize("project", ["garden", None], ids=["on_a_project", "on_none"])
+async def test_a_merge_row_says_what_to_look_at_and_whether_you_deploy(world, project):
+    world.merge("merge", project and world.project(project))
+    [snap] = world.snaps.values()
+    snap["checks"] = snap["checks"] | {"flags": ["by_hand", "protected"]}
+    merge = by_act((await feed())["needs_you"])["merge"]
+    assert (merge["look"], merge["by_hand"]) == (["protected", "unreviewed"], True)
+
+
 async def test_a_job_card_waiting_for_approval_is_an_answer_on_no_project(world):
     card = world.loose_job("tidy", ago=3 * HOUR)
     [row] = (await feed())["needs_you"]

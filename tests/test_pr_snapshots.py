@@ -694,3 +694,93 @@ def test_a_padded_review_section_parses_quickly():
     assert prs.body_review("## Review\n" + " " * 65000 + "x") is None
     assert prs.body_review("## Review\nVerdict: approve" + " " * 65000)["verdict"] == "approve"
     assert time.monotonic() - start < 1
+
+
+@pytest.fixture
+def garden(monkeypatch):
+    from tests.merge_world import Garden
+
+    return Garden(monkeypatch)
+
+
+async def _flags(garden, card) -> list[str]:
+    key = (garden.repo, card.number)
+    ref = {"repo": garden.repo, "number": card.number, "known": "open"}
+    assert await ci_watch._snapshot(ref, garden.snaps.get(key))
+    return garden.snaps[key]["checks"]["flags"]
+
+
+@pytest.mark.parametrize(
+    "pull, flags",
+    [
+        ({}, []),
+        ({"mergeable": None}, []),
+        ({"mergeable": False}, ["conflict"]),
+        ({"body": "## Summary\n- x\n\nKind: protected\n"}, ["protected"]),
+    ],
+    ids=["clean", "mergeable_unknown", "conflict", "protected"],
+)
+async def test_the_snapshot_keeps_what_holds_a_pull_request_back(garden, pull, flags):
+    assert await _flags(garden, garden.ready(**pull)) == flags
+
+
+async def test_flags_are_fresh_at_every_snapshot_even_when_checks_are_reused(garden):
+    card = garden.ready(mergeable=False)
+    assert await _flags(garden, card) == ["conflict"]
+    garden.pull(card).update(mergeable=True, body="Kind: protected\n")
+    assert await _flags(garden, card) == ["protected"]
+    garden.pull(card)["body"] = "Kind: fix\n"
+    assert await _flags(garden, card) == []
+    assert len(garden.gateway.made("GET", "/ci")) == 1
+
+
+async def test_by_hand_is_asked_once_an_hour_for_a_repo(garden):
+    garden.gateway.deploy |= {"by_itself": False, "minutes": None}
+    first, second = garden.ready("one"), garden.ready("two")
+    assert await _flags(garden, first) == ["by_hand"]
+    assert await _flags(garden, second) == ["by_hand"]
+    assert await _flags(garden, first) == ["by_hand"]
+    assert len(garden.gateway.asked_deploys) == 1
+
+
+async def test_a_gateway_that_cannot_say_how_a_repo_deploys_still_gives_a_snapshot(garden):
+    garden.gateway.deploy = None
+    assert await _flags(garden, garden.ready()) == []
+
+
+async def test_an_undos_pull_request_is_flagged_and_is_not_called_unreviewed(garden):
+    from app.board import merging
+
+    step = garden.project("garden")
+    card = garden.ready(step=step)
+    await merging.merge(card.id, card.head)
+    await merging.undo(card.id)
+    [made] = [i for i in garden.items if i["title"].startswith("Take back")]
+    number = made["pr_number"]
+    ref = {"repo": garden.repo, "number": number, "known": "open"}
+    assert await ci_watch._snapshot(ref, None)
+    assert garden.snaps[(garden.repo, number)]["checks"]["flags"] == ["undo"]
+    [entry] = [w for w in await garden.listed("garden") if w["card_id"] == f"item:{made['id']}"]
+    assert entry["look"] == ["undo"]
+
+
+def test_the_cards_pr_takes_the_flags_out_of_its_checks():
+    ref = {"repo": "someone/garden", "number": 12, "known": "open"}
+    checks = {"state": "passing", "passed": 1, "total": 1, "runs": []}
+    snap = {
+        "state": "open",
+        "checks": checks | {"flags": ["conflict", "by_hand"]},
+        "review_verdict": None,
+        "review_source": None,
+        "review_url": None,
+        "additions": 1,
+        "deletions": 1,
+        "merged_at": None,
+        "fetched_at": NOW,
+    }
+    found = prs.block(ref, snap)
+    assert found["flags"] == ["conflict", "by_hand"]
+    assert found["checks"] == checks
+    assert snap["checks"]["flags"] == ["conflict", "by_hand"]
+    old = prs.block(ref, snap | {"checks": checks})
+    assert (old["flags"], old["checks"]) == ([], checks)
