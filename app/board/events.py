@@ -6,6 +6,7 @@ a card can say who approved its plan, who started it, and whether its plan secti
 
 import json
 import uuid
+from datetime import datetime
 from typing import Any
 
 import asyncpg
@@ -25,7 +26,20 @@ KINDS = (
     "start_withdrawn",
     "pr_linked",
     "pr_link_ambiguous",
+    "merge_sent",
+    "merge_unsent",
+    "merged_here",
+    "merge_refused",
+    "went_live",
+    "not_live",
+    "no_deploy",
+    "undo_opened",
+    "undoes",
 )
+
+LIVE_WORDS = ("went_live", "not_live", "no_deploy")
+SEND_KINDS = ("merge_sent", "merge_unsent", "merge_refused")
+MERGE_KINDS = (*SEND_KINDS, "merged_here", *LIVE_WORDS, "undo_opened", "undoes")
 
 # Sazed's own writes from a GitHub event. ACTOR cannot match it, so no API caller can claim it
 # (pinned by test_the_server_actor_is_barred_from_the_api).
@@ -175,14 +189,23 @@ def started_block(item: dict[str, Any]) -> dict[str, Any] | None:
 
 
 async def record(
-    db: Db, item_id: uuid.UUID, kind: str, actor: str, detail: dict[str, Any] | None = None
+    db: Db,
+    item_id: uuid.UUID,
+    kind: str,
+    actor: str,
+    detail: dict[str, Any] | None = None,
+    at: datetime | None = None,
 ) -> None:
+    """One event, stamped now unless `at` says when it happened."""
+    dated = () if at is None else (at,)
     await db.execute(
-        "INSERT INTO card_events (item_id, kind, actor, detail) VALUES ($1, $2, $3, $4::jsonb)",
+        f"INSERT INTO card_events (item_id, kind, actor, detail{', at' if dated else ''}) "
+        f"VALUES ($1, $2, $3, $4::jsonb{', $5' if dated else ''})",
         item_id,
         kind,
         actor,
         json.dumps(detail or {}),
+        *dated,
     )
 
 
@@ -223,15 +246,87 @@ async def history(item_id: uuid.UUID) -> list[dict[str, Any]]:
         "SELECT at, kind, actor, detail FROM card_events WHERE item_id = $1 ORDER BY at, id",
         item_id,
     )
-    out = []
-    for r in rows:
-        detail = r["detail"]
-        out.append(
-            {
-                "at": r["at"],
-                "kind": r["kind"],
-                "actor": r["actor"],
-                "detail": json.loads(detail) if isinstance(detail, str) else (detail or {}),
-            }
+    return [
+        {"at": r["at"], "kind": r["kind"], "actor": r["actor"], "detail": _detail(r)} for r in rows
+    ]
+
+
+def _detail(row: Any) -> dict[str, Any]:
+    detail = row["detail"]
+    return json.loads(detail) if isinstance(detail, str) else (detail or {})
+
+
+async def merge_rows(
+    *, item_ids: list[uuid.UUID] | None = None, since: datetime | None = None
+) -> list[dict[str, Any]]:
+    """The merge events of these cards, or of every card since then, oldest first."""
+    rows = await get_pool().fetch(
+        "SELECT item_id, at, kind, detail FROM card_events WHERE kind = ANY($1::text[]) "
+        "AND ($2::uuid[] IS NULL OR item_id = ANY($2)) "
+        "AND ($3::timestamptz IS NULL OR at > $3) ORDER BY at, id",
+        list(MERGE_KINDS),
+        item_ids,
+        since,
+    )
+    return [
+        {"item_id": r["item_id"], "at": r["at"], "kind": r["kind"], "detail": _detail(r)}
+        for r in rows
+    ]
+
+
+def of_pull(rows: list[dict[str, Any]], repo: str, number: int) -> list[dict[str, Any]]:
+    """The rows about this pull request, in the order given."""
+    return [
+        r
+        for r in rows
+        if str(r["detail"].get("repo") or "").lower() == repo.lower()
+        and str(r["detail"].get("number")) == str(number)
+    ]
+
+
+def latest_of(rows: list[dict[str, Any]], repo: str, number: int) -> dict[str, dict[str, Any]]:
+    """The newest row of each kind about this pull request."""
+    return {r["kind"]: r for r in of_pull(rows, repo, number)}
+
+
+def newest_word(rows: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """`went_live` when it was ever said, else the newest of the live words among these rows."""
+    return rows.get("went_live") or max(
+        (rows[k] for k in LIVE_WORDS if k in rows), key=lambda r: r["at"], default=None
+    )
+
+
+async def record_once(
+    item_id: uuid.UUID,
+    kind: str,
+    actor: str,
+    detail: dict[str, Any],
+    at: datetime | None = None,
+) -> None:
+    """One row per card, kind and pull request, however many reads see the same thing."""
+    async with get_pool().acquire() as conn, conn.transaction():
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"{kind}:{item_id}"
         )
-    return out
+        seen = await conn.fetchrow(
+            "SELECT 1 FROM card_events WHERE item_id = $1 AND kind = $2 "
+            "AND lower(detail->>'repo') = lower($3) AND detail->>'number' = $4",
+            item_id,
+            kind,
+            detail["repo"],
+            str(detail["number"]),
+        )
+        if not seen:
+            await record(conn, item_id, kind, actor, detail, at)
+
+
+async def is_undo(repo: str, number: int) -> bool:
+    """Whether this pull request was opened to take another one back."""
+    row = await get_pool().fetchrow(
+        "SELECT 1 FROM card_events WHERE kind = $1 "
+        "AND lower(detail->>'repo') = lower($2) AND detail->>'number' = $3",
+        "undoes",
+        repo,
+        str(number),
+    )
+    return row is not None

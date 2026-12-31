@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.backlog import store as backlog
-from app.board import actions, events, names, prs, stages, store
+from app.board import actions, events, names, prs, stages, store, waits
 from app.board.about import about
 from app.config import settings
 from app.jobs import store as jobs
@@ -17,6 +17,7 @@ from app.sessions import service as sessions
 from app.sessions import store as sessions_store
 
 DONE_WINDOW = timedelta(days=14)
+MERGED_WINDOW = timedelta(days=7)
 
 _NEEDS_ME_FIRST = {"needs_input": 0, "needs_approval": 1}
 
@@ -133,6 +134,8 @@ def _item_card(
         "actions": actions.describe(tail),
         **_job_fields(live),
         "pr": pr,
+        "merges": False,
+        "not_live": False,
     }
 
 
@@ -166,6 +169,8 @@ def _job_card(job: dict[str, Any], snaps: dict[prs.Key, dict[str, Any]]) -> dict
         "actions": actions.describe(job),
         **_job_fields([job]),
         "pr": _pr(prs.job_ref(job), snaps),
+        "merges": False,
+        "not_live": False,
     }
 
 
@@ -192,6 +197,36 @@ def within_done_window(cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [c for c in cards if c["stage"] != "done" or c["done_at"] >= cutoff]
 
 
+def merged_pr(card: dict[str, Any] | None) -> bool:
+    return ((card or {}).get("pr") or {}).get("state") == "merged"
+
+
+async def _mark_merges(item_cards: list[dict[str, Any]]) -> None:
+    """Set each card's `not_live` and `merges` from its merge events."""
+    with_pr = {uuid.UUID(c["id"].removeprefix("item:")): c for c in item_cards if c["pr"]}
+    if not with_pr:
+        return
+    rows: dict[uuid.UUID, list[dict[str, Any]]] = {}
+    for row in await events.merge_rows(item_ids=list(with_pr)):
+        rows.setdefault(row["item_id"], []).append(row)
+    by_id = {c["id"]: c for c in item_cards}
+    recent = datetime.now(UTC) - MERGED_WINDOW
+    for item_id, card in with_pr.items():
+        pr = card["pr"]
+        found = events.latest_of(rows.get(item_id, []), pr["repo"], pr["number"])
+        word = events.newest_word(found)
+        undo = (found.get("undo_opened") or {}).get("detail", {}).get("undo_card")
+        card["not_live"] = bool(
+            word
+            and word["kind"] == "not_live"
+            and word["at"] > recent
+            and card["stage"] == "done"
+            and not merged_pr(by_id.get(undo))
+        )
+        here = found.get("merged_here")
+        card["merges"] = waits.kind(card) == "merge" or bool(here and here["at"] > recent)
+
+
 async def read(
     *, all_done: bool = False, made: dict[str, datetime] | None = None
 ) -> sessions.BoardRead:
@@ -215,6 +250,7 @@ async def read(
             item_card["session_link"] = _session_link(item, session)
             if item.get("started_at"):
                 item_card.update(_item_card(item, chains.get(item["id"], []), snaps, session))
+    await _mark_merges(item_cards)
     result = item_cards + [_job_card(job, snaps) for job in active if _shows_alone(job, linked)]
     if not all_done:
         result = within_done_window(result)

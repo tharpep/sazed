@@ -625,7 +625,7 @@ _OLD_CARD_KEYS = {
     "id", "kind", "source", "title", "stage", "next", "updated_at", "done_at", "repo",
     "item_type", "effort", "impact", "rank", "workstream_id", "plan_id", "plan_section",
     "plan_version", "session_link", "actions", "job_id", "job_status", "ci_state", "fix_count",
-    "pr_number", "pr_url", "pr_draft", "pr",
+    "pr_number", "pr_url", "pr_draft", "pr", "merges", "not_live",
 }  # fmt: skip
 
 

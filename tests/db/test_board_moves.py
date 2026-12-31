@@ -116,14 +116,17 @@ async def test_decided_at_moves_an_approved_or_done_card(db, status):
     assert (await board_store.last_moves())[card] == at(4)
 
 
-async def test_an_ambiguous_pr_link_is_not_a_move(db):
+@pytest.mark.parametrize(
+    "kind", ["pr_link_ambiguous", "merge_sent", "merge_unsent", "merge_refused"]
+)
+async def test_an_ambiguous_link_or_a_merge_that_was_not_made_is_not_a_move(db, kind):
     card = await _card(db)
     await _event(db, card, at(1))
     await db.execute(
-        "INSERT INTO card_events (item_id, at, kind, actor)"
-        " VALUES ($1, $2, 'pr_link_ambiguous', 'sazed:github')",
+        "INSERT INTO card_events (item_id, at, kind, actor) VALUES ($1, $2, $3, 'sazed:github')",
         card,
         at(5),
+        kind,
     )
     assert (await board_store.last_moves())[card] == at(1)
 

@@ -153,6 +153,10 @@ def _next(
     """The act, with its card or its step: the first of the rules that applies."""
     started = [c for c in cards if c["stage"] in ("doing", "needs_me")]
 
+    failed = [c for c in cards if c.get("not_live")]
+    if failed:
+        return "merge", min(failed, key=lambda c: (_rank(c), _moved(c))), None
+
     yours = [c for c in started if _kind(c) == "yours"]
     if yours:
         card = min(

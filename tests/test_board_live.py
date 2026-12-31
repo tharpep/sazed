@@ -453,7 +453,7 @@ def test_each_needs_you_entry_has_the_documented_keys():
     assert payload["needs_you"]
     for entry in payload["needs_you"]:
         keys = {"kind", "title", "source", "since", "ref", "blocking", "act", "project", "part"}
-        assert set(entry) == keys
+        assert set(entry) == keys | {"look", "by_hand"}
         assert isinstance(entry["blocking"], bool)
         assert isinstance(entry["title"], str)
         assert isinstance(entry["ref"], dict)

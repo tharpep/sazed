@@ -325,6 +325,7 @@ def test_a_done_card_keeps_its_jobs_pr_with_the_contract_shape():
         "number": 83,
         "url": "https://github.com/tharpep/sazed-frontend/pull/83",
         "state": "merged",
+        "flags": [],
         "checks": {
             "state": "passing",
             "passed": 2,
@@ -584,7 +585,7 @@ async def test_a_merged_pr_keeps_recorded_checks_without_asking(gateway):
     passing = {"state": "passing", "passed": 1, "total": 1, "runs": []}
     await ci_watch._snapshot(REF, _snap() | {"checks": passing})
     assert gateway["ci_asked"] == 0
-    assert gateway["saved"][0][1]["checks"] == passing
+    assert gateway["saved"][0][1]["checks"] == passing | {"flags": []}
 
 
 async def test_a_failed_ci_call_never_stops_a_merged_state(gateway):
@@ -602,7 +603,7 @@ async def test_an_old_gateway_still_gives_state_and_merged_time(gateway):
     assert key == ("tharpep/sazed", 12)
     assert snap["state"] == "merged"
     assert snap["merged_at"] == datetime(2026, 11, 19, 20, 53, 40, tzinfo=UTC)
-    assert snap["checks"] == {"state": "none", "passed": 0, "total": 0, "runs": []}
+    assert snap["checks"] == {"state": "none", "passed": 0, "total": 0, "runs": [], "flags": []}
     assert (snap["additions"], snap["deletions"], snap["head_sha"]) == (None, None, None)
     assert gateway["ci_asked"] == 0
 
@@ -616,7 +617,7 @@ async def test_a_new_gateway_gives_checks_and_diff_size(gateway):
     await ci_watch._snapshot(REF, None)
     [(_, snap)] = gateway["saved"]
     assert snap["checks"] == {
-        "state": "failing", "passed": 1, "total": 2,
+        "state": "failing", "passed": 1, "total": 2, "flags": [],
         "runs": [{"name": "lint", "conclusion": "success"},
                  {"name": "tests", "conclusion": "failure"}],
     }  # fmt: skip
@@ -628,7 +629,7 @@ async def test_passing_checks_on_an_unchanged_head_are_not_asked_again(gateway):
     passing = {"state": "passing", "passed": 1, "total": 1, "runs": []}
     await ci_watch._snapshot(REF, _snap() | {"head_sha": "def", "checks": passing})
     assert gateway["ci_asked"] == 0
-    assert gateway["saved"][0][1]["checks"] == passing
+    assert gateway["saved"][0][1]["checks"] == passing | {"flags": []}
 
 
 BODY_REVIEWED = (
@@ -694,3 +695,93 @@ def test_a_padded_review_section_parses_quickly():
     assert prs.body_review("## Review\n" + " " * 65000 + "x") is None
     assert prs.body_review("## Review\nVerdict: approve" + " " * 65000)["verdict"] == "approve"
     assert time.monotonic() - start < 1
+
+
+@pytest.fixture
+def garden(monkeypatch):
+    from tests.merge_world import Garden
+
+    return Garden(monkeypatch)
+
+
+async def _flags(garden, card) -> list[str]:
+    key = (garden.repo, card.number)
+    ref = {"repo": garden.repo, "number": card.number, "known": "open"}
+    assert await ci_watch._snapshot(ref, garden.snaps.get(key))
+    return garden.snaps[key]["checks"]["flags"]
+
+
+@pytest.mark.parametrize(
+    "pull, flags",
+    [
+        ({}, []),
+        ({"mergeable": None}, []),
+        ({"mergeable": False}, ["conflict"]),
+        ({"body": "## Summary\n- x\n\nKind: protected\n"}, ["protected"]),
+    ],
+    ids=["clean", "mergeable_unknown", "conflict", "protected"],
+)
+async def test_the_snapshot_keeps_what_holds_a_pull_request_back(garden, pull, flags):
+    assert await _flags(garden, garden.ready(**pull)) == flags
+
+
+async def test_flags_are_fresh_at_every_snapshot_even_when_checks_are_reused(garden):
+    card = garden.ready(mergeable=False)
+    assert await _flags(garden, card) == ["conflict"]
+    garden.pull(card).update(mergeable=True, body="Kind: protected\n")
+    assert await _flags(garden, card) == ["protected"]
+    garden.pull(card)["body"] = "Kind: fix\n"
+    assert await _flags(garden, card) == []
+    assert garden.gateway.made("GET", "/ci") == []
+
+
+async def test_by_hand_is_asked_once_an_hour_for_a_repo(garden):
+    garden.gateway.deploy |= {"by_itself": False, "minutes": None}
+    first, second = garden.ready("one"), garden.ready("two")
+    assert await _flags(garden, first) == ["by_hand"]
+    assert await _flags(garden, second) == ["by_hand"]
+    assert await _flags(garden, first) == ["by_hand"]
+    assert len(garden.gateway.asked_deploys) == 1
+
+
+async def test_a_gateway_that_cannot_say_how_a_repo_deploys_still_gives_a_snapshot(garden):
+    garden.gateway.deploy = None
+    assert await _flags(garden, garden.ready()) == []
+
+
+async def test_an_undos_pull_request_is_flagged_and_is_not_called_unreviewed(garden):
+    from app.board import merging
+
+    step = garden.project("garden")
+    card = garden.ready(step=step)
+    await merging.merge(card.id, card.head)
+    await merging.undo(card.id)
+    [made] = [i for i in garden.items if i["title"].startswith("Take back")]
+    number = made["pr_number"]
+    ref = {"repo": garden.repo, "number": number, "known": "open"}
+    assert await ci_watch._snapshot(ref, None)
+    assert garden.snaps[(garden.repo, number)]["checks"]["flags"] == ["undo"]
+    [entry] = [w for w in await garden.listed("garden") if w["card_id"] == f"item:{made['id']}"]
+    assert entry["look"] == ["undo"]
+
+
+def test_the_cards_pr_takes_the_flags_out_of_its_checks():
+    ref = {"repo": "someone/garden", "number": 12, "known": "open"}
+    checks = {"state": "passing", "passed": 1, "total": 1, "runs": []}
+    snap = {
+        "state": "open",
+        "checks": checks | {"flags": ["conflict", "by_hand"]},
+        "review_verdict": None,
+        "review_source": None,
+        "review_url": None,
+        "additions": 1,
+        "deletions": 1,
+        "merged_at": None,
+        "fetched_at": NOW,
+    }
+    found = prs.block(ref, snap)
+    assert found["flags"] == ["conflict", "by_hand"]
+    assert found["checks"] == checks
+    assert snap["checks"]["flags"] == ["conflict", "by_hand"]
+    old = prs.block(ref, snap | {"checks": checks})
+    assert (old["flags"], old["checks"]) == ([], checks)

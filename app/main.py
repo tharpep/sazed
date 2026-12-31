@@ -53,6 +53,7 @@ from app.routers import (
     kb,
     learning,
     memory,
+    merging,
     notes,
     phone,
     procedures,
@@ -225,6 +226,9 @@ app.include_router(
 )
 app.include_router(
     comments.router, prefix="/board", tags=["board"], dependencies=[Depends(verify_api_key)]
+)
+app.include_router(
+    merging.router, prefix="/board", tags=["board"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
     board.router, prefix="/board", tags=["board"], dependencies=[Depends(verify_api_key)]
