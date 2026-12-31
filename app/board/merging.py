@@ -178,10 +178,9 @@ def _unanswered(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def is_sending(card: dict[str, Any]) -> bool:
-    """Whether a merge of this card left in the last SENDING_FOR and nothing answered it."""
+    """Whether a merge of this card was sent and nothing ever answered it."""
     history = await events.history(uuid_of(card["id"]))
-    rows = events.of_pull(history, card["pr"]["repo"], int(card["pr"]["number"]))
-    return any(datetime.now(UTC) - r["at"] < SENDING_FOR for r in _unanswered(rows))
+    return bool(_unanswered(events.of_pull(history, card["pr"]["repo"], int(card["pr"]["number"]))))
 
 
 async def close_card(repo: str, number: int, job_id: Any) -> None:
@@ -201,6 +200,15 @@ async def close_card(repo: str, number: int, job_id: Any) -> None:
             logger.exception("%s#%s merged; %s failed", repo, number, step.__name__)
 
 
+async def _last_job(item_id: uuid.UUID) -> Any:
+    """The job at the end of this item's chain, as its card shows it."""
+    try:
+        return (await read_card(f"item:{item_id}"))[0]["job_id"]
+    except Exception:
+        logger.exception("The job behind %s could not be read", item_id)
+        return None
+
+
 async def _adopt(
     item_id: uuid.UUID, repo: str, number: int, rows: list[dict[str, Any]], pr: dict[str, Any]
 ) -> dict[str, Any] | None:
@@ -218,7 +226,7 @@ async def _adopt(
         "base": sends[-1]["detail"].get("base") or pr.get("base"),
     }
     await events.record_once(item_id, "merged_here", events.OWNER, detail, at)
-    await close_card(repo, number, (await backlog.get_item(item_id) or {}).get("job_id"))
+    await close_card(repo, number, await _last_job(item_id))
     return {"at": at, "kind": "merged_here", "detail": detail}
 
 
@@ -394,6 +402,8 @@ async def read_facts(card: dict[str, Any], cards: list[dict[str, Any]]) -> dict[
         live = await _live(item_id, rows, known, prs.parse_time(pr.get("merged_at")))
     undo = undo_card(rows)
     undone = service.merged_pr(next((c for c in cards if c["id"] == undo), None))
+    if undone and live and live["state"] == "waiting":
+        live = {"state": "none", "at": None, "url": None}
     taken = (rows.get("undoes") or {}).get("detail")
     refused = (rows.get("merge_refused") or {}).get("detail")
     created = prs.parse_time(pr.get("created_at"))

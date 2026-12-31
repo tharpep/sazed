@@ -62,7 +62,11 @@ async def items() -> list[dict[str, Any]]:
 
 # pinned by test_last_moves_ignores_what_noise_moves and test_each_counted_source_feeds_moved_at
 MOVE_SOURCES = {
-    "events": "SELECT e.item_id, e.at FROM card_events e WHERE e.kind <> 'pr_link_ambiguous'",
+    "events": """
+        SELECT e.item_id, e.at FROM card_events e
+        WHERE e.kind NOT IN
+            ('pr_link_ambiguous', 'merge_sent', 'merge_unsent', 'merge_refused')
+    """,
     "decided": (
         "SELECT b.id, b.decided_at FROM backlog_items b WHERE b.status IN ('approved', 'done')"
     ),

@@ -290,8 +290,10 @@ def latest_of(rows: list[dict[str, Any]], repo: str, number: int) -> dict[str, d
 
 
 def newest_word(rows: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
-    """The newest of the live words among these rows."""
-    return max((rows[k] for k in LIVE_WORDS if k in rows), key=lambda r: r["at"], default=None)
+    """`went_live` when it was ever said, else the newest of the live words among these rows."""
+    return rows.get("went_live") or max(
+        (rows[k] for k in LIVE_WORDS if k in rows), key=lambda r: r["at"], default=None
+    )
 
 
 async def record_once(

@@ -497,7 +497,7 @@ async def test_a_gateway_failure_after_a_lost_answer_is_still_unknown(api, garde
     garden.gateway.down = True
     refusal(await press(api, card), 502, "unknown")
     garden.backdate(card, seconds=95)
-    refusal(await press(api, card), 502, "not_merged")
+    refusal(await press(api, card), 502, "unknown")
     assert len(garden.gateway.merges) == 1
 
 
@@ -593,6 +593,16 @@ async def test_a_late_merge_found_by_everything_at_once_is_recorded_once(api, ga
     card, at = await landed_late(api, garden)
     await asyncio.gather(*(find(api, card) for find in FINDERS))
     found_late(garden, card, at)
+
+
+@pytest.mark.parametrize("find", FINDERS, ids=["view", "second_press", "follow", "live"])
+async def test_a_merge_that_lands_late_settles_the_last_job_of_its_chain(api, garden, find):
+    card, _ = await landed_late(api, garden)
+    garden.worker_job(card)
+    chain = garden.chains[card.uuid]
+    chain.append(chain[0] | {"id": uuid.uuid4(), "parent_id": chain[0]["id"]})
+    await find(api, card)
+    assert garden.outcomes == [(chain[1]["id"], {"ci_state": "merged"})]
 
 
 async def test_a_merge_that_landed_late_is_followed_like_any_other(api, garden):
@@ -1112,10 +1122,11 @@ async def test_a_late_deploy_that_failed_and_then_worked_ends_live(api, garden):
         ("no_deploy", "not_live", "failed"),
         ("not_live", "went_live", "live"),
         ("no_deploy", "went_live", "live"),
+        ("went_live", "not_live", "live"),
     ],
-    ids=["then_failed", "failed_then_live", "then_live"],
+    ids=["then_failed", "failed_then_live", "then_live", "live_then_an_older_failure"],
 )
-async def test_the_newest_word_decides_on_every_page(api, garden, older, newer, state):
+async def test_live_wins_and_else_the_newest_word_on_every_page(api, garden, older, newer, state):
     card = garden.ready(step=garden.project("garden"))
     garden.merged(card, 3 * DAY)
     for word, ago in ((older, 2 * DAY), (newer, DAY)):
@@ -1124,7 +1135,22 @@ async def test_the_newest_word_decides_on_every_page(api, garden, older, newer, 
     garden.gateway.deploy = None
     assert (await view(api, card))["live"]["state"] == state
     assert (await live(api, card))["live"]["state"] == state
-    assert (await board_card(card))["not_live"] is (newer == "not_live")
+    assert (await board_card(card))["not_live"] is (state == "failed")
+
+
+async def test_a_merge_taken_back_before_any_word_no_longer_waits_to_go_live(api, garden):
+    card = garden.ready()
+    garden.merged(card, HOUR)
+    garden.gateway.deploy = None
+    response = await undo(api, card)
+    assert response.status_code == 201, response.text
+    assert (await view(api, card))["live"]["state"] == "waiting"
+    made = response.json()
+    [row] = take_backs(garden)
+    await merged_by_press(
+        api, garden, Card(made["card_id"], row["id"], made["number"], made["head_sha"])
+    )
+    assert (await view(api, card))["live"]["state"] == "none"
 
 
 async def test_a_merge_whose_undo_is_still_open_is_followed(api, garden):
