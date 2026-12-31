@@ -492,6 +492,15 @@ async def test_a_gateway_failure_before_the_merge_call_is_not_merged(api, garden
     nothing_merged(garden, card)
 
 
+async def test_a_gateway_failure_after_a_lost_answer_is_still_unknown(api, garden):
+    card = await lost(api, garden)
+    garden.gateway.down = True
+    refusal(await press(api, card), 502, "unknown")
+    garden.backdate(card, seconds=95)
+    refusal(await press(api, card), 502, "not_merged")
+    assert len(garden.gateway.merges) == 1
+
+
 async def test_a_press_while_sending_merges_nothing(api, garden):
     card = await lost(api, garden)
     detail = refusal(await press(api, card), 409, "blocked")

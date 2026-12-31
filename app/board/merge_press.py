@@ -141,7 +141,8 @@ async def merge(card_id: str, head_sha: str) -> dict[str, Any]:
             async with asyncio.timeout(merging.PRESS_READS_S):
                 facts = await merging.read_facts(card, cards)
         except (merging.GatewayError, TimeoutError) as e:
-            raise merging.Refusal(502, "not_merged") from e
+            lost = await merging.is_sending(card)
+            raise merging.Refusal(502, "unknown" if lost else "not_merged") from e
         sent = facts["state"] != "merged"
         if sent:
             _check(facts, head_sha)

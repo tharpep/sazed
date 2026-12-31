@@ -177,6 +177,13 @@ def _unanswered(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [row for found in sent.values() for row in found]
 
 
+async def is_sending(card: dict[str, Any]) -> bool:
+    """Whether a merge of this card left in the last SENDING_FOR and nothing answered it."""
+    history = await events.history(uuid_of(card["id"]))
+    rows = events.of_pull(history, card["pr"]["repo"], int(card["pr"]["number"]))
+    return any(datetime.now(UTC) - r["at"] < SENDING_FOR for r in _unanswered(rows))
+
+
 async def close_card(repo: str, number: int, job_id: Any) -> None:
     """Close the merged card and settle its worker job; a failure never takes the merge back."""
 
