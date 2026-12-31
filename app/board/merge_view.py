@@ -18,6 +18,7 @@ _REVIEWERS = (
     ("review-light", "Claude Sonnet"),
     ("gemini", "Gemini"),
 )
+_AGENTS = {"agy": "Gemini", "claude": "Claude"}
 
 _COMMENT = re.compile(r"(`[^`\n]*`)|<!--.*?(?:-->|\Z)", re.DOTALL)
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
@@ -178,7 +179,7 @@ def reviewer(source: Any) -> str:
     for mark, name in _REVIEWERS:
         if mark in head.lower():
             return name
-    return head[:_BY_MAX].rstrip()
+    return _AGENTS.get(head.lower(), head[:_BY_MAX].rstrip())
 
 
 def check_state(facts: Mapping[str, Any]) -> str | None:

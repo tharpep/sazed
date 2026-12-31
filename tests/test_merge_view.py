@@ -170,6 +170,8 @@ def test_protected_is_a_kind_protected_line_in_the_body(text, found):
         ("review-light", "Claude Sonnet"),
         ("pryce:review-light", "Claude Sonnet"),
         ("gemini", "Gemini"),
+        ("agy", "Gemini"),
+        ("claude", "Claude"),
         ("Claude Opus subagent, 2026-11-20", "Claude Opus subagent"),
         ("PR body", "PR body"),
     ],
