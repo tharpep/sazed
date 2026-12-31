@@ -134,13 +134,16 @@ async def create_item(
     part: str | None = None,
     note: str | None = None,
     db: asyncpg.Connection | asyncpg.Pool | None = None,
+    id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
+    given = () if id is None else (id,)
+    column, value = (", id", ", $17") if given else ("", "")
     rec = await (db or get_pool()).fetchrow(
-        """
+        f"""
         INSERT INTO backlog_items
             (type, title, summary, why, repos, effort, impact, sources, fingerprint, source,
-             workstream_id, plan_id, plan_section, plan_version, part, note)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16)
+             workstream_id, plan_id, plan_section, plan_version, part, note{column})
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14, $15, $16{value})
         RETURNING *
         """,
         type_,
@@ -159,6 +162,7 @@ async def create_item(
         plan_version,
         part,
         note,
+        *given,
     )
     names.name_soon()
     return _row(rec)

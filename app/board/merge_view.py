@@ -221,6 +221,8 @@ def blocked(facts: Mapping[str, Any]) -> str | None:
         return state
     if state == "merged":
         return None
+    if facts.get("sending"):
+        return "sending"
     checks = check_state(facts)
     if checks in ("failing", "running"):
         return checks

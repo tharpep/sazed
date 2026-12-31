@@ -26,6 +26,8 @@ KINDS = (
     "start_withdrawn",
     "pr_linked",
     "pr_link_ambiguous",
+    "merge_sent",
+    "merge_unsent",
     "merged_here",
     "merge_refused",
     "went_live",
@@ -36,7 +38,8 @@ KINDS = (
 )
 
 LIVE_WORDS = ("went_live", "not_live", "no_deploy")
-MERGE_KINDS = ("merged_here", *LIVE_WORDS, "undo_opened", "undoes")
+SEND_KINDS = ("merge_sent", "merge_unsent", "merge_refused")
+MERGE_KINDS = (*SEND_KINDS, "merged_here", *LIVE_WORDS, "undo_opened", "undoes")
 
 # Sazed's own writes from a GitHub event. ACTOR cannot match it, so no API caller can claim it
 # (pinned by test_the_server_actor_is_barred_from_the_api).
@@ -186,14 +189,23 @@ def started_block(item: dict[str, Any]) -> dict[str, Any] | None:
 
 
 async def record(
-    db: Db, item_id: uuid.UUID, kind: str, actor: str, detail: dict[str, Any] | None = None
+    db: Db,
+    item_id: uuid.UUID,
+    kind: str,
+    actor: str,
+    detail: dict[str, Any] | None = None,
+    at: datetime | None = None,
 ) -> None:
+    """One event, stamped now unless `at` says when it happened."""
+    dated = () if at is None else (at,)
     await db.execute(
-        "INSERT INTO card_events (item_id, kind, actor, detail) VALUES ($1, $2, $3, $4::jsonb)",
+        f"INSERT INTO card_events (item_id, kind, actor, detail{', at' if dated else ''}) "
+        f"VALUES ($1, $2, $3, $4::jsonb{', $5' if dated else ''})",
         item_id,
         kind,
         actor,
         json.dumps(detail or {}),
+        *dated,
     )
 
 
@@ -262,17 +274,33 @@ async def merge_rows(
     ]
 
 
-def latest_of(rows: list[dict[str, Any]], repo: str, number: int) -> dict[str, dict[str, Any]]:
-    """The newest row of each kind about this pull request."""
-    return {
-        r["kind"]: r
+def of_pull(rows: list[dict[str, Any]], repo: str, number: int) -> list[dict[str, Any]]:
+    """The rows about this pull request, in the order given."""
+    return [
+        r
         for r in rows
         if str(r["detail"].get("repo") or "").lower() == repo.lower()
         and str(r["detail"].get("number")) == str(number)
-    }
+    ]
 
 
-async def record_once(item_id: uuid.UUID, kind: str, actor: str, detail: dict[str, Any]) -> None:
+def latest_of(rows: list[dict[str, Any]], repo: str, number: int) -> dict[str, dict[str, Any]]:
+    """The newest row of each kind about this pull request."""
+    return {r["kind"]: r for r in of_pull(rows, repo, number)}
+
+
+def newest_word(rows: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """The newest of the live words among these rows."""
+    return max((rows[k] for k in LIVE_WORDS if k in rows), key=lambda r: r["at"], default=None)
+
+
+async def record_once(
+    item_id: uuid.UUID,
+    kind: str,
+    actor: str,
+    detail: dict[str, Any],
+    at: datetime | None = None,
+) -> None:
     """One row per card, kind and pull request, however many reads see the same thing."""
     async with get_pool().acquire() as conn, conn.transaction():
         await conn.execute(
@@ -287,7 +315,7 @@ async def record_once(item_id: uuid.UUID, kind: str, actor: str, detail: dict[st
             str(detail["number"]),
         )
         if not seen:
-            await record(conn, item_id, kind, actor, detail)
+            await record(conn, item_id, kind, actor, detail, at)
 
 
 async def is_undo(repo: str, number: int) -> bool:

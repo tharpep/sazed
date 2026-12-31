@@ -214,13 +214,13 @@ async def _mark_merges(item_cards: list[dict[str, Any]]) -> None:
     for item_id, card in with_pr.items():
         pr = card["pr"]
         found = events.latest_of(rows.get(item_id, []), pr["repo"], pr["number"])
-        word = found.get("not_live")
+        word = events.newest_word(found)
         undo = (found.get("undo_opened") or {}).get("detail", {}).get("undo_card")
         card["not_live"] = bool(
             word
+            and word["kind"] == "not_live"
             and word["at"] > recent
             and card["stage"] == "done"
-            and "went_live" not in found
             and not merged_pr(by_id.get(undo))
         )
         here = found.get("merged_here")

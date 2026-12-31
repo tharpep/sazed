@@ -1,10 +1,8 @@
-"""Merging a card's pull request from the console: what is read, and the view of it."""
+"""Merging a card's pull request from the console: its view, and following the merge live."""
 
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,21 +11,25 @@ import httpx
 from app.backlog import store as backlog
 from app.board import events, merge_view, prs, service, store, waits
 from app.config import settings
-from app.db import get_pool
 from app.http_client import get_client
 from app.jobs import store as jobs
 from app.sessions import store as sessions
 
 logger = logging.getLogger(__name__)
 
-FOLLOW_FOR = timedelta(days=3)
+FOLLOW_FOR = timedelta(days=7)
+ADOPT_FOR = timedelta(hours=1)
+SENDING_FOR = timedelta(seconds=90)
 NO_DEPLOY_AFTER = timedelta(minutes=10)
 FOLLOWS_PER_PASS = 10
-PRESS_TIMEOUT_S = 40.0
-TAKE_BACK = ("Only this change is removed.", "Anything merged since stays.")
-_TITLE_MAX = 72
+PRESS_READS_S = 15.0
+PRESS_MERGE_S = 40.0
+PRESS_LOOK_S = 4.0
+PRESS_VIEW_S = 4.0
 DEPLOYS_ASKED_EVERY_S = 3600
+DEPLOYS_RETRY_S = 300
 _asked: dict[tuple[str, str | None], tuple[float, bool | None]] = {}
+_followed: dict[tuple, float] = {}
 
 _VIEW = (
     "card_id repo number url title project part waiting_since state head_sha changes try_it why "
@@ -74,7 +76,7 @@ def _reason(resp: httpx.Response) -> str:
     return str(detail)[:300]
 
 
-async def _ask(verb: str, path: str, *, timeout: float = 30.0, **kwargs: Any) -> Any:
+async def ask(verb: str, path: str, *, timeout: float = 30.0, **kwargs: Any) -> Any:
     try:
         resp = await getattr(get_client(), verb)(
             f"{settings.gateway_url}/github/repos/{path}",
@@ -92,8 +94,8 @@ async def _ask(verb: str, path: str, *, timeout: float = 30.0, **kwargs: Any) ->
         raise GatewayError("the gateway's answer could not be read", resp.status_code) from e
 
 
-async def _pull(repo: str, number: int) -> dict[str, Any]:
-    found = await _ask("get", f"{repo}/pulls/{number}")
+async def pull(repo: str, number: int) -> dict[str, Any]:
+    found = await ask("get", f"{repo}/pulls/{number}")
     if not isinstance(found, dict) or "state" not in found:
         raise GatewayError("the gateway's answer is not a pull request")
     return found
@@ -102,7 +104,7 @@ async def _pull(repo: str, number: int) -> dict[str, Any]:
 async def _deploys(repo: str, base: str | None, sha: str | None = None) -> dict[str, Any] | None:
     params = {key: value for key, value in (("branch", base), ("sha", sha)) if value}
     try:
-        found = await _ask("get", f"{repo}/deploys", params=params)
+        found = await ask("get", f"{repo}/deploys", params=params)
     except GatewayError:
         logger.warning("Deploys of %s could not be read", repo, exc_info=True)
         return None
@@ -110,14 +112,15 @@ async def _deploys(repo: str, base: str | None, sha: str | None = None) -> dict[
 
 
 async def _by_itself(repo: str, base: str | None) -> bool | None:
-    """Whether the repo goes live by itself, asked at most once every DEPLOYS_ASKED_EVERY_S."""
+    """Whether the repo goes live by itself, as last read; a failed read is retried sooner."""
     about = (repo.lower(), base)
-    asked, known = _asked.get(about, (None, None))
-    if asked is None or time.monotonic() - asked >= DEPLOYS_ASKED_EVERY_S:
-        _asked[about] = time.monotonic(), known
+    due, known = _asked.get(about, (0.0, None))
+    if time.monotonic() >= due:
+        _asked[about] = time.monotonic() + DEPLOYS_RETRY_S, known
         found = (await _deploys(repo, base) or {}).get("by_itself")
-        known = found if isinstance(found, bool) else known
-        _asked[about] = time.monotonic(), known
+        if isinstance(found, bool):
+            known = found
+            _asked[about] = time.monotonic() + DEPLOYS_ASKED_EVERY_S, known
     return known
 
 
@@ -138,7 +141,7 @@ async def snapshot_flags(repo: str, number: int, pr: dict[str, Any]) -> list[str
     return flags
 
 
-def _item_id(card_id: str) -> uuid.UUID:
+def uuid_of(card_id: str) -> uuid.UUID:
     kind, _, raw = card_id.partition(":")
     try:
         if kind == "item":
@@ -148,14 +151,68 @@ def _item_id(card_id: str) -> uuid.UUID:
     raise NotFound("no card with a pull request")
 
 
-async def _card(card_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+async def read_card(card_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The card with this id, and every card it was read with."""
-    _item_id(card_id)
+    uuid_of(card_id)
     cards = await service.cards(all_done=True)
     card = next((c for c in cards if c["id"] == card_id), None)
     if card is None or not card["pr"]:
         raise NotFound("no card with a pull request")
     return card, cards
+
+
+def undo_card(rows: dict[str, Any]) -> str | None:
+    return (rows.get("undo_opened") or {}).get("detail", {}).get("undo_card")
+
+
+def _unanswered(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One pull request's `merge_sent` rows that no refusal or `merge_unsent` answered."""
+    sent: dict[str | None, list[dict[str, Any]]] = {}
+    for row in rows:
+        head = row["detail"].get("head_sha")
+        if row["kind"] == "merge_sent":
+            sent.setdefault(head, []).append(row)
+        elif row["kind"] in events.SEND_KINDS and sent.get(head):
+            sent[head].pop()
+    return [row for found in sent.values() for row in found]
+
+
+async def close_card(repo: str, number: int, job_id: Any) -> None:
+    """Close the merged card and settle its worker job; a failure never takes the merge back."""
+
+    async def close() -> None:
+        await backlog.close_for_merged_pr(repo, number)
+
+    async def settle() -> None:
+        if job_id:
+            await jobs.update_outcome(uuid.UUID(str(job_id)), None, {"ci_state": "merged"})
+
+    for step in (close, settle):
+        try:
+            await step()
+        except Exception:
+            logger.exception("%s#%s merged; %s failed", repo, number, step.__name__)
+
+
+async def _adopt(
+    item_id: uuid.UUID, repo: str, number: int, rows: list[dict[str, Any]], pr: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Record as `merged_here` a merge sent from here and only now found on GitHub."""
+    head = prs.head_sha(pr)
+    sends = [r for r in _unanswered(rows) if r["detail"].get("head_sha") == head]
+    if prs.state(pr) != "merged" or not sends:
+        return None
+    at = prs.parse_time(pr.get("merged_at")) or datetime.now(UTC)
+    detail = {
+        "repo": repo,
+        "number": number,
+        "head_sha": head,
+        "sha": pr.get("merge_commit_sha"),
+        "base": sends[-1]["detail"].get("base") or pr.get("base"),
+    }
+    await events.record_once(item_id, "merged_here", events.OWNER, detail, at)
+    await close_card(repo, number, (await backlog.get_item(item_id) or {}).get("job_id"))
+    return {"at": at, "kind": "merged_here", "detail": detail}
 
 
 def _decide(reply: dict[str, Any] | None, age: timedelta) -> tuple[str, dict[str, Any]] | None:
@@ -169,22 +226,54 @@ def _decide(reply: dict[str, Any] | None, age: timedelta) -> tuple[str, dict[str
         return None
     by_itself = reply.get("by_itself")
     if by_itself is False or (by_itself is True and age >= NO_DEPLOY_AFTER):
-        return "no_deploy", {}
+        return "no_deploy", {"by_itself": by_itself}
     return None
 
 
+def _over(words: dict[str, Any]) -> bool:
+    """Whether what became of a merge is settled for good."""
+    quiet = words.get("no_deploy")
+    return "went_live" in words or bool(quiet and quiet["detail"].get("by_itself") is False)
+
+
 async def _record_word(
-    merge: dict[str, Any], words: dict[str, Any], reply: dict[str, Any] | None
-) -> None:
-    """Record what became of a merge made here, once it is known."""
-    if "went_live" in words or "no_deploy" in words:
-        return
+    item_id: uuid.UUID,
+    merge: dict[str, Any],
+    words: dict[str, Any],
+    reply: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any]] | None:
+    """Record what became of a merge made here, once it is known; the word if it is new."""
+    if _over(words):
+        return None
     found = _decide(reply, datetime.now(UTC) - merge["at"])
     if found is None or found[0] in words or (found[0] == "no_deploy" and "not_live" in words):
-        return
+        return None
     kind, detail = found
     about = {"repo": merge["detail"]["repo"], "number": merge["detail"]["number"]}
-    await events.record_once(merge["item_id"], kind, events.SERVER_ACTOR, about | detail)
+    await events.record_once(item_id, kind, events.SERVER_ACTOR, about | detail)
+    return found
+
+
+async def _undone(repo: str, rows: dict[str, Any]) -> bool:
+    """Whether the pull request taking this merge back is merged, or cannot be ruled out."""
+    undo = (rows.get("undo_opened") or {}).get("detail")
+    if not undo:
+        return False
+    theirs = await events.history(uuid_of(undo["undo_card"]))
+    if "merged_here" in events.latest_of(theirs, repo, undo["undo_number"]):
+        return True
+    try:
+        return prs.state(await pull(repo, undo["undo_number"])) == "merged"
+    except GatewayError:
+        return True
+
+
+async def _merge_deploys(detail: dict[str, Any], rows: dict[str, Any]) -> dict[str, Any] | None:
+    """`/deploys` for a merge; None once it is undone, as the undo's deploy would speak for it."""
+    repo = detail["repo"]
+    sha = detail.get("sha") or (await pull(repo, detail["number"])).get("merge_commit_sha")
+    reply = await _deploys(repo, detail.get("base"), sha) if sha else None
+    return None if reply and await _undone(repo, rows) else reply
 
 
 def _as_live(kind: str, detail: dict[str, Any]) -> dict[str, Any]:
@@ -201,22 +290,22 @@ async def _live(
     """The merged view's `live`, recording a followed merge's word on the way."""
     now = datetime.now(UTC)
     merge = rows.get("merged_here")
+    said = None
     if merge and now - merge["at"] < FOLLOW_FOR:
         try:
-            await _record_word(merge | {"item_id": item_id}, rows, reply)
+            said = await _record_word(item_id, merge, rows, reply)
         except Exception:
             logger.exception("What became of %s's merge was not recorded", item_id)
-    for kind in ("went_live", "no_deploy"):
-        if kind in rows:
-            return _as_live(kind, rows[kind]["detail"])
+    if said is None and (row := events.newest_word(rows)):
+        said = row["kind"], row["detail"]
     since = merge["at"] if merge else merged_at
     found = _decide(reply, now - since if since else timedelta(0))
-    if "not_live" in rows and (found is None or found[0] != "went_live"):
-        found = "not_live", rows["not_live"]["detail"]
-    return _as_live(*found) if found else {"state": "waiting", "at": None, "url": None}
+    if said is None or (found and found[0] == "went_live" and not _over(rows)):
+        said = found
+    return _as_live(*said) if said else {"state": "waiting", "at": None, "url": None}
 
 
-def _shape(facts: dict[str, Any]) -> dict[str, Any]:
+def shape(facts: dict[str, Any]) -> dict[str, Any]:
     """The view the console reads, from the facts."""
     why_not = merge_view.blocked(facts)
     return {key: facts[key] for key in _VIEW} | {
@@ -238,7 +327,7 @@ async def _queue(
     await store.last_moves(turned)
 
     def since(found: dict[str, Any]) -> datetime:
-        return turned.get(_item_id(found["id"])) or found["updated_at"]
+        return turned.get(uuid_of(found["id"])) or found["updated_at"]
 
     def project(found: dict[str, Any]) -> str | None:
         return (homes.get(found.get("workstream_id")) or {}).get("slug")
@@ -262,19 +351,26 @@ async def _queue(
     }
 
 
-async def _facts(card: dict[str, Any], cards: list[dict[str, Any]]) -> dict[str, Any]:
+async def read_facts(card: dict[str, Any], cards: list[dict[str, Any]]) -> dict[str, Any]:
     """The view's keys and what its warnings are worked out from, read fresh from GitHub."""
     repo, number = card["pr"]["repo"], int(card["pr"]["number"])
-    item_id = _item_id(card["id"])
-    pr = await _pull(repo, number)
+    item_id = uuid_of(card["id"])
+    pr = await pull(repo, number)
     state, head = prs.state(pr), prs.head_sha(pr)
-    ci = await _ask("get", f"{repo}/ci", params={"sha": head}) if head else None
-    checks = prs.checks(ci)
+    merged = state == "merged"
+    if merged:
+        checks = prs.checks(None) | (card["pr"]["checks"] or {})
+    else:
+        checks = prs.checks(await ask("get", f"{repo}/ci", params={"sha": head}) if head else None)
     review = prs.stricter(
         prs.review(await store.latest_review(repo, number)), prs.body_review(pr.get("body"))
     )
-    rows = events.latest_of(await events.history(item_id), repo, number)
-    merged = state == "merged"
+    history = events.of_pull(await events.history(item_id), repo, number)
+    if merged and not any(r["kind"] == "merged_here" for r in history):
+        if adopted := await _adopt(item_id, repo, number, history, pr):
+            history.append(adopted)
+    rows = {r["kind"]: r for r in history}
+    sends = [r for r in _unanswered(history) if r["detail"].get("head_sha") == head]
     merge = rows.get("merged_here")
     sha = (
         ((merge or {}).get("detail", {}).get("sha") or pr.get("merge_commit_sha"))
@@ -286,8 +382,10 @@ async def _facts(card: dict[str, Any], cards: list[dict[str, Any]]) -> dict[str,
     if merged:
         by_hand = {"state": "none", "by_itself": False}
         known = reply if sha else by_hand if (reply or {}).get("by_itself") is False else None
+        if known and await _undone(repo, rows):
+            known = None
         live = await _live(item_id, rows, known, prs.parse_time(pr.get("merged_at")))
-    undo = (rows.get("undo_opened") or {}).get("detail", {}).get("undo_card")
+    undo = undo_card(rows)
     undone = service.merged_pr(next((c for c in cards if c["id"] == undo), None))
     taken = (rows.get("undoes") or {}).get("detail")
     refused = (rows.get("merge_refused") or {}).get("detail")
@@ -333,6 +431,9 @@ async def _facts(card: dict[str, Any], cards: list[dict[str, Any]]) -> dict[str,
         "mergeable": pr.get("mergeable"),
         "protected": merge_view.is_protected(pr.get("body")),
         "not_live": bool(live and live["state"] == "failed" and not undone),
+        "sending": bool(
+            state == "open" and sends and datetime.now(UTC) - sends[-1]["at"] < SENDING_FOR
+        ),
         "age_s": age,
         "base": pr.get("base"),
         "_pull": pr,
@@ -344,288 +445,82 @@ async def _facts(card: dict[str, Any], cards: list[dict[str, Any]]) -> dict[str,
 
 
 async def view(card_id: str) -> dict[str, Any]:
-    card, cards = await _card(card_id)
-    return _shape(await _facts(card, cards))
+    card, cards = await read_card(card_id)
+    return shape(await read_facts(card, cards))
 
 
-async def _follow(words: dict[str, Any]) -> None:
-    merge = words["merged_here"]
+async def live_now(card_id: str) -> dict[str, Any]:
+    """What a merged card asks again and again, without reading the board once merged from here."""
+    item_id = uuid_of(card_id)
+    history = await events.history(item_id)
+    merge = next((r for r in reversed(history) if r["kind"] == "merged_here"), None)
+    if merge is None:
+        found = await view(card_id)
+        return {"live": found["live"], "undo": found["undo"]}
     detail = merge["detail"]
-    repo = detail["repo"]
-    sha = detail.get("sha") or (await _pull(repo, detail["number"])).get("merge_commit_sha")
-    if sha:
-        await _record_word(merge, words, await _deploys(repo, detail.get("base"), sha))
+    rows = events.latest_of(history, detail["repo"], detail["number"])
+    reply = None if _over(rows) else await _merge_deploys(detail, rows)
+    return {"live": await _live(item_id, rows, reply, merge["at"]), "undo": undo_card(rows)}
+
+
+async def _follow(item_id: uuid.UUID, rows: list[dict[str, Any]]) -> None:
+    repo, number = rows[0]["detail"]["repo"], int(rows[0]["detail"]["number"])
+    words = {r["kind"]: r for r in rows}
+    merge = words.get("merged_here") or await _adopt(
+        item_id, repo, number, rows, await pull(repo, number)
+    )
+    if merge:
+        words["merged_here"] = merge
+        reply = await _merge_deploys(merge["detail"], words)
+        await _record_word(item_id, merge, words, reply)
 
 
 async def follow() -> None:
-    """Ask what became of each merge made here lately that has no final word."""
-    cutoff = datetime.now(UTC) - FOLLOW_FOR
-    merges: dict[tuple, dict[str, Any]] = {}
-    for row in await events.merge_rows(since=cutoff):
-        if row["at"] > cutoff:
+    """Look for merges that landed late, and ask what became of those with no final word."""
+    now = datetime.now(UTC)
+    found: dict[tuple, list[dict[str, Any]]] = {}
+    for row in await events.merge_rows(since=now - FOLLOW_FOR):
+        if row["at"] > now - FOLLOW_FOR:
             detail = row["detail"]
             about = (row["item_id"], str(detail.get("repo")).lower(), str(detail.get("number")))
-            merges.setdefault(about, {})[row["kind"]] = row
-    pending = [
-        words
-        for words in merges.values()
-        if "merged_here" in words and not words.keys() & {"went_live", "no_deploy"}
-    ]
-    pending.sort(key=lambda words: ("not_live" in words, words["merged_here"]["at"]))
-    for words in pending[:FOLLOWS_PER_PASS]:
-        try:
-            await _follow(words)
-        except Exception:
-            logger.exception("Following card %s failed", words["merged_here"]["item_id"])
-
-
-@asynccontextmanager
-async def _locked(key: str) -> AsyncIterator[Any]:
-    """A transaction holding this advisory lock, so two presses at once act once."""
-    async with get_pool().acquire() as conn, conn.transaction():
-        await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", key)
-        yield conn
-
-
-async def _look(repo: str, number: int) -> dict[str, Any] | None:
-    try:
-        return await _pull(repo, number)
-    except Exception:
-        logger.warning("%s#%s could not be looked at", repo, number, exc_info=True)
-        return None
-
-
-def _seen_merge(pr: dict[str, Any] | None, head_sha: str) -> tuple[str, str | None]:
-    """What a merge call with no success did, from one more look at the pull request."""
-    if pr is None:
-        raise Refusal(502, "unknown")
-    if prs.state(pr) != "merged":
-        raise Refusal(502, "not_merged")
-    if prs.head_sha(pr) != head_sha:
-        raise Refusal(502, "unknown")
-    return "merged", pr.get("merge_commit_sha")
-
-
-async def _send(repo: str, number: int, head_sha: str) -> tuple[str, str | None]:
-    """Merge that commit: ("merged", merge commit) or ("refused", GitHub's reason)."""
-    try:
-        reply = await _ask(
-            "put",
-            f"{repo}/pulls/{number}/merge",
-            json={"sha": head_sha},
-            timeout=PRESS_TIMEOUT_S,
+            found.setdefault(about, []).append(row)
+    merged = {
+        about[1:] for about, rows in found.items() if any(r["kind"] == "merged_here" for r in rows)
+    }
+    pending = []
+    for about, rows in found.items():
+        words = {r["kind"]: r for r in rows}
+        if "merged_here" in words:
+            undo = (words.get("undo_opened") or {}).get("detail", {})
+            undone = (about[1], str(undo.get("undo_number"))) in merged
+            if not undone and not _over(words):
+                pending.append((about, rows))
+        elif any(r["at"] > now - ADOPT_FOR for r in _unanswered(rows)):
+            pending.append((about, rows))
+    pending.sort(
+        key=lambda p: (
+            any(r["kind"] in events.LIVE_WORDS for r in p[1]),
+            _followed.get(p[0], 0.0),
+            p[1][0]["at"],
         )
-    except Exception as e:
-        logger.warning("Merge of %s#%s gave no success", repo, number, exc_info=True)
-        status = e.status if isinstance(e, GatewayError) else None
-        if status is None or status >= 500:
-            return _seen_merge(await _look(repo, number), head_sha)
-        if status < 400:
-            return "merged", None
-        if status != 409:
-            raise Refusal(502, "not_merged") from e
-        again = await _look(repo, number)
-        if again and prs.state(again) == "merged":
-            return _seen_merge(again, head_sha)
-        return "refused", str(e)
-    return "merged", reply.get("sha") if isinstance(reply, dict) else None
-
-
-def _check(facts: dict[str, Any], head_sha: str) -> None:
-    if facts["head_sha"] != head_sha:
-        reason = "the pull request has another commit now"
-        raise Refusal(409, "changed", reason, _shape(facts))
-    if why := merge_view.blocked(facts):
-        raise Refusal(409, "blocked", why, _shape(facts))
-
-
-async def _store_merge(card: dict[str, Any], facts: dict[str, Any]) -> None:
-    """What follows a merge made here; a failure never takes the merge back."""
-    repo, number = facts["repo"], facts["number"]
-
-    async def snapshot() -> None:
-        pr = facts["_pull"] | (await _look(repo, number) or {})
-        pr |= {"state": "closed", "merged": True}
-        pr["merged_at"] = pr.get("merged_at") or datetime.now(UTC).isoformat()
-        checks = facts["_checks"] | {"flags": await snapshot_flags(repo, number, pr)}
-        found = prs.snapshot(pr, checks, facts["_review"])
-        await store.save_pr_snapshot(prs.key(repo, number), found)
-
-    async def close() -> None:
-        await backlog.close_for_merged_pr(repo, number)
-
-    async def settle() -> None:
-        if card["job_id"]:
-            await jobs.update_outcome(uuid.UUID(card["job_id"]), None, {"ci_state": "merged"})
-
-    for step in (snapshot, close, settle):
-        try:
-            await step()
-        except Exception:
-            logger.exception("%s#%s merged; %s failed", repo, number, step.__name__)
-
-
-async def _merged_view(card_id: str, facts: dict[str, Any]) -> dict[str, Any]:
-    """The view after a merge, made from the last read when GitHub cannot be read again."""
-    try:
-        found = await view(card_id)
-        if found["state"] == "merged":
-            return found
-    except Exception:
-        logger.warning("The view of %s after its merge failed", card_id, exc_info=True)
-    return _shape(
-        facts
-        | {
-            "state": "merged",
-            "merged_at": facts["merged_at"] or datetime.now(UTC).isoformat(),
-            "live": facts["live"] or {"state": "waiting", "at": None, "url": None},
-            "refused": None,
-            "waiting_since": None,
-        }
     )
+    for about, rows in pending[:FOLLOWS_PER_PASS]:
+        _followed[about] = time.monotonic()
+        try:
+            await _follow(about[0], rows)
+        except Exception:
+            logger.exception("Following card %s failed", about[0])
 
 
 async def merge(card_id: str, head_sha: str) -> dict[str, Any]:
-    """Merge the commit that was shown, or raise a Refusal saying why nothing is known merged."""
-    card, cards = await _card(card_id)
-    repo, number = card["pr"]["repo"], int(card["pr"]["number"])
-    about = {"repo": repo, "number": number, "head_sha": head_sha}
-    outcome, extra = "", None
-    try:
-        async with _locked(f"merge:{repo.lower()}#{number}") as conn:
-            try:
-                facts = await _facts(card, cards)
-            except GatewayError as e:
-                raise Refusal(502, "not_merged") from e
-            if facts["state"] == "merged":
-                outcome = "already"
-            else:
-                _check(facts, head_sha)
-                outcome, extra = await _send(repo, number, head_sha)
-            if outcome == "merged":
-                detail = about | {"sha": extra, "base": facts["base"]}
-                await events.record(conn, _item_id(card_id), "merged_here", events.OWNER, detail)
-            elif outcome == "refused":
-                detail = about | {"reason": extra}
-                await events.record(conn, _item_id(card_id), "merge_refused", events.OWNER, detail)
-    except Exception:
-        if outcome != "merged":
-            raise
-        logger.exception("%s#%s merged, and recording it failed", repo, number)
-    if outcome == "refused":
-        raise Refusal(409, "refused", extra, _shape(facts | {"refused": extra}))
-    if outcome == "merged":
-        await _store_merge(card, facts)
-    return await _merged_view(card_id, facts)
+    """`merge_press.merge`, under the name its callers use."""
+    from app.board import merge_press
 
-
-async def _take_back(
-    conn: Any, card: dict[str, Any], cards: list[dict[str, Any]]
-) -> tuple[str, dict[str, Any]]:
-    """File the undo card and open its revert in one transaction; its id and a view of it."""
-    facts = await _facts(card, cards)
-    if facts["state"] != "merged":
-        raise Refusal(409, "not_merged", "the pull request is not merged")
-    repo, number, title = facts["repo"], facts["number"], facts["title"]
-    item_id = _item_id(card["id"])
-    item = await backlog.get_item(item_id)
-    filed = await backlog.create_item(
-        type_="planned",
-        title=f"Take back: {title}",
-        source="console",
-        summary=" ".join(TAKE_BACK),
-        repos=[repo],
-        workstream_id=item["workstream_id"],
-        part=item["part"],
-        db=conn,
-    )
-    made = f"item:{filed['id']}"
-    body = "\n".join(
-        [
-            "## Summary",
-            *(f"- {line}" for line in TAKE_BACK),
-            "",
-            f"Reverts #{number}",
-            "",
-            "Kind: fix",
-            f"Card: {str(filed['id'])[:8]}",
-        ]
-    )
-    try:
-        reply = await _ask(
-            "post",
-            f"{repo}/pulls/{number}/revert",
-            json={"title": f"revert: {title}"[:_TITLE_MAX], "body": body},
-            timeout=PRESS_TIMEOUT_S,
-        )
-    except GatewayError as e:
-        if e.status == 409:
-            raise Refusal(409, "refused", str(e)) from e
-        raise
-    opened = reply.get("number") if isinstance(reply, dict) else None
-    if not isinstance(opened, int):
-        raise GatewayError("the gateway named no pull request")
-    await backlog.link_pr(conn, filed["id"], repo, opened, None)
-    was_live = bool(facts["live"] and facts["live"]["state"] == "live")
-    await events.record(
-        conn,
-        item_id,
-        "undo_opened",
-        events.OWNER,
-        {"repo": repo, "number": number, "undo_number": opened, "undo_card": made},
-    )
-    await events.record(
-        conn,
-        filed["id"],
-        "undoes",
-        events.OWNER,
-        {
-            "repo": repo,
-            "number": opened,
-            "undone_number": number,
-            "undone_card": card["id"],
-            "was_live": was_live,
-        },
-    )
-    unread = dict.fromkeys(
-        ("waiting_since why review additions deletions refused merged_at live undo next").split()
-    )
-    return made, _shape(
-        facts
-        | unread
-        | {
-            "card_id": made,
-            "number": opened,
-            "url": reply.get("url"),
-            "title": filed["title"],
-            "state": "open",
-            "head_sha": reply.get("head_sha"),
-            "changes": list(TAKE_BACK),
-            "try_it": [],
-            "checks": {"state": "running", "passed": 0, "total": 0, "failed": []},
-            "undoes": {"number": number, "was_live": was_live},
-            "mergeable": None,
-            "protected": False,
-            "not_live": False,
-            "age_s": 0,
-        }
-    )
+    return await merge_press.merge(card_id, head_sha)
 
 
 async def undo(card_id: str) -> tuple[bool, dict[str, Any]]:
-    """The view of the card that takes this merge back, and whether this call made it."""
-    card, cards = await _card(card_id)
-    repo, number = card["pr"]["repo"], int(card["pr"]["number"])
-    fallback = None
-    async with _locked(f"undo:{repo.lower()}#{number}") as conn:
-        rows = events.latest_of(await events.history(_item_id(card_id)), repo, number)
-        made = (rows.get("undo_opened") or {}).get("detail", {}).get("undo_card")
-        if not any(c["id"] == made for c in await service.cards(all_done=True)):
-            made, fallback = await _take_back(conn, card, cards)
-    try:
-        return fallback is not None, await view(made)
-    except Exception:
-        if fallback is None:
-            raise
-        logger.warning("The view of the new undo card %s failed", made, exc_info=True)
-        return True, fallback
+    """`merge_press.undo`, under the name its callers use."""
+    from app.board import merge_press
+
+    return await merge_press.undo(card_id)

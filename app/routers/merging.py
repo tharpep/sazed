@@ -33,6 +33,11 @@ async def get_merge(card_id: str) -> dict[str, Any]:
     return await _answer(merging.view(card_id))
 
 
+@router.get("/{card_id}/merge/live")
+async def get_live(card_id: str) -> dict[str, Any]:
+    return await _answer(merging.live_now(card_id))
+
+
 @router.post("/{card_id}/merge")
 async def press_merge(card_id: str, body: Press) -> dict[str, Any]:
     return await _answer(merging.merge(card_id, body.head_sha))
