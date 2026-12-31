@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import uuid
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 from unittest.mock import AsyncMock
@@ -16,6 +17,8 @@ from tests.merge_gateway import MERGE_SHA, Gateway
 from tests.waits_world import HOUR, World, uid
 
 KINDS = (
+    "merge_sent",
+    "merge_unsent",
     "merged_here",
     "merge_refused",
     "went_live",
@@ -26,6 +29,8 @@ KINDS = (
 )
 ACTORS = ("pryce", "sazed:github")
 _OFF = ("dismissed", "stale", "parked")
+_PRESSED = ("merge_sent", "merge_unsent", "merged_here")
+_CONNECTIONS: ContextVar[int] = ContextVar("connections", default=0)
 
 
 class Card(NamedTuple):
@@ -56,9 +61,11 @@ class Conn:
         self.held: list[asyncio.Lock] = []
 
     async def __aenter__(self):
+        self.token = _CONNECTIONS.set(_CONNECTIONS.get() + 1)
         return self
 
     async def __aexit__(self, *exc):
+        _CONNECTIONS.reset(self.token)
         return False
 
     def transaction(self):
@@ -103,7 +110,9 @@ class Garden(World):
         self.reviews: dict[int, dict] = {}
         self.outcomes: list[tuple] = []
         self.locks: dict[str, asyncio.Lock] = {}
+        self.fail_on: str | None = None
         self.gateway = Gateway(monkeypatch)
+        self.gateway.watch = _CONNECTIONS.get
         for name, value in (
             ("items", self._items),
             ("latest_review", self._latest_review),
@@ -156,7 +165,7 @@ class Garden(World):
             return ((row if how == "fetchrow" else row["id"]) if row else None,)
         assert not words.startswith(("insert", "update", "delete")), f"unfaked write: {words}"
         if "card_events" in words:
-            rows = self._read_events(args)
+            rows = self._read_events(words, args)
         elif words.startswith("select * from projects"):
             if how == "fetchrow":
                 return (await super().fetchrow(sql, *args),)
@@ -205,10 +214,13 @@ class Garden(World):
         [item_id] = _uuids(args)[:1]
         if "not exists" in sql.lower() and self.events_of(kind, item_id):
             return None
+        if kind == self.fail_on:
+            self.fail_on = None
+            raise RuntimeError(f"could not write {kind}")
         row = {
             "id": len(self.events) + 1,
             "item_id": item_id,
-            "at": datetime.now(UTC),
+            "at": next((a for a in args if isinstance(a, datetime)), datetime.now(UTC)),
             "kind": kind,
             "actor": actor,
             "detail": detail,
@@ -218,13 +230,15 @@ class Garden(World):
             conn.journal.append(lambda: self.events.remove(row))
         return row
 
-    def _read_events(self, args: tuple) -> list[dict]:
+    def _read_events(self, words: str, args: tuple) -> list[dict]:
         ids = _uuids(args)
         items = {i["id"]: i for i in self.items}
         wanted = [a for a in args if isinstance(a, str) and a in KINDS]
         for arg in args:
             if isinstance(arg, list | tuple):
                 wanted += [a for a in arg if a in KINDS]
+        wanted = wanted or [v for v in re.findall(r"'([^']*)'", words) if v in KINDS]
+        since = [a for a in args if isinstance(a, datetime)] if "at >" in words else []
         return [
             items.get(e["item_id"], {})
             | e
@@ -233,8 +247,10 @@ class Garden(World):
                 "repo": e["detail"].get("repo"),
                 "number": e["detail"].get("number"),
             }
-            for e in self.events
-            if (not ids or e["item_id"] in ids) and (not wanted or e["kind"] in wanted)
+            for e in sorted(self.events, key=lambda e: (e["at"], e["id"]))
+            if (not ids or e["item_id"] in ids)
+            and (not wanted or e["kind"] in wanted)
+            and (not since or e["at"] > min(since))
         ]
 
     def _homes_of(self, args: tuple) -> list[dict]:
@@ -290,6 +306,7 @@ class Garden(World):
             "updated_at": stamp,
         }
         row |= {k: v for k, v in fields.items() if v is not None}
+        row["id"] = row.pop("item_id", None) or row["id"]
         self.items.append(row)
         if isinstance(db, Conn) and db.depth:
             db.journal.append(lambda: self.items.remove(row))
@@ -411,10 +428,20 @@ class Garden(World):
                 "item_id": card.uuid,
                 "at": datetime.now(UTC) - ago,
                 "kind": kind,
-                "actor": "pryce" if kind == "merged_here" else "sazed:github",
+                "actor": "pryce" if kind in _PRESSED else "sazed:github",
                 "detail": {"repo": self.repo, "number": card.number} | detail,
             }
         )
+
+    def sent(self, card: Card, ago: timedelta, head: str | None = None) -> None:
+        """The mark a press leaves before it sends the merge."""
+        self.happened(card, "merge_sent", ago, head_sha=head or card.head, base="main")
+
+    def backdate(self, card: Card, **delta) -> None:
+        """Move only the card's events back in time."""
+        for event in self.events:
+            if event["item_id"] == card.uuid:
+                event["at"] -= timedelta(**delta)
 
     def merged(self, card: Card, ago: timedelta = HOUR, *, here: bool = True) -> None:
         """The card as it stands `ago` after its pull request merged."""
