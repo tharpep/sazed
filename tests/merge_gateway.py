@@ -34,7 +34,11 @@ def now() -> str:
 
 
 class Gateway:
-    """Set `on_merge`, `on_revert`, `deploy` or `down`; read back `calls`."""
+    """Set `on_merge`, `on_revert`, `deploy`, `down` or `stall`; read back `calls`.
+
+    `on_merge`: "ok", "refuse:<reason>", "refuse_dark", "dark", "late", "garbage", a status or an
+    error class. `on_revert`: "ok", "lost", "refuse:<reason>", a status or an error class.
+    """
 
     def __init__(self, monkeypatch) -> None:
         self.pulls: dict[tuple[str, int], dict] = {}
@@ -53,6 +57,14 @@ class Gateway:
             "url": None,
         }
         self.before_merge = None
+        self.before_revert = None
+        self.stall = None
+        self.landing: list[tuple[str, int]] = []
+        self.reverted: dict[tuple[str, int], int] = {}
+        self.opened: list[int] = []
+        self.timeouts: list[tuple[str, str, float]] = []
+        self.watch = lambda: 0
+        self.held: list[tuple[str, str]] = []
         monkeypatch.setattr(settings, "gateway_url", URL)
         monkeypatch.setattr(settings, "gateway_api_key", "gw-key")
         client = httpx.AsyncClient(transport=httpx.MockTransport(self._handle))
@@ -101,6 +113,11 @@ class Gateway:
             "merge_commit_sha": MERGE_SHA,
         }
 
+    def land(self) -> None:
+        """Finish the merges whose calls timed out."""
+        while self.landing:
+            self.merge_it(*self.landing.pop())
+
     def made(self, method: str, end: str) -> list[tuple[str, dict, dict | None]]:
         return [(p, q, b) for m, p, q, b in self.calls if m == method and p.endswith(end)]
 
@@ -122,9 +139,18 @@ class Gateway:
         sent = json.loads(request.content) if request.content else None
         query = dict(request.url.params)
         self.calls.append((method, path, query, sent))
+        limit = request.extensions.get("timeout", {}).get("read")
+        self.timeouts.append((method, path, limit))
+        if self.watch():
+            self.held.append((method, path))
         await asyncio.sleep(0)
         if self.down:
             raise httpx.ConnectError("unreachable", request=request)
+        if self.stall and (seconds := self.stall(method, path)):
+            if limit is not None and seconds >= limit:
+                await asyncio.sleep(limit)
+                raise httpx.ReadTimeout("timed out", request=request)
+            await asyncio.sleep(seconds)
         if found := _REPO.search(path):
             if found[2] == "ci":
                 return httpx.Response(200, json=self.runs.get(query["sha"], {"state": "none"}))
@@ -154,6 +180,9 @@ class Gateway:
         outcome = self.on_merge
         if isinstance(outcome, str) and outcome.startswith("refuse:"):
             return httpx.Response(409, json={"detail": outcome.removeprefix("refuse:")})
+        if outcome == "refuse_dark":
+            self.down = True
+            return httpx.Response(409, json={"detail": "Base branch was modified."})
         if pull["merged"]:
             return httpx.Response(409, json={"detail": "Pull Request is not mergeable"})
         sha = (sent or {}).get("sha")
@@ -166,25 +195,39 @@ class Gateway:
         if outcome == "dark":
             self.down = True
             raise httpx.ReadTimeout("timed out", request=request)
+        if outcome == "late":
+            self.landing.append((repo, number))
+            raise httpx.ReadTimeout("timed out", request=request)
+        if outcome == "garbage":
+            return httpx.Response(200, content=b"<html>half an ans")
         if isinstance(outcome, int):
             return httpx.Response(outcome, json={"detail": "GitHub API error"})
         raise outcome("no answer", request=request)
 
     async def _revert(self, request, repo: str, pull: dict, sent) -> httpx.Response:
         await asyncio.sleep(0.02)
+        if self.before_revert:
+            await self.before_revert()
         outcome = self.on_revert
         if isinstance(outcome, str) and outcome.startswith("refuse:"):
             return httpx.Response(409, json={"detail": outcome.removeprefix("refuse:")})
         if isinstance(outcome, int):
             return httpx.Response(outcome, json={"detail": "GitHub API error"})
-        if outcome != "ok":
+        if outcome not in ("ok", "lost"):
             raise outcome("no answer", request=request)
         if not pull["merged"]:
             return httpx.Response(409, json={"detail": "not merged"})
-        number = max(n for _, n in self.pulls) + 1
-        title = (sent or {}).get("title") or f'Revert "{pull["title"]}"'
-        made = self.open(repo, number, head="e" * 40, title=title, body=(sent or {}).get("body"))
+        about = (repo.lower(), pull["number"])
+        number, status = self.reverted.get(about), 200
+        if number is None or self.pulls[(repo.lower(), number)]["state"] != "open":
+            number, status = max(n for _, n in self.pulls) + 1, 201
+            title = (sent or {}).get("title") or f'Revert "{pull["title"]}"'
+            self.open(repo, number, head="e" * 40, title=title, body=(sent or {}).get("body"))
+            self.reverted[about] = number
+            self.opened.append(number)
+        if outcome == "lost":
+            raise httpx.ReadTimeout("timed out", request=request)
+        made = self.pulls[(repo.lower(), number)]
         return httpx.Response(
-            201,
-            json={"number": number, "url": made["url"], "title": title, "head_sha": "e" * 40},
+            status, json={key: made[key] for key in ("number", "url", "title", "head_sha")}
         )
