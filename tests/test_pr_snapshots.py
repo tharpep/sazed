@@ -588,6 +588,17 @@ async def test_a_merged_pr_keeps_recorded_checks_without_asking(gateway):
     assert gateway["saved"][0][1]["checks"] == passing | {"flags": []}
 
 
+async def test_a_merged_pr_asks_again_when_its_checks_had_not_finished(gateway):
+    gateway["pr"] = NEW_PR | {"state": "closed", "merged": True}
+    running = {"state": "running", "passed": 0, "total": 1, "runs": []}
+    await ci_watch._snapshot(REF, _snap() | {"checks": running})
+    assert gateway["saved"][0][1]["checks"] == running | {"flags": []}
+    gateway["ci"] = {"state": "success", "runs": [{"name": "CI", "conclusion": "success"}]}
+    await ci_watch._snapshot(REF, _snap() | {"checks": running})
+    assert gateway["saved"][1][1]["checks"]["state"] == "passing"
+    assert gateway["ci_asked"] == 2
+
+
 async def test_a_failed_ci_call_never_stops_a_merged_state(gateway):
     gateway["pr"] = NEW_PR | {"state": "closed", "merged": True}
     assert await ci_watch._snapshot(REF, None)

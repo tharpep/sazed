@@ -171,11 +171,11 @@ async def _snapshot_checks(
     """(ok, checks to store); not ok when the gateway failed and the old snapshot should stay.
     Passing checks on an unchanged head aren't asked again: the gateway fetches log tails for
     failing runs, so only running and failing ones cost more than one call. A merged or closed
-    PR keeps checks already recorded, and a failed /ci call never stops its final state."""
+    PR keeps finished checks already recorded, and a failed /ci call never stops its final state."""
     sha = prs.head_sha(pr)
     old_checks = (old or {}).get("checks")
     final = prs.state(pr) in ("merged", "closed")
-    if final and old_checks is not None:
+    if final and old_checks is not None and old_checks.get("state") != "running":
         return True, old_checks
     if sha and old and old["head_sha"] == sha and (old_checks or {}).get("state") == "passing":
         return True, old_checks
@@ -183,7 +183,7 @@ async def _snapshot_checks(
         return True, prs.checks(None)
     ci = await _ci(ref["repo"], sha)
     if ci is None:
-        return final, None
+        return final, old_checks
     found = prs.checks(ci)
     if ci.get("state") == "none":
         same = old and old["head_sha"] == sha and old["state"] == prs.state(pr)
