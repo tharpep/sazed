@@ -61,7 +61,7 @@ def _source_short(card: dict[str, Any] | None) -> dict[str, str]:
     return {f"source_{key}": value for key, value in names.ref_short(card).items()}
 
 
-_UNNAMED = {"act": None, "project": None, "part": None}
+_UNNAMED = {"act": None, "project": None, "part": None, "look": [], "by_hand": False}
 
 
 def _board(cmd: dict[str, Any], projects: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -135,6 +135,7 @@ def _needs(
     for w, slug in _waiting(known, projects):
         since = datetime.fromisoformat(w["since"]) if w["since"] else None
         named = {"act": w["kind"], "project": slug, "part": w["part"]}
+        named |= {"look": w.get("look", []), "by_hand": w.get("by_hand", False)}
         if w["kind"] == "say":
             add("card", w["text"], w["title"], since, {}, False, named)
             continue
@@ -147,6 +148,8 @@ def _needs(
             add("plan", w["title"], card["repo"] or "plan", since, ref, False, named)
         else:
             title = waits.HAND_NAME if w["kind"] == "hand" else card["next"]
+            if "not_live" in named["look"]:
+                title = "It did not go live"
             named |= _source_short(card)
             add("card", title, w["title"], since, ref, card["next"] in BLOCKING_NEXT, named)
     found.sort(key=lambda item: (not item[0], item[1] is None, item[1] or _NEVER))

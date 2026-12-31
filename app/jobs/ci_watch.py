@@ -196,6 +196,7 @@ async def _snapshot(ref: dict[str, Any], old: dict[str, Any] | None) -> bool:
     """Store one PR's state, checks and review; False when the gateway failed, leaving the old
     snapshot and its fetched time in place."""
     from app.backlog import store as backlog_store  # lazy: keeps the jobs package import-light
+    from app.board import merging
 
     pr = await pull_request(ref["repo"], ref["number"])
     if pr is None:
@@ -203,6 +204,9 @@ async def _snapshot(ref: dict[str, Any], old: dict[str, Any] | None) -> bool:
     ok, pr_checks = await _snapshot_checks(ref, pr, old)
     if not ok:
         return False
+    if pr_checks is not None:
+        flags = await merging.snapshot_flags(ref["repo"], ref["number"], pr)
+        pr_checks = pr_checks | {"flags": flags}
     job_review = prs.review(await board_store.latest_review(ref["repo"], ref["number"]))
     review = prs.stricter(job_review, prs.body_review(pr.get("body")))
     snap = prs.snapshot(pr, pr_checks, review)

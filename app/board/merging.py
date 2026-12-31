@@ -1,6 +1,7 @@
 """Merging a card's pull request from the console: what is read, and the view of it."""
 
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -25,6 +26,8 @@ FOLLOWS_PER_PASS = 10
 PRESS_TIMEOUT_S = 40.0
 TAKE_BACK = ("Only this change is removed.", "Anything merged since stays.")
 _TITLE_MAX = 72
+DEPLOYS_ASKED_EVERY_S = 3600
+_asked: dict[tuple[str, str | None], tuple[float, bool | None]] = {}
 
 _VIEW = (
     "card_id repo number url title project part waiting_since state head_sha changes try_it why "
@@ -104,6 +107,35 @@ async def _deploys(repo: str, base: str | None, sha: str | None = None) -> dict[
         logger.warning("Deploys of %s could not be read", repo, exc_info=True)
         return None
     return found if isinstance(found, dict) else None
+
+
+async def _by_itself(repo: str, base: str | None) -> bool | None:
+    """Whether the repo goes live by itself, asked at most once every DEPLOYS_ASKED_EVERY_S."""
+    about = (repo.lower(), base)
+    asked, known = _asked.get(about, (None, None))
+    if asked is None or time.monotonic() - asked >= DEPLOYS_ASKED_EVERY_S:
+        _asked[about] = time.monotonic(), known
+        found = (await _deploys(repo, base) or {}).get("by_itself")
+        known = found if isinstance(found, bool) else known
+        _asked[about] = time.monotonic(), known
+    return known
+
+
+async def snapshot_flags(repo: str, number: int, pr: dict[str, Any]) -> list[str]:
+    """What the board keeps about a pull request for a merge wait's `look` and `by_hand`."""
+    flags = []
+    if merge_view.is_protected(pr.get("body")):
+        flags.append("protected")
+    if pr.get("mergeable") is False:
+        flags.append("conflict")
+    try:
+        if await events.is_undo(repo, number):
+            flags.append("undo")
+        if await _by_itself(repo, pr.get("base")) is False:
+            flags.append("by_hand")
+    except Exception:
+        logger.warning("Flags of %s#%s are incomplete", repo, number, exc_info=True)
+    return flags
 
 
 def _item_id(card_id: str) -> uuid.UUID:
@@ -415,7 +447,8 @@ async def _store_merge(card: dict[str, Any], facts: dict[str, Any]) -> None:
         pr = facts["_pull"] | (await _look(repo, number) or {})
         pr |= {"state": "closed", "merged": True}
         pr["merged_at"] = pr.get("merged_at") or datetime.now(UTC).isoformat()
-        found = prs.snapshot(pr, facts["_checks"], facts["_review"])
+        checks = facts["_checks"] | {"flags": await snapshot_flags(repo, number, pr)}
+        found = prs.snapshot(pr, checks, facts["_review"])
         await store.save_pr_snapshot(prs.key(repo, number), found)
 
     async def close() -> None:

@@ -67,6 +67,7 @@ def block(ref: dict[str, Any] | None, snap: dict[str, Any] | None) -> dict[str, 
             "deletions": None,
             "merged_at": None,
             "fetched_at": None,
+            "flags": [],
         }
     review = None
     if snap["review_verdict"]:
@@ -75,9 +76,14 @@ def block(ref: dict[str, Any] | None, snap: dict[str, Any] | None) -> dict[str, 
             "source": snap["review_source"],
             "url": snap["review_url"] or url,
         }
+    checks, flags = snap["checks"], []
+    if isinstance(checks, dict):
+        flags = checks.get("flags") or []
+        checks = {key: value for key, value in checks.items() if key != "flags"}
     return out | {
         "state": snap["state"],
-        "checks": snap["checks"],
+        "checks": checks,
+        "flags": flags,
         "review": review,
         "additions": snap["additions"],
         "deletions": snap["deletions"],
