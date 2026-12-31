@@ -15,7 +15,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from app.board import service
+from app.board import projects, service
 from app.config import settings
 from app.jobs import ci_watch
 from app.main import app
@@ -90,7 +90,8 @@ def recorded_once(garden: Garden, card: Card) -> dict:
 
 
 @pytest.mark.parametrize(
-    "method, end", [("GET", "/merge"), ("POST", "/merge"), ("POST", "/merge/undo")]
+    "method, end",
+    [("GET", "/merge"), ("POST", "/merge"), ("POST", "/merge/undo"), ("GET", "/merge/live")],
 )
 @pytest.mark.parametrize("key", ["", "wrong"])
 async def test_the_routes_need_the_key(api, garden, method, end, key):
@@ -113,6 +114,7 @@ async def test_a_card_with_no_pull_request_or_of_another_kind_is_not_found(api, 
     for response in (
         await api.get(f"/board/{card_id}/merge"),
         await api.post(f"/board/{card_id}/merge", json=body),
+        await api.get(f"/board/{card_id}/merge/live"),
     ):
         assert response.status_code == 404, response.text
         assert response.json()["detail"] != "Not Found"
@@ -349,17 +351,34 @@ async def test_githubs_refusal_is_told_and_shown_until_the_head_moves(api, garde
     found = await view(api, card)
     assert found["refused"] == "A required check has not run."
     assert "refused" in found["warnings"]
+    assert found["blocked"] is None
     garden.pull(card)["head_sha"] = "f" * 40
     garden.gateway.ci("f" * 40, "success", ("tests", "success"))
     found = await view(api, card)
     assert (found["refused"], found["warnings"]) == (None, [])
 
 
-LOST = [httpx.ReadTimeout, httpx.ConnectError, httpx.RemoteProtocolError, 500, 502, 503, 504]
-LOST_IDS = ["timeout", "no_connection", "dropped", "500", "502", "503", "504"]
+UNSURE = [httpx.ReadTimeout, httpx.RemoteProtocolError, 500, 502, 503, 504, "garbage"]
+UNSURE_IDS = ["timeout", "dropped", "500", "502", "503", "504", "broken_answer"]
+SURE = [400, 403, 404, 422, httpx.ConnectError]
+SURE_IDS = ["400", "403", "404", "422", "no_connection"]
 
 
-@pytest.mark.parametrize("outcome", LOST, ids=LOST_IDS)
+def marks(garden: Garden, card: Card) -> list[str]:
+    kinds = ("merge_sent", "merge_unsent", "merge_refused", "merged_here")
+    return [e["kind"] for e in garden.events if e["item_id"] == card.uuid and e["kind"] in kinds]
+
+
+async def lost(api, garden, card: Card | None = None) -> Card:
+    """A card whose press timed out, with GitHub still calling its pull request open."""
+    card = card or garden.ready()
+    garden.gateway.on_merge = "late"
+    refusal(await press(api, card), 502, "unknown")
+    garden.gateway.on_merge = "ok"
+    return card
+
+
+@pytest.mark.parametrize("outcome", UNSURE, ids=UNSURE_IDS)
 async def test_a_lost_answer_for_a_merge_that_happened_is_a_success(api, garden, outcome):
     card = garden.ready()
     garden.gateway.on_merge, garden.gateway.merged_anyway = outcome, True
@@ -371,13 +390,67 @@ async def test_a_lost_answer_for_a_merge_that_happened_is_a_success(api, garden,
     assert len(garden.gateway.merges) == 1
 
 
-@pytest.mark.parametrize("outcome", LOST, ids=LOST_IDS)
-async def test_a_lost_answer_for_a_merge_that_did_not_happen_is_not_merged(api, garden, outcome):
+@pytest.mark.parametrize("outcome", UNSURE, ids=UNSURE_IDS)
+async def test_still_open_after_a_lost_answer_is_unknown(api, garden, outcome):
+    card = garden.ready()
+    garden.gateway.on_merge = outcome
+    refusal(await press(api, card), 502, "unknown")
+    nothing_merged(garden, card)
+    assert len(garden.gateway.merges) == 1
+    assert marks(garden, card) == ["merge_sent"]
+    found = await view(api, card)
+    assert (found["state"], found["blocked"], found["can_merge"]) == ("open", "sending", False)
+
+
+@pytest.mark.parametrize("outcome", SURE, ids=SURE_IDS)
+async def test_a_merge_that_surely_was_not_made_can_be_pressed_at_once(api, garden, outcome):
     card = garden.ready()
     garden.gateway.on_merge = outcome
     refusal(await press(api, card), 502, "not_merged")
     nothing_merged(garden, card)
-    assert len(garden.gateway.merges) == 1
+    assert marks(garden, card) == ["merge_sent", "merge_unsent"]
+    found = await view(api, card)
+    assert (found["blocked"], found["can_merge"]) == (None, True)
+    garden.gateway.on_merge = "ok"
+    response = await press(api, card)
+    assert response.status_code == 200, response.text
+    assert len(garden.gateway.merges) == 2
+    recorded_once(garden, card)
+
+
+async def test_the_mark_is_written_before_the_merge_is_sent(api, garden):
+    card = garden.ready(base="release")
+    seen = []
+
+    async def look():
+        seen.extend(e["detail"] for e in garden.events_of("merge_sent", card.uuid))
+
+    garden.gateway.before_merge = look
+    assert (await press(api, card)).status_code == 200
+    [mark] = seen
+    assert (mark["repo"].lower(), mark["number"]) == (garden.repo, card.number)
+    assert (mark["head_sha"], mark["base"]) == (card.head, "release")
+
+
+async def test_a_409_that_cannot_be_checked_is_unknown(api, garden):
+    card = garden.ready()
+    garden.gateway.on_merge = "refuse_dark"
+    refusal(await press(api, card), 502, "unknown")
+    assert marks(garden, card) == ["merge_sent"]
+    garden.gateway.down = False
+    assert (await view(api, card))["blocked"] == "sending"
+
+
+async def test_a_409_for_a_pull_request_found_merged_is_a_success(api, garden):
+    card = garden.ready()
+
+    async def someone_else():
+        garden.gateway.merge_it(garden.repo, card.number)
+
+    garden.gateway.before_merge = someone_else
+    response = await press(api, card)
+    assert response.status_code == 200, response.text
+    recorded_once(garden, card)
 
 
 async def test_a_merge_that_cannot_be_looked_up_is_unknown(api, garden):
@@ -386,6 +459,10 @@ async def test_a_merge_that_cannot_be_looked_up_is_unknown(api, garden):
     refusal(await press(api, card), 502, "unknown")
     assert garden.events_of("merged_here") == []
     assert garden.item(card.uuid)["status"] == "shortlisted"
+    garden.gateway.down = False
+    assert (await view(api, card))["state"] == "merged"
+    [event] = garden.events_of("merged_here")
+    assert (event["item_id"], event["detail"]["head_sha"]) == (card.uuid, card.head)
 
 
 async def test_another_head_merged_meanwhile_is_not_reported_as_this_press(api, garden):
@@ -401,6 +478,9 @@ async def test_another_head_merged_meanwhile_is_not_reported_as_this_press(api, 
     assert response.status_code in (409, 502), response.text
     assert len(garden.gateway.merges) == 1
     assert garden.events_of("merged_here") == []
+    await view(api, card)
+    await merging().follow()
+    assert garden.events_of("merged_here") == []
 
 
 async def test_a_gateway_failure_before_the_merge_call_is_not_merged(api, garden):
@@ -408,7 +488,178 @@ async def test_a_gateway_failure_before_the_merge_call_is_not_merged(api, garden
     garden.gateway.down = True
     refusal(await press(api, card), 502, "not_merged")
     assert garden.gateway.merges == []
+    assert marks(garden, card) == []
     nothing_merged(garden, card)
+
+
+async def test_a_press_while_sending_merges_nothing(api, garden):
+    card = await lost(api, garden)
+    detail = refusal(await press(api, card), 409, "blocked")
+    assert (detail["reason"], detail["view"]["blocked"]) == ("sending", "sending")
+    assert len(garden.gateway.merges) == 1
+    nothing_merged(garden, card)
+
+
+async def test_sending_lasts_90_seconds_and_then_it_can_be_pressed_again(api, garden):
+    card = await lost(api, garden)
+    garden.backdate(card, seconds=80)
+    assert (await view(api, card))["blocked"] == "sending"
+    garden.backdate(card, seconds=15)
+    found = await view(api, card)
+    assert (found["blocked"], found["can_merge"]) == (None, True)
+    response = await press(api, card)
+    assert response.status_code == 200, response.text
+    assert len(garden.gateway.merges) == 2
+    recorded_once(garden, card)
+
+
+async def test_a_new_commit_is_not_sending(api, garden):
+    card = await lost(api, garden)
+    garden.pull(card)["head_sha"] = "f" * 40
+    garden.gateway.ci("f" * 40, "success", ("tests", "success"))
+    found = await view(api, card)
+    assert (found["blocked"], found["can_merge"]) == (None, True)
+
+
+async def test_two_presses_at_once_with_a_lost_answer_send_once(api, garden):
+    card = garden.ready()
+    garden.gateway.on_merge = "late"
+    answers = await asyncio.gather(press(api, card), press(api, card))
+    assert sorted(a.status_code for a in answers) == [409, 502], [a.text for a in answers]
+    assert sorted(a.json()["detail"]["code"] for a in answers) == ["blocked", "unknown"]
+    assert len(garden.gateway.merges) == 1
+
+
+async def landed_late(api, garden) -> tuple[Card, datetime]:
+    """A press that was not answered, whose merge went through 20 s ago."""
+    card = await lost(api, garden)
+    garden.backdate(card, seconds=40)
+    garden.gateway.land()
+    at = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=20)
+    garden.pull(card)["merged_at"] = at.isoformat()
+    return card, at
+
+
+async def _by_view(api, card: Card) -> None:
+    assert (await view(api, card))["state"] == "merged"
+
+
+async def _by_press(api, card: Card) -> None:
+    response = await press(api, card)
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "merged"
+
+
+async def _by_follow(api, card: Card) -> None:
+    await merging().follow()
+
+
+async def _by_live(api, card: Card) -> None:
+    await live(api, card)
+
+
+FINDERS = [_by_view, _by_press, _by_follow, _by_live]
+
+
+def found_late(garden: Garden, card: Card, at: datetime) -> None:
+    [event] = garden.events_of("merged_here")
+    assert (event["item_id"], event["at"]) == (card.uuid, at)
+    detail = event["detail"]
+    assert (detail["repo"].lower(), detail["number"]) == (garden.repo, card.number)
+    assert (detail["sha"], detail["head_sha"], detail["base"]) == (MERGE_SHA, card.head, "main")
+
+
+@pytest.mark.parametrize("first", FINDERS, ids=["view", "second_press", "follow", "live"])
+async def test_a_merge_that_lands_late_is_recorded_once_with_githubs_time(api, garden, first):
+    card, at = await landed_late(api, garden)
+    await first(api, card)
+    found_late(garden, card, at)
+    for again in FINDERS:
+        await again(api, card)
+    found_late(garden, card, at)
+    assert len(garden.gateway.merges) == 1
+
+
+async def test_a_late_merge_found_by_everything_at_once_is_recorded_once(api, garden):
+    card, at = await landed_late(api, garden)
+    await asyncio.gather(*(find(api, card) for find in FINDERS))
+    found_late(garden, card, at)
+
+
+async def test_a_merge_that_landed_late_is_followed_like_any_other(api, garden):
+    card, _ = await landed_late(api, garden)
+    deployed(garden, "live")
+    await merging().follow()
+    await merging().follow()
+    assert words(garden, card) == ["went_live"]
+
+
+@pytest.mark.parametrize("minutes, found", [(50, 1), (70, 0)], ids=["50_min", "70_min"])
+async def test_follow_looks_at_marks_of_the_last_hour(api, garden, minutes, found):
+    card = garden.ready()
+    garden.sent(card, minutes * MINUTE)
+    garden.gateway.merge_it(garden.repo, card.number)
+    await merging().follow()
+    assert len(garden.events_of("merged_here")) == found
+    await view(api, card)
+    assert len(garden.events_of("merged_here")) == 1
+
+
+@pytest.mark.parametrize(
+    "spoil, blocked",
+    [
+        (_failing, "sending"),
+        (_running, "sending"),
+        (_conflict, "sending"),
+        (_changes, "sending"),
+        (_draft, "draft"),
+        (_closed, "closed"),
+    ],
+    ids=["failing", "running", "conflict", "changes", "draft", "closed"],
+)
+async def test_sending_comes_before_every_reason_but_draft_and_closed(api, garden, spoil, blocked):
+    card = await lost(api, garden)
+    spoil(garden, card)
+    assert (await view(api, card))["blocked"] == blocked
+
+
+async def test_the_merge_call_is_given_40_seconds(api, garden):
+    assert (await press(api, garden.ready())).status_code == 200
+    assert [limit for method, _, limit in garden.gateway.timeouts if method == "PUT"] == [40]
+
+
+async def test_the_reads_before_a_merge_get_15_seconds_in_all(api, garden):
+    card = garden.ready()
+    reads = []
+
+    def stall(method: str, path: str) -> float:
+        if method != "GET":
+            return 0
+        reads.append(path)
+        return 10 if len(reads) == 1 else 3600
+
+    garden.gateway.stall = stall
+    started = time.monotonic()
+    response = await asyncio.wait_for(press(api, card), 20)
+    assert time.monotonic() - started < 17
+    refusal(response, 502, "not_merged")
+    assert garden.gateway.merges == []
+    nothing_merged(garden, card)
+
+
+async def test_the_answer_after_a_merge_does_not_wait_for_a_slow_view(api, garden):
+    card = garden.ready()
+    garden.gateway.stall = lambda method, path: (
+        3600 if method == "GET" and garden.gateway.merges else 0
+    )
+    started = time.monotonic()
+    response = await asyncio.wait_for(press(api, card), 20)
+    assert time.monotonic() - started < 7
+    assert response.status_code == 200, response.text
+    assert response.json()["state"] == "merged"
+    assert response.json()["live"]["state"] == "waiting"
+    recorded_once(garden, card)
+    assert garden.item(card.uuid)["status"] == "done"
 
 
 async def test_a_second_press_merges_nothing_more_and_records_nothing_more(api, garden):
@@ -436,6 +687,9 @@ async def test_a_pull_request_already_merged_on_github_answers_with_its_view(api
     assert response.status_code == 200, response.text
     assert response.json()["state"] == "merged"
     assert garden.gateway.merges == []
+    await view(api, card)
+    await merging().follow()
+    assert garden.events_of("merged_here") == []
 
 
 async def test_the_webhook_may_close_the_card_before_the_press_returns(api, garden):
@@ -590,6 +844,91 @@ async def test_a_merged_undo_marks_nothing_on_the_first_card(api, garden):
     assert [e["kind"] for e in garden.events if e["item_id"] == card.uuid] == before
     first = await view(api, card)
     assert (first["state"], first["undo"]) == ("merged", made["card_id"])
+    again = await undo(api, card)
+    assert (again.status_code, again.json()["card_id"]) == (200, made["card_id"]), again.text
+    assert len(garden.gateway.reverts) == 1
+
+
+def take_backs(garden: Garden) -> list[dict]:
+    return [i for i in garden.items if i["title"].startswith("Take back")]
+
+
+async def test_the_revert_is_asked_for_before_the_card_is_filed(api, garden):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    filed = []
+
+    async def look():
+        filed.append(len(take_backs(garden)))
+
+    garden.gateway.before_revert = look
+    assert (await undo(api, card)).status_code == 201
+    assert filed == [0]
+
+
+async def test_an_undo_whose_answer_was_lost_ends_with_one_revert_and_one_card(api, garden):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    garden.gateway.on_revert = "lost"
+    first = await undo(api, card)
+    assert first.status_code in (201, 502), first.text
+    if first.status_code == 502:
+        assert take_backs(garden) == []
+        assert garden.events_of("undo_opened") == []
+    garden.gateway.on_revert = "ok"
+    second = await undo(api, card)
+    assert second.status_code in (200, 201), second.text
+    third = await undo(api, card)
+    assert third.status_code == 200, third.text
+    [made] = take_backs(garden)
+    assert second.json()["card_id"] == third.json()["card_id"] == f"item:{made['id']}"
+    assert garden.gateway.opened == [made["pr_number"]]
+    assert len(garden.events_of("undo_opened", card.uuid)) == 1
+    assert len(garden.events_of("undoes", made["id"])) == 1
+
+
+@pytest.mark.parametrize("kind", ["undo_opened", "undoes"])
+async def test_a_failure_while_filing_the_undo_leaves_nothing_half_done(api, garden, kind):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    garden.fail_on = kind
+    try:
+        status = (await undo(api, card)).status_code
+    except RuntimeError:
+        status = 500
+    assert status >= 500
+    assert take_backs(garden) == []
+    assert garden.events_of("undo_opened") == []
+    assert garden.events_of("undoes") == []
+    response = await undo(api, card)
+    assert response.status_code == 201, response.text
+    [made] = take_backs(garden)
+    assert garden.gateway.opened == [made["pr_number"]]
+
+
+async def test_two_undo_presses_at_once_make_one_card(api, garden):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    answers = await asyncio.gather(undo(api, card), undo(api, card))
+    assert sorted(a.status_code for a in answers) == [200, 201], [a.text for a in answers]
+    assert len(garden.gateway.reverts) == 1
+    assert len(take_backs(garden)) == 1
+
+
+@pytest.mark.parametrize("status", ["dismissed", "parked", "stale"])
+async def test_an_undo_card_that_was_put_away_comes_back(api, garden, status):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    first = await undo(api, card)
+    assert first.status_code == 201, first.text
+    [made] = take_backs(garden)
+    made["status"] = status
+    again = await undo(api, card)
+    assert again.status_code == 200, again.text
+    assert again.json()["card_id"] == first.json()["card_id"]
+    assert [c["status"] for c in take_backs(garden)] == ["new"]
+    assert len(garden.gateway.reverts) == 1
+    assert len(garden.events_of("undo_opened")) == 1
 
 
 def deployed(garden: Garden, state: str, url: str | None = None) -> str | None:
@@ -671,6 +1010,11 @@ async def test_a_repo_that_does_not_go_live_by_itself_says_none(api, garden):
     found = await view(api, card)
     assert found["live"]["state"] == "none"
     assert found["deploys"] == {"by_itself": False, "minutes": None}
+    deployed(garden, "live")
+    await merging().follow()
+    assert (await view(api, card))["live"]["state"] == "none"
+    assert (await live(api, card))["live"]["state"] == "none"
+    assert words(garden, card) == ["no_deploy"]
 
 
 async def test_no_deploy_is_waited_for_ten_minutes(api, garden):
@@ -687,13 +1031,258 @@ async def test_no_deploy_is_waited_for_ten_minutes(api, garden):
     assert (await view(api, card))["live"]["state"] == "none"
 
 
-async def test_a_merge_older_than_three_days_is_not_asked_about(garden):
+async def test_a_merge_older_than_seven_days_is_not_asked_about(garden):
     card = garden.ready()
-    garden.merged(card, 4 * DAY)
+    garden.merged(card, 8 * DAY)
     deployed(garden, "live")
     await merging().follow()
     assert words(garden, card) == []
     assert asked_about_the_merge(garden) == 0
+
+
+async def test_every_merge_is_followed_for_seven_days(garden):
+    card = garden.ready()
+    garden.merged(card, 6 * DAY)
+    deployed(garden, "live")
+    await merging().follow()
+    assert words(garden, card) == ["went_live"]
+
+
+async def test_following_on_day_five_turns_not_live_into_went_live(api, garden):
+    card = did_not_go_live(garden, 5 * DAY)
+    deployed(garden, "live")
+    await merging().follow()
+    assert words(garden, card) == ["not_live", "went_live"]
+    assert (await board_card(card))["not_live"] is False
+    assert card.id not in await waits_on(garden)
+    assert (await view(api, card))["live"]["state"] == "live"
+
+
+async def no_deploy_yet(api, garden) -> Card:
+    """A merge in a repo that goes live by itself, for which no deploy showed in ten minutes."""
+    card = garden.ready(step=garden.project("garden"))
+    await merged_by_press(api, garden, card)
+    garden.age(card, minutes=12)
+    await merging().follow()
+    assert words(garden, card) == ["no_deploy"]
+    return card
+
+
+@pytest.mark.parametrize(
+    "end, word", [("live", "went_live"), ("failed", "not_live")], ids=["live", "failed"]
+)
+async def test_a_deploy_that_starts_after_no_deploy_is_still_followed(api, garden, end, word):
+    card = await no_deploy_yet(api, garden)
+    deployed(garden, "running")
+    await merging().follow()
+    assert words(garden, card) == ["no_deploy"]
+    deployed(garden, end, LOG if end == "failed" else None)
+    await merging().follow()
+    await merging().follow()
+    assert words(garden, card) == ["no_deploy", word]
+    assert (await view(api, card))["live"]["state"] == end
+    assert (await live(api, card))["live"]["state"] == end
+    assert (card.id in await waits_on(garden)) is (end == "failed")
+
+
+async def test_a_late_deploy_that_failed_and_then_worked_ends_live(api, garden):
+    card = await no_deploy_yet(api, garden)
+    deployed(garden, "failed", LOG)
+    await merging().follow()
+    deployed(garden, "live")
+    await merging().follow()
+    assert words(garden, card) == ["no_deploy", "not_live", "went_live"]
+    assert (await view(api, card))["live"]["state"] == "live"
+    assert (await live(api, card))["live"]["state"] == "live"
+    assert card.id not in await waits_on(garden)
+
+
+@pytest.mark.parametrize(
+    "older, newer, state",
+    [
+        ("no_deploy", "not_live", "failed"),
+        ("not_live", "went_live", "live"),
+        ("no_deploy", "went_live", "live"),
+    ],
+    ids=["then_failed", "failed_then_live", "then_live"],
+)
+async def test_the_newest_word_decides_on_every_page(api, garden, older, newer, state):
+    card = garden.ready(step=garden.project("garden"))
+    garden.merged(card, 3 * DAY)
+    for word, ago in ((older, 2 * DAY), (newer, DAY)):
+        detail = {"not_live": {"url": LOG}, "went_live": {"at": datetime.now(UTC).isoformat()}}
+        garden.happened(card, word, ago, **detail.get(word, {}))
+    garden.gateway.deploy = None
+    assert (await view(api, card))["live"]["state"] == state
+    assert (await live(api, card))["live"]["state"] == state
+    assert (await board_card(card))["not_live"] is (newer == "not_live")
+
+
+async def test_a_merge_whose_undo_is_still_open_is_followed(api, garden):
+    card = did_not_go_live(garden)
+    assert (await undo(api, card)).status_code == 201
+    deployed(garden, "live")
+    await merging().follow()
+    assert words(garden, card) == ["not_live", "went_live"]
+
+
+@pytest.mark.parametrize("where", ["console", "github"])
+async def test_a_merge_that_was_taken_back_is_not_followed_once_its_undo_merged(api, garden, where):
+    card = did_not_go_live(garden)
+    response = await undo(api, card)
+    assert response.status_code == 201, response.text
+    made = response.json()
+    [row] = take_backs(garden)
+    back = Card(made["card_id"], row["id"], made["number"], made["head_sha"])
+    if where == "console":
+        await merged_by_press(api, garden, back)
+    else:
+        garden.snaps[(garden.repo, back.number)] = garden.snaps[(garden.repo, card.number)] | {
+            "number": back.number,
+            "head_sha": back.head,
+        }
+        garden.merged(back, MINUTE, here=False)
+    deployed(garden, "live")
+    await merging().follow()
+    await view(api, card)
+    await live(api, card)
+    await merging().follow()
+    assert words(garden, card) == ["not_live"]
+    assert (await board_card(card))["not_live"] is False
+
+
+async def live(api, card: Card) -> dict:
+    response = await api.get(f"/board/{card.id}/merge/live")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def close_the_board(monkeypatch) -> None:
+    shut = AsyncMock(side_effect=AssertionError("the board was read"))
+    for owner, name in ((service, "cards"), (service, "read"), (service.store, "items")):
+        monkeypatch.setattr(owner, name, shut)
+
+
+async def test_live_reads_no_board_and_makes_one_gateway_call(api, garden, monkeypatch):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    close_the_board(monkeypatch)
+    garden.gateway.calls.clear()
+    waiting = {"state": "waiting", "at": None, "url": None}
+    assert await live(api, card) == {"live": waiting, "undo": None}
+    [(method, path, query, _)] = garden.gateway.calls
+    assert (method, path.rsplit("/", 1)[-1]) == ("GET", "deploys")
+    assert query == {"sha": MERGE_SHA, "branch": "main"}
+    assert words(garden, card) == []
+
+    at = deployed(garden, "live")
+    garden.gateway.calls.clear()
+    found = (await live(api, card))["live"]
+    assert found["state"] == "live"
+    assert same_moment(found["at"], at)
+    assert len(garden.gateway.calls) == 1
+    assert words(garden, card) == ["went_live"]
+
+    garden.gateway.calls.clear()
+    assert (await live(api, card))["live"]["state"] == "live"
+    assert len(garden.gateway.calls) <= 1
+    assert all(path.endswith("/deploys") for _, path, _, _ in garden.gateway.calls)
+    assert words(garden, card) == ["went_live"]
+
+
+async def test_live_records_a_failed_deploy_on_the_way(api, garden):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    deployed(garden, "failed", LOG)
+    assert (await live(api, card))["live"] == {"state": "failed", "at": None, "url": LOG}
+    assert words(garden, card) == ["not_live"]
+
+
+async def test_live_names_the_undo_from_the_cards_events(api, garden, monkeypatch):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    made = (await undo(api, card)).json()["card_id"]
+    close_the_board(monkeypatch)
+    assert (await live(api, card))["undo"] == made
+
+
+async def test_live_is_still_waiting_when_the_deploys_cannot_be_read(api, garden):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    garden.gateway.deploy = None
+    assert (await live(api, card))["live"]["state"] == "waiting"
+    assert words(garden, card) == []
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["open", "merged_elsewhere"])
+async def test_live_without_a_merge_made_here_answers_as_the_view_does(api, garden, merged):
+    card = garden.ready()
+    if merged:
+        garden.merged(card, here=False)
+    found = await view(api, card)
+    assert await live(api, card) == {"live": found["live"], "undo": found["undo"]}
+    assert marks(garden, card) == []
+
+
+async def test_a_merged_view_shows_the_snapshots_checks_and_asks_no_ci(api, garden):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    garden.snaps[(garden.repo, card.number)]["checks"] = {
+        "state": "failing",
+        "passed": 6,
+        "total": 7,
+        "runs": [{"name": "tests", "conclusion": "failure"}],
+    }
+    garden.gateway.calls.clear()
+    found = await view(api, card)
+    assert found["checks"] == {"state": "failing", "passed": 6, "total": 7, "failed": ["tests"]}
+    assert garden.gateway.made("GET", "/ci") == []
+
+
+async def test_a_press_asks_no_ci_once_the_merge_is_made(api, garden):
+    card = garden.ready()
+    await merged_by_press(api, garden, card)
+    sent = next(i for i, call in enumerate(garden.gateway.calls) if call[0] == "PUT")
+    assert [p for _, p, _, _ in garden.gateway.calls[sent + 1 :] if p.endswith("/ci")] == []
+
+
+async def test_no_connection_is_held_while_github_is_asked(api, garden):
+    card = garden.ready()
+    await view(api, card)
+    await merged_by_press(api, garden, card)
+    await merging().follow()
+    await view(api, card)
+    await live(api, card)
+    await undo(api, card)
+    await undo(api, card)
+    await lost(api, garden, garden.ready("other"))
+    garden.gateway.land()
+    await merging().follow()
+    assert len(garden.gateway.merges) == 2
+    assert len(garden.gateway.reverts) == 1
+    assert garden.gateway.held == []
+
+
+async def test_a_failed_read_for_by_hand_is_asked_again_after_five_minutes(garden, monkeypatch):
+    real, ahead = time.monotonic, [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: real() + ahead[0])
+    card = garden.ready()
+    pr = dict(garden.pull(card))
+    answer = garden.gateway.deploy | {"by_itself": False}
+
+    async def flags(minutes_later: int) -> list[str]:
+        ahead[0] += minutes_later * 60
+        return await merging().snapshot_flags(garden.repo, card.number, pr)
+
+    garden.gateway.deploy = None
+    assert "by_hand" not in await flags(0)
+    garden.gateway.deploy = answer
+    assert "by_hand" not in await flags(4)
+    assert len(garden.gateway.asked_deploys) == 1
+    assert "by_hand" in await flags(2)
+    assert len(garden.gateway.asked_deploys) == 2
+    assert "by_hand" in await flags(6)
+    assert len(garden.gateway.asked_deploys) == 2
 
 
 @pytest.mark.parametrize("failure", ["down", "error"])
@@ -771,6 +1360,14 @@ async def test_a_merged_card_that_did_not_go_live_still_waits(garden):
     assert (found["stage"], found["not_live"], found["merges"]) == ("done", True, True)
     wait = (await waits_on(garden))[card.id]
     assert (wait["kind"], wait["look"], wait["by_hand"]) == ("merge", ["not_live"], False)
+
+
+async def test_a_project_with_a_change_that_did_not_go_live_waits_for_pryce(garden):
+    card = did_not_go_live(garden)
+    garden.card("later", str(garden.steps[0]["id"]))
+    [found] = [p for p in await projects.list_projects() if p["slug"] == "garden"]
+    assert found["lines"]["group"] == "you"
+    assert (found["lines"]["next"]["act"], found["lines"]["next"]["card_id"]) == ("merge", card.id)
 
 
 async def test_it_stops_waiting_after_seven_days(garden):
