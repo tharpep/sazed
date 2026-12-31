@@ -60,6 +60,7 @@ def card(
     short=None,
     made=30 * DAY,
     reason="",
+    not_live=False,
 ) -> dict:
     """A board card. `ago` is how long since it moved, `done` how long since it finished,
     `reason` the board's words for its stage."""
@@ -87,6 +88,7 @@ def card(
         "plan_approval": approval,
         "session_link": link,
         "pr": pull,
+        "not_live": not_live,
     }
 
 
@@ -523,6 +525,24 @@ def test_a_hand_steps_card_in_a_dropped_step_does_not_wait():
     out = read(project(gone, step("live", card("live"), position=2)))
     is_next(out, "ask", "live")
     assert out["group"] == "open"
+
+
+def broke():
+    """A merged change that did not go live."""
+    return card("broke", "done", done=DAY, pull=pr(state="merged"), not_live=True)
+
+
+def test_a_change_that_did_not_go_live_is_what_the_project_does_next():
+    out = of(card("later", rank=1, approved=True), failing(), broke())
+    is_next(out, "merge", "broke")
+    assert out["group"] == "you"
+
+
+@pytest.mark.parametrize("state", ["open", "done"])
+def test_a_project_whose_only_change_did_not_go_live_waits_for_pryce(state):
+    out = read(project(step("one", broke(), state=state)))
+    is_next(out, "merge", "broke")
+    assert out["group"] == "you"
 
 
 @pytest.mark.parametrize(
