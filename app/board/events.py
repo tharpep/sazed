@@ -278,7 +278,7 @@ async def record_once(item_id: uuid.UUID, kind: str, actor: str, detail: dict[st
         await conn.execute(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", f"{kind}:{item_id}"
         )
-        seen = await conn.fetchval(
+        seen = await conn.fetchrow(
             "SELECT 1 FROM card_events WHERE item_id = $1 AND kind = $2 "
             "AND lower(detail->>'repo') = lower($3) AND detail->>'number' = $4",
             item_id,
@@ -292,11 +292,11 @@ async def record_once(item_id: uuid.UUID, kind: str, actor: str, detail: dict[st
 
 async def is_undo(repo: str, number: int) -> bool:
     """Whether this pull request was opened to take another one back."""
-    return bool(
-        await get_pool().fetchval(
-            "SELECT 1 FROM card_events WHERE kind = 'undoes' "
-            "AND lower(detail->>'repo') = lower($1) AND detail->>'number' = $2",
-            repo,
-            str(number),
-        )
+    row = await get_pool().fetchrow(
+        "SELECT 1 FROM card_events WHERE kind = $1 "
+        "AND lower(detail->>'repo') = lower($2) AND detail->>'number' = $3",
+        "undoes",
+        repo,
+        str(number),
     )
+    return row is not None

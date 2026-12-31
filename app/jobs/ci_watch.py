@@ -8,7 +8,8 @@ read Actions):
 - failure: start a fix-up follow-up on the same branch with the failing log tails, up to
   MAX_FIX_ATTEMPTS per PR (fix-ups count against the daily cap); after that, notify and stop.
 - no runs after NO_CI_AFTER: the repo has no CI; stop watching.
-Each tick also refreshes the snapshot of every PR a board card points at (board.prs).
+Each tick also refreshes the snapshot of every PR a board card points at (board.prs), and asks
+whether each merge made from the console has gone live (board.merging).
 Runs only where the worker is configured (WORKER_KEY set).
 """
 
@@ -36,6 +37,7 @@ PR_SYNC_EVERY = 7  # ticks: about every 10 minutes
 # PRs linked at once), not the steady rate.
 SNAPSHOTS_PER_PASS = 10
 SNAPSHOT_BUDGET_S = 45.0
+FOLLOW_BUDGET_S = 30.0
 _task: asyncio.Task | None = None
 
 
@@ -259,6 +261,14 @@ async def _tick(tick: int, backlog: Any) -> None:
         logger.warning("PR snapshot pass stopped at its %ss budget", SNAPSHOT_BUDGET_S)
     except Exception:
         logger.exception("PR snapshot pass failed")
+    from app.board import merging
+
+    try:
+        await asyncio.wait_for(merging.follow(), FOLLOW_BUDGET_S)
+    except TimeoutError:
+        logger.warning("Following merges stopped at its %ss budget", FOLLOW_BUDGET_S)
+    except Exception:
+        logger.exception("Following merges failed")
 
 
 async def _loop() -> None:
