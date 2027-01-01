@@ -468,4 +468,15 @@ async def test_a_failed_trail_read_leaves_the_trail_null_and_is_named_degraded(b
     [row] = payload["open"]
     assert row["trail"] is None
     assert [p["title"] for p in row["plan"]] == ["Dig"]
-    assert payload["degraded"] != []
+    assert row["pulse"] is not None
+    assert payload["degraded"] == ["trails"]
+
+
+async def test_the_trail_of_a_closed_report_is_not_read(board, monkeypatch):
+    now = datetime.now(UTC)
+    reports = [report("s1", now=now), report("s2", now=now) | {"open": False}]
+    monkeypatch.setattr(sessions, "open_reports", AsyncMock(return_value=reports))
+
+    await open_rows()
+
+    assert [args[0] for args in board.step_reads] == [["s1"]]

@@ -41,6 +41,7 @@ SOURCES = (
     "recent",
     "open_sessions",
     "helpers",
+    "trails",
 )
 MAPS_SHOWN = 6
 RECENT_HOURS = 24
@@ -487,8 +488,9 @@ async def summary() -> dict[str, Any]:
         "recent_sessions": _read("recent", sessions.ended_since(RECENT_HOURS), [], failed, gate),
         "recent_dispatch": _read("recent", dispatch.finished_since(RECENT_HOURS), [], failed, gate),
     }
-    if helped:
-        reads["trails"] = _read("session_events", sessions.trails(helped), [], failed, gate)
+    shown = sorted({*live_sessions, *(r["session_id"] for r in reports if r["open"])})
+    if shown:
+        reads["trails"] = _read("trails", sessions.trails(shown), [], failed, gate)
     if starts:
         reads["dispatch_steps"] = _read(
             "dispatch_steps", dispatch.steps_since(starts), {}, failed, gate

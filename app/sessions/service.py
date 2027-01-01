@@ -582,6 +582,7 @@ async def detail(session_id: str, cards: list[dict[str, Any]]) -> dict[str, Any]
         "plan": plan_view(session.get("plan")),
         "agents": agents(await store.events(session_id), session["state"]),
         "steps_per_agent": store.STEPS_PER_AGENT,
+        "main_steps": store.MAIN_STEPS,
         **_thresholds(),
         "now": now,
     }
