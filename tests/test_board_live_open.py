@@ -203,6 +203,9 @@ async def test_a_closed_report_joins_recent_as_done_when_it_was_last_listed(stor
             "outcome": "done",
             "finished_at": before(120).isoformat(),
             "project": None,
+            "card": None,
+            "pr": None,
+            "result": None,
         }
     ]
 
