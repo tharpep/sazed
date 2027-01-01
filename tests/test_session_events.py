@@ -1,9 +1,11 @@
 """Claude Code session events (slice 3): ingest, the step cap, card links, questions, the reads."""
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from fastapi.encoders import jsonable_encoder
 from pydantic import ValidationError
 
 from app.board import command, service
@@ -43,11 +45,47 @@ class FakeDb:
     async def __aexit__(self, *exc):
         return False
 
+    def _newest_wins(self, row):
+        old = self.sessions.get(row[0])
+        if old is None:
+            return row
+        columns = store._SESSION_COLUMNS
+        new, was = dict(zip(columns, row, strict=True)), dict(zip(columns, old, strict=True))
+        merged = new | {"working_since": new["working_since"] or was["working_since"]}
+        groups = {
+            "state": ("state", "ended_at"),
+            "doing": ("doing", "doing_source"),
+            "question": ("question", "question_agent"),
+            "cleared": (),
+            "plan": ("plan",),
+        }
+        for pair, held in groups.items():
+            ts, seq = f"{pair}_ts", f"{pair}_seq"
+            if ts not in columns:
+                continue
+            newer = new[ts] is not None and (
+                was[ts] is None or (new[ts], new[seq]) > (was[ts], was[seq])
+            )
+            if not newer:
+                merged |= {c: was[c] for c in (*held, ts, seq)}
+        return tuple(merged[c] for c in columns)
+
+    async def execute(self, sql, *args):
+        return "OK"
+
+    async def fetchrow(self, sql, session_id):
+        assert "FROM agent_sessions" in sql
+        row = self.sessions.get(session_id)
+        if row is None:
+            return None
+        found = dict(zip(store._SESSION_COLUMNS, row, strict=True))
+        return found | {"last_heard_at": datetime.now(UTC)}
+
     async def executemany(self, sql, args):
         if "INSERT INTO agent_sessions" in sql:
             assert "ON CONFLICT (session_id) DO UPDATE" in sql
             for row in args:
-                self.sessions[row[0]] = row
+                self.sessions[row[0]] = self._newest_wins(row)
         elif "DELETE FROM agent_session_events" in sql:
             for sid, agent, keep in args:
                 self.prunes.append((sid, agent, keep))
@@ -60,6 +98,8 @@ class FakeDb:
                     del self.events[key]
 
     async def fetch(self, sql, *columns):
+        if "pg_notify" in sql:
+            return []
         if "FOR UPDATE" in sql:
             rows = [
                 dict(zip(store._SESSION_COLUMNS, r, strict=True)) for r in self.sessions.values()
@@ -107,6 +147,9 @@ def _session(**fields):
         "question_seq": None,
         "cleared_ts": None,
         "cleared_seq": None,
+        "plan": None,
+        "plan_ts": None,
+        "plan_seq": None,
     }
     return base | fields
 
@@ -229,19 +272,251 @@ def test_a_body_over_the_cap_answers_413(monkeypatch):
     assert (small.status_code, small.json()["stored"]) == (200, 1)
 
 
-# S7: at most 80 steps per agent
-
-
-async def test_a_session_keeps_at_most_eighty_steps_per_agent(db):
-    main = [_ev(n) for n in range(150)]
-    sub = [_ev(1000 + n, agent_id="a1", agent_type="Explore") for n in range(10)]
-    for chunk in (main[:100], main[100:] + sub):
+async def test_the_main_thread_keeps_a_thousand_steps_and_a_subagent_eighty(db):
+    main = [_ev(n) for n in range(1100)]
+    sub = [_ev(2000 + n, agent_id="a1", agent_type="Explore") for n in range(100)]
+    for chunk in (main[:1000], main[1000:] + sub):
         await sessions.ingest(chunk)
     main_rows = [e for e in db.events.values() if e["agent"] == ""]
-    assert len(main_rows) == store.STEPS_PER_AGENT
-    assert min(e["seq"] for e in main_rows) == 70
-    assert sum(e["agent"] == "a1" for e in db.events.values()) == 10
-    assert {(a, keep) for _, a, keep in db.prunes} == {("", 80), ("a1", 80)}
+    sub_rows = [e for e in db.events.values() if e["agent"] == "a1"]
+    assert (len(main_rows), min(e["seq"] for e in main_rows)) == (1000, 100)
+    assert (len(sub_rows), min(e["seq"] for e in sub_rows)) == (80, 2020)
+    assert {(a, keep) for _, a, keep in db.prunes} == {("", 1000), ("a1", 80)}
+
+
+T = 1_763_600_000.0
+PENDING, DOING, DONE = "pending", "in_progress", "completed"
+
+
+def _parts(*parts):
+    return [{"title": title, "status": status} for title, status in parts]
+
+
+def _plan(at, *parts, seq=0, **fields):
+    return _ev(seq, "plan", ts=T + at, plan=_parts(*parts), **fields)
+
+
+@pytest.fixture
+def reads(db, monkeypatch):
+    async def no_steps(session_id):
+        return []
+
+    async def no_projects():
+        return {}
+
+    monkeypatch.setattr(store, "events", no_steps)
+    monkeypatch.setattr(store, "projects_by_workstream", no_projects)
+    return db
+
+
+async def _send(*events):
+    result = await sessions.ingest(list(events))
+    assert result["rejected"] == []
+    return result
+
+
+async def _detail():
+    return jsonable_encoder(await sessions.detail(SID, []))
+
+
+def _at(value):
+    return None if value is None else datetime.fromisoformat(value).timestamp() - T
+
+
+async def _began():
+    plan = (await _detail())["plan"]
+    return plan and [(p["title"], p["status"], _at(p["began_at"])) for p in plan]
+
+
+def _stored_session(db):
+    return dict(zip(store._SESSION_COLUMNS, db.sessions[SID], strict=True))
+
+
+async def test_a_plan_is_read_back_with_when_each_part_began(reads):
+    await _send(_plan(10, ("Dig", DONE), ("Plant", DOING), ("Water", PENDING)))
+    plan = (await _detail())["plan"]
+    assert [set(p) for p in plan] == [{"title", "status", "began_at"}] * 3
+    assert await _began() == [("Dig", DONE, None), ("Plant", DOING, 10), ("Water", PENDING, None)]
+
+
+async def test_a_session_with_no_plan_reads_null(reads):
+    await _send(_ev(0, ts=T))
+    assert (await _detail())["plan"] is None
+
+
+async def test_a_stored_part_holds_its_beginning_in_epoch_seconds(reads):
+    await _send(_plan(10, ("Dig", DOING), ("Plant", PENDING)))
+    held = _stored_session(reads)["plan"]
+    held = json.loads(held) if isinstance(held, str) else held
+    assert held == [
+        {"title": "Dig", "status": DOING, "began_at": T + 10},
+        {"title": "Plant", "status": PENDING, "began_at": None},
+    ]
+
+
+async def test_a_part_keeps_when_it_began_as_it_moves_on(reads):
+    await _send(_plan(10, ("Dig", DOING), ("Plant", PENDING)))
+    await _send(_ev(1, ts=T + 15))
+    await _send(_plan(20, ("Dig", DOING), ("Plant", PENDING)))
+    assert await _began() == [("Dig", DOING, 10), ("Plant", PENDING, None)]
+    await _send(_plan(30, ("Dig", DONE), ("Plant", DOING)))
+    assert await _began() == [("Dig", DONE, 10), ("Plant", DOING, 30)]
+
+
+async def test_a_part_sent_back_to_pending_begins_again(reads):
+    await _send(_plan(10, ("Dig", DOING)))
+    await _send(_plan(20, ("Dig", PENDING)))
+    assert await _began() == [("Dig", PENDING, None)]
+    await _send(_plan(30, ("Dig", DOING)))
+    assert await _began() == [("Dig", DOING, 30)]
+
+
+async def test_a_renamed_part_does_not_take_the_old_parts_beginning(reads):
+    await _send(_plan(10, ("Dig", DOING), ("Plant", DOING)))
+    await _send(_plan(20, ("Dig the bed", DOING), ("Plant the bed", DONE)))
+    assert await _began() == [("Dig the bed", DOING, 20), ("Plant the bed", DONE, None)]
+
+
+async def test_a_part_that_changed_place_finds_its_beginning_by_title(reads):
+    await _send(_plan(10, ("Dig", DOING), ("Plant", PENDING)))
+    await _send(_plan(20, ("Measure", PENDING), ("Plant", DOING), ("Dig", DONE)))
+    assert await _began() == [("Measure", PENDING, None), ("Plant", DOING, 20), ("Dig", DONE, 10)]
+
+
+async def test_two_parts_with_one_title_keep_their_own_beginnings(reads):
+    await _send(_plan(10, ("Check", DOING), ("Check", PENDING)))
+    await _send(_plan(20, ("Check", DONE), ("Check", DOING)))
+    assert await _began() == [("Check", DONE, 10), ("Check", DOING, 20)]
+    await _send(_plan(30, ("Check", DONE), ("Check", DONE)))
+    assert await _began() == [("Check", DONE, 10), ("Check", DONE, 20)]
+
+
+async def test_one_stored_beginning_goes_to_only_one_of_two_parts_with_its_title(reads):
+    await _send(_plan(10, ("Check", DOING)))
+    await _send(_plan(20, ("Check", DOING), ("Check", DOING)))
+    assert await _began() == [("Check", DOING, 10), ("Check", DOING, 20)]
+
+
+async def test_plans_in_one_batch_are_folded_in_ts_and_seq_order(reads):
+    await _send(
+        _plan(20, ("Dig", DONE), ("Plant", DOING), seq=2),
+        _plan(10, ("Dig", DOING), ("Plant", PENDING)),
+        _plan(20, ("Dig", DOING), ("Plant", PENDING), seq=1),
+    )
+    assert await _began() == [("Dig", DONE, 10), ("Plant", DOING, 20)]
+    held = _stored_session(reads)
+    assert (held["plan_ts"], held["plan_seq"]) == (T + 20, 2)
+
+
+async def test_an_older_plan_arriving_late_changes_nothing(reads):
+    await _send(_plan(20, ("Dig", DOING), seq=1))
+    await _send(_plan(10, ("Fill", DOING)))
+    await _send(_plan(20, ("Rake", DOING)))
+    assert await _began() == [("Dig", DOING, 20)]
+
+
+async def test_an_older_plan_sharing_a_batch_with_a_newer_one_is_left_out_of_the_fold(reads):
+    await _send(_plan(20, ("Dig", DOING)))
+    await _send(_plan(10, ("Dig", PENDING)), _plan(30, ("Dig", DONE)))
+    assert await _began() == [("Dig", DONE, 20)]
+
+
+async def test_an_empty_plan_clears_and_nothing_older_brings_it_back(reads):
+    await _send(_plan(10, ("Dig", DOING)))
+    await _send(_plan(20))
+    assert (await _detail())["plan"] is None
+    await _send(_plan(15, ("Dig", DOING)))
+    assert (await _detail())["plan"] is None
+    await _send(_plan(30, ("Dig", DOING)))
+    assert await _began() == [("Dig", DOING, 30)]
+
+
+async def test_parts_past_the_thirtieth_are_dropped(reads):
+    await _send(_plan(10, *((f"Part {n}", PENDING) for n in range(45))))
+    assert [title for title, _, _ in await _began()] == [f"Part {n}" for n in range(30)]
+
+
+async def test_a_title_is_cleaned_and_cut_to_120_characters(reads):
+    await _send(_plan(10, ("t" * 500, DOING), ("Di\x00g \ud83d", PENDING)))
+    assert [title for title, _, _ in await _began()] == ["t" * 120, "Dig ?"]
+    await _send(_plan(20, ("t" * 500, DONE), ("Di\x00g \ud83d", PENDING)))
+    assert (await _began())[0] == ("t" * 120, DONE, 10)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({}, id="no-plan"),
+        pytest.param({"plan": None}, id="null-plan"),
+        pytest.param({"plan": "Dig"}, id="text"),
+        pytest.param({"plan": {"title": "Dig", "status": DOING}}, id="one-part-unlisted"),
+        pytest.param({"plan": ["Dig"]}, id="part-not-an-object"),
+        pytest.param({"plan": [{"status": DOING}]}, id="no-title"),
+        pytest.param({"plan": [{"title": "Dig"}]}, id="no-status"),
+        pytest.param({"plan": _parts(("Dig", "done"))}, id="unknown-status"),
+        pytest.param({"plan": _parts((None, DOING))}, id="null-title"),
+        pytest.param({"plan": _parts((7, DOING))}, id="number-title"),
+        pytest.param({"plan": _parts(("", DOING))}, id="empty-title"),
+        pytest.param({"plan": _parts(("  \n ", DOING))}, id="blank-title"),
+        pytest.param({"plan": _parts(("\x00", DOING))}, id="blank-once-cleaned"),
+        pytest.param({"plan": _parts(("Dig", DOING), (" ", PENDING))}, id="one-blank-of-two"),
+    ],
+)
+async def test_a_malformed_plan_rejects_that_event_alone_with_the_reason(reads, fields):
+    good = _plan(10, ("Plant", DOING))
+    result = await sessions.ingest([good, _ev(1, "plan", ts=T + 20) | fields, _ev(2, ts=T + 30)])
+    assert [r["index"] for r in result["rejected"]] == [1]
+    assert "plan" in result["rejected"][0]["error"]
+    assert (result["accepted"], result["stored"]) == (2, 1)
+    assert await _began() == [("Plant", DOING, 10)]
+
+
+async def test_a_subagents_plan_is_accepted_and_ignored(reads):
+    await _send(_plan(10, ("Dig", DOING)))
+    result = await _send(_plan(20, ("Search", DOING), agent_id="a1"))
+    assert (result["accepted"], result["stored"]) == (1, 0)
+    assert await _began() == [("Dig", DOING, 10)]
+    await _send(_plan(30, agent_id="a1"), _plan(15, ("Dig", DONE)))
+    assert await _began() == [("Dig", DONE, 10)]
+
+
+async def test_a_plan_is_not_kept_as_a_step(reads):
+    result = await _send(_ev(0, ts=T), _plan(10, ("Dig", DOING), seq=1))
+    assert (result["accepted"], result["stored"]) == (2, 1)
+    assert [key[3] for key in reads.events] == [0]
+
+
+async def test_a_plan_changes_no_state_and_is_not_work(reads):
+    await _send(
+        _ev(0, "start", ts=T),
+        _ev(1, "doing", ts=T + 1, text="Dig the bed", doing_source="task"),
+        _ev(2, "stop", ts=T + 2),
+    )
+    before = _stored_session(reads)
+    await _send(_plan(5000, ("Dig", DOING)))
+    after = _stored_session(reads)
+    kept = ("state", "state_ts", "state_seq", "working_since", "doing", "cleared_ts", "ended_at")
+    assert {k: after[k] for k in kept} == {k: before[k] for k in kept}
+    assert after["state"] == "idle"
+    assert await _began() == [("Dig", DOING, 5000)]
+
+
+async def test_a_plan_does_not_bridge_a_gap_between_two_stretches_of_work(reads):
+    await _send(_ev(0, "prompt", ts=T))
+    await _send(_plan(800, ("Dig", DOING)))
+    await _send(_ev(1, ts=T + 1600))
+    assert _stored_session(reads)["working_since"].timestamp() == T + 1600
+
+
+@pytest.mark.parametrize("together", [True, False], ids=["one-batch", "two-batches"])
+async def test_a_plan_does_not_clear_an_open_question(reads, together):
+    asked = _ev(0, "question", ts=T, text="Which bed?")
+    planned = _plan(10, ("Dig", DOING))
+    for batch in [[asked, planned]] if together else [[asked], [planned]]:
+        await _send(*batch)
+    found = await _detail()
+    assert found["question"]["text"] == "Which bed?"
+    assert [p["title"] for p in found["plan"]] == ["Dig"]
 
 
 # The newest-wins session row

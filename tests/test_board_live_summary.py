@@ -13,6 +13,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app import db
 from app.board import dispatch as dispatch_store
 from app.board import live
 from app.board import store as board_store
@@ -172,6 +173,13 @@ def finished_task(plan: str, task: str, state: str, ago_s: float, project: str |
     }
 
 
+class EmptyPool:
+    """A database holding nothing, for any read `Stores` does not fake by name."""
+
+    async def fetch(self, sql, *args):
+        return []
+
+
 class Stores:
     """Fakes for every source `summary()` reads, recording what each was asked."""
 
@@ -309,6 +317,7 @@ class Stores:
             check("computers")
             return self.computers
 
+        monkeypatch.setattr(db, "_pool", EmptyPool())
         monkeypatch.setattr(live.sessions, "open_reports", open_reports)
         monkeypatch.setattr(live.sessions, "helpers", helpers)
         monkeypatch.setattr(live.sessions, "computers", computers)
