@@ -138,6 +138,39 @@ async def chains() -> dict[Any, list[dict[str, Any]]]:
     return result
 
 
+async def job_cards(job_ids: list[uuid.UUID]) -> list[dict[str, Any]]:
+    """These jobs, each with the card whose chain it is in, None for a job on no card."""
+    rows = await get_pool().fetch(
+        _CHAIN_CTE
+        + """
+        SELECT j.id AS job_id, c.item_id AS card_id, j.params, j.meta
+        FROM jobs j LEFT JOIN chain c ON c.job_id = j.id
+        WHERE j.id = ANY($2::uuid[])
+        """,
+        [],
+        job_ids,
+    )
+    return [_job(r) for r in rows]
+
+
+async def card_pr_chains(card_ids: list[str]) -> list[dict[str, Any]]:
+    """What names each card's PR: its own link and one row for each job in its chain."""
+    rows = await get_pool().fetch(
+        _CHAIN_CTE
+        + """
+        SELECT b.id AS card_id, b.status, b.pr_repo, b.pr_number, j.params, j.meta
+        FROM backlog_items b
+        LEFT JOIN chain c ON c.item_id = b.id
+        LEFT JOIN jobs j ON j.id = c.job_id
+        WHERE b.id = ANY($2::uuid[])
+        ORDER BY b.id, c.depth, j.created_at
+        """,
+        [],
+        card_ids,
+    )
+    return [_job(r) for r in rows]
+
+
 async def active_jobs() -> list[dict[str, Any]]:
     """Unfinished jobs nothing has continued (a resumed job leaves its paused parent behind)."""
     rows = await get_pool().fetch(

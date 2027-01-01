@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
 from app.automations import store as automations
-from app.board import command, dispatch, names, open_units, plans, projects, waits
+from app.board import command, dispatch, names, open_units, plans, projects, prs, results, waits
 from app.board import store as board_store
 from app.board.open_units import (
     PULSE_BUCKETS,
@@ -292,9 +292,11 @@ def _recent_rows(
     run_rows: list[dict[str, Any]],
     session_rows: list[dict[str, Any]],
     dispatch_rows: list[dict[str, Any]],
+    job_links: dict[str, dict[str, str | None]] | None = None,
 ) -> list[dict[str, Any]]:
     """Each finished unit as a recent row, leaving out outcomes that are not a result and
     sessions with no name."""
+    linked = job_links or {}
 
     def row(kind, unit_id, title, outcome, finished_at, project=None):
         return {
@@ -304,10 +306,13 @@ def _recent_rows(
             "outcome": outcome,
             "finished_at": finished_at,
             "project": project,
+            "card": None,
+            "pr": None,
         }
 
     rows = [
         row("job", str(j["id"]), j["title"], JOB_OUTCOMES[j["status"]], j["finished_at"])
+        | linked.get(str(j["id"]), {})
         for j in job_rows
         if j["status"] in JOB_OUTCOMES
     ]
@@ -325,6 +330,7 @@ def _recent_rows(
             e["ended_at"],
         )
         | names.ref_short({"short": e.get("card_short")})
+        | {"card": str(e["card_id"]) if e.get("card_id") else None}
         for e in session_rows
         if (name := e["card_title"] or session_name(e["repo"], e["branch"]))
     ]
@@ -341,6 +347,89 @@ def _recent_rows(
         if d["state"] in JOB_OUTCOMES
     ]
     return rows
+
+
+def _with_results(
+    rows: list[dict[str, Any]],
+    written: list[dict[str, Any]],
+    card_prs: dict[str, str],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Each row with its card, PR and result, and a row for each new result no row carries."""
+    by_card = {w["card"]: w for w in written}
+    found = [
+        row
+        | {
+            "card": row.get("card"),
+            "pr": row.get("pr") or card_prs.get(row.get("card")),
+            "result": by_card.get(row.get("card"), {}).get("result"),
+        }
+        for row in rows
+    ]
+    cutoff = now - timedelta(hours=RECENT_HOURS)
+    carried = {r["card"] for r in found if r["finished_at"] >= cutoff}
+    for card, w in by_card.items():
+        if not w["fresh"] or card in carried:
+            continue
+        row = {
+            "kind": "card",
+            "id": card,
+            "title": w["title"],
+            "outcome": "done",
+            "finished_at": w["written_at"],
+            "project": w["project"],
+            "card": card,
+            "pr": card_prs.get(card),
+            "result": w["result"],
+        }
+        found.append(row | names.ref_short(w))
+    return found
+
+
+def _pr_url(ref: dict[str, Any] | None) -> str | None:
+    return prs.block(ref, None)["url"] if ref else None
+
+
+def _card_prs(chain_rows: list[dict[str, Any]]) -> dict[str, str]:
+    """Each card's PR URL, as the board picks it; a card with none is left out."""
+    chains: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in chain_rows:
+        chains[str(row["card_id"])].append(row)
+    found = {card: _pr_url(prs.item_ref(chain[0], chain)) for card, chain in chains.items()}
+    return {card: url for card, url in found.items() if url}
+
+
+async def _finished_links(
+    job_rows: list[dict[str, Any]],
+    session_rows: list[dict[str, Any]],
+    cmd: dict[str, Any],
+    failed: set[str],
+    gate: asyncio.Semaphore,
+) -> tuple[dict[str, dict[str, str | None]], list[dict[str, Any]], dict[str, str]]:
+    """What `recent` reads about cards: each job's link, the results and each card's PR."""
+    job_ids = [j["id"] for j in job_rows if j["status"] in JOB_OUTCOMES]
+    jobs_found = (
+        await _read("recent", board_store.job_cards(job_ids), [], failed, gate) if job_ids else []
+    )
+    job_links = {
+        str(j["job_id"]): {
+            "card": str(j["card_id"]) if j["card_id"] else None,
+            "pr": _pr_url(prs.job_ref(j)),
+        }
+        for j in jobs_found
+    }
+    named = {link["card"] for link in job_links.values() if link["card"]}
+    named |= {str(e["card_id"]) for e in session_rows if e.get("card_id")}
+    for s in cmd["sessions"]:
+        kind, _, raw_id = (s["card"] or {}).get("id", "").partition(":")
+        if kind == "item":
+            named.add(raw_id)
+    written = await _read("recent", results.listed(sorted(named), RECENT_HOURS), [], failed, gate)
+    cards = sorted(named | {w["card"] for w in written})
+    chain_rows = (
+        await _read("recent", board_store.card_pr_chains(cards), [], failed, gate) if cards else []
+    )
+    return job_links, written, _card_prs(chain_rows)
 
 
 def assemble(
@@ -363,6 +452,8 @@ def assemble(
     ended: dict[str, datetime] | None = None,
     job_last: dict[str, datetime | None] | None = None,
     trails: dict[str, list[list[Any]]] | None = None,
+    written: list[dict[str, Any]] | None = None,
+    card_prs: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     failed = frozenset(degraded or [])
     running, paused, last_event = _running(
@@ -409,7 +500,7 @@ def assemble(
         "needs_you": needs,
         "running": running,
         "paused_sessions": paused,
-        "recent": _recent(finished, now),
+        "recent": _recent(_with_results(finished, written or [], card_prs or {}, now), now),
         "last_event_at": iso(last_event),
         "projects": [
             _project(p) | {"parts": parts.get(p["slug"], [])}
@@ -506,6 +597,9 @@ async def summary() -> dict[str, Any]:
     trails: dict[str, list[list[Any]]] = defaultdict(list)
     for row in found.get("trails", []):
         trails[row["session_id"]].append([row["tool"], row["count"], row["failed"]])
+    job_links, written, card_prs = await _finished_links(
+        found["recent_jobs"], found["recent_sessions"], cmd, failed, gate
+    )
     return assemble(
         trails=dict(trails),
         job_last=job_last,
@@ -514,7 +608,10 @@ async def summary() -> dict[str, Any]:
             found["recent_runs"],
             found["recent_sessions"],
             found["recent_dispatch"],
+            job_links,
         ),
+        written=written,
+        card_prs=card_prs,
         command=cmd,
         reports=reports,
         helpers=found["helpers"],
