@@ -7,10 +7,11 @@ response without reading its text.
 """
 
 import itertools
+import json
 import re
 import uuid
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -143,6 +144,86 @@ def test_the_plan_error_text_match_is_not_how_map_errors_get_their_status():
     """`no stop` starts with `no `, which _plan_error reads as 404; a MapError must stay 422."""
     assert router._plan_error(plans.PlanError("no stop 'x'")).status_code == 404
     assert MapError("no stop 'x'").status == 422
+
+
+SAVED = {
+    "lanes": [{"id": "l", "name": "Lane"}],
+    "stops": [{"id": "a", "lane": "l", "title": "A"}],
+    "edges": [],
+}
+
+
+@pytest.mark.parametrize("bad", ["\x00", "\ud800"], ids=["a NUL", "a lone surrogate"])
+@pytest.mark.parametrize(
+    ("fields", "place"),
+    [
+        (lambda bad: {"title": f"A{bad}"}, "stop 'a' title"),
+        (lambda bad: {"meta": f"m{bad}"}, "a map"),
+        (lambda bad: {f"k{bad}": 1}, "a map"),
+    ],
+    ids=["a title", "an extra value", "an extra key"],
+)
+def test_a_patch_with_text_postgres_cannot_hold_is_a_422_and_saves_nothing(
+    client, fields, place, bad
+):
+    pool = MagicMock()
+    pool.fetchrow = AsyncMock(return_value={"body": "", "map": json.dumps(SAVED)})
+    row = AsyncMock(return_value={"id": uuid.UUID(int=1), "current_version": 3})
+    ops = [{"op": "put_stop", "stop": {"id": "a"} | fields(bad)}]
+    with patch.object(plans, "_map_row", row), patch.object(plans, "get_pool", lambda: pool):
+        res = client.post(
+            "/board/plans/p31/map",
+            content=json.dumps(body(ops=ops)),
+            headers={"content-type": "application/json"},
+        )
+    assert res.status_code == 422
+    assert res.json()["detail"] == f"{place} can't hold a NUL or a lone surrogate"
+    pool.acquire.assert_not_called()
+
+
+PLAN = {"body": "text", "author": "agent:claude", "reason": "a reason"}
+
+
+@pytest.fixture
+def sazed(monkeypatch):
+    """Send a body to the whole app, whose 422 this is about."""
+    from app.config import settings
+    from app.main import app
+
+    monkeypatch.setattr(settings, "api_key", "")
+    client = TestClient(app)
+    headers = {"content-type": "application/json"}
+    return lambda method, path, sent: client.request(
+        method, path, content=json.dumps(sent), headers=headers
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "sent", "field"),
+    [
+        ("post", "/board/plans/p31/map", body(), "reason"),
+        ("post", "/board/plans", PLAN | {"slug": "p99", "title": "A plan"}, "title"),
+        ("post", "/board/plans", PLAN | {"slug": "p99", "title": "A plan"}, "body"),
+        ("post", "/board/projects", {"slug": "garden", "title": "Garden"}, "title"),
+        ("patch", "/board/projects/garden", {"latest_update": "moved"}, "latest_update"),
+        ("post", "/board/projects/garden/workstreams", {"title": "Step"}, "title"),
+    ],
+)
+@pytest.mark.parametrize("bad", ["\x00", "\ud800"], ids=["a NUL", "a lone surrogate"])
+def test_text_postgres_cannot_hold_is_a_422_on_every_board_body(
+    sazed, method, path, sent, field, bad
+):
+    res = sazed(method, path, sent | {field: f"{sent[field]}{bad}"})
+    assert res.status_code == 422
+    [error] = res.json()["detail"]
+    assert error["loc"] == ["body", field]
+    assert "input" not in error
+
+
+@pytest.mark.parametrize("bad", ["\x00", "\ud800"], ids=["a NUL", "a lone surrogate"])
+def test_text_postgres_cannot_hold_in_a_projects_repos_is_a_422(sazed, bad):
+    res = sazed("patch", "/board/projects/garden", {"repos": ["a", f"b{bad}"]})
+    assert res.status_code == 422
 
 
 def _stop(n: int, cards: int) -> dict:

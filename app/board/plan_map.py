@@ -4,6 +4,7 @@ import copy
 import json
 import re
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
 from app.board import names
@@ -22,6 +23,7 @@ _HEADING_ID = re.compile(r"[a-z0-9-]{1,64}")
 _PARTS = ("lanes", "stops", "edges")
 _RESERVED = {"resolved", "problems"}
 _REWRITE = "rewrite:"
+_UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
 
 
 class MapError(ValueError):
@@ -41,6 +43,13 @@ def _text(value: Any, what: str, limit: int, *, required: bool = False) -> None:
         raise _fail(f"{what} must be {'a non-empty ' if required else ''}text")
     if len(value) > limit:
         raise _fail(f"{what} is over {limit} characters")
+    _storable(value, what)
+
+
+def _storable(value: str, what: str) -> None:
+    """Refuse what Postgres text cannot hold: NUL and lone surrogates."""
+    if _UNSTORABLE.search(value):
+        raise _fail(f"{what} can't hold a NUL or a lone surrogate")
 
 
 def _id(value: Any, what: str) -> str:
@@ -133,6 +142,8 @@ def validate(m: Any) -> None:
         pairs.add((edge["from"], edge["to"]))
     if len(pairs) != len(m["edges"]):
         raise _fail("two edges join the same stops")
+    for text in _strings(m):
+        _storable(text, "a map")
     try:
         size = len(json.dumps(m, allow_nan=False).encode())
     except ValueError:
@@ -152,6 +163,16 @@ def _too_deep(value: Any) -> bool:
             children = item.values() if isinstance(item, dict) else item
             stack.extend((child, depth + 1) for child in children)
     return False
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Every string in lists and objects, keys included; `_too_deep` must have passed."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict | list):
+        children = [*value, *value.values()] if isinstance(value, dict) else value
+        for child in children:
+            yield from _strings(child)
 
 
 def _merge(target: dict[str, Any], fields: Any, kind: str) -> None:

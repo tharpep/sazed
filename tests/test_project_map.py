@@ -270,6 +270,43 @@ def test_a_map_is_at_most_64_kib_though_it_breaks_no_other_limit():
     refused(full("山"))
 
 
+CANT_HOLD = "can't hold a NUL or a lone surrogate"
+
+PART_TEXTS = {
+    "name": (lambda m, t: part(m, "you").update(name=t), "you"),
+    "what": (lambda m, t: part(m, "you").update(what=t), "you"),
+    "a now line": (lambda m, t: part(m, "place").update(now=["Fine", t]), "place"),
+    "picture caption": (lambda m, t: part(m, "place")["picture"].update(caption=t), "place"),
+    "quote text": (lambda m, t: part(m, "place")["quote"].update(text=t), "place"),
+    "quote source": (lambda m, t: part(m, "place")["quote"].update({"from": t}), "place"),
+}
+
+
+@pytest.mark.parametrize(
+    "bad", ["\x00", "\ud800", "\udfff"], ids=["a NUL", "a high surrogate", "a low surrogate"]
+)
+@pytest.mark.parametrize(("put", "pid"), PART_TEXTS.values(), ids=PART_TEXTS.keys())
+def test_part_text_postgres_cannot_hold_is_refused_and_the_part_is_named(put, pid, bad):
+    m = the_map()
+    put(m, f"a{bad}b")
+    message = refused(m)
+    assert message.endswith(CANT_HOLD), message
+    assert f"'{pid}'" in message, message
+
+
+def test_the_refusal_of_unstorable_text_names_the_place_it_is_in():
+    m = the_map()
+    part(m, "you")["name"] = "Yo\x00u"
+    assert refused(m) == f"part 'you' name {CANT_HOLD}"
+
+
+@pytest.mark.parametrize(("put", "pid"), PART_TEXTS.values(), ids=PART_TEXTS.keys())
+def test_other_unusual_text_is_still_accepted_in_a_part(put, pid):
+    m = the_map()
+    put(m, "a\n\t\U0001f332 é b")
+    assert validate(m) is None
+
+
 MAP = {key: value for key, value in the_map().items() if key != "road"}
 
 

@@ -185,6 +185,8 @@ def test_register_returns_the_token_once_and_stores_only_its_hash(client, fake):
         {"name": "x" * 81, "kind": "desktop"},
         {"name": "Desk", "kind": "toaster"},
         {"name": "Desk", "kind": "desktop", "platform": "p" * 41},
+        {"name": "De\x00sk", "kind": "desktop"},
+        {"name": "Desk", "kind": "desktop", "platform": "win\x00"},
     ],
 )
 def test_register_rejects_bad_bodies(client, body):
@@ -323,6 +325,21 @@ def test_bad_hello_is_refused(frame):
     assert service.parse_hello(frame) is None
 
 
+UNSTORABLE_HELLO = {
+    "type": "hello",
+    "platform": "win\x00dows\ud800",
+    "version": "0.\x001\udfff",
+    "actions": ["lo\x00ck\ud800", "say \U0001f332"],
+}
+
+
+def test_a_hello_loses_nuls_and_lone_surrogates_but_keeps_other_text():
+    hello = service.parse_hello(UNSTORABLE_HELLO)
+    assert hello is not None
+    assert (hello.platform, hello.version) == ("windows?", "0.1?")
+    assert hello.actions == ["lock?", "say \U0001f332"]
+
+
 # ── Socket ──────────────────────────────────────────────────────────────────
 
 
@@ -357,6 +374,19 @@ def test_hello_gets_welcome_and_stores_the_connection(client, fake):
             ["lock"],
         )
         assert (stored["name"], stored["kind"]) == ("Desk", "desktop")
+
+
+def test_the_socket_stores_a_hello_without_nuls_or_lone_surrogates(client, fake):
+    row = fake.add()
+    with client.websocket_connect("/devices/socket", headers=_auth(row)) as ws:
+        ws.send_text(json.dumps(UNSTORABLE_HELLO))
+        assert ws.receive_json()["type"] == "welcome"
+        stored = fake.rows[row["id"]]
+        assert (stored["platform"], stored["version"], stored["actions"]) == (
+            "windows?",
+            "0.1?",
+            ["lock?", "say \U0001f332"],
+        )
 
 
 def test_first_frame_must_be_hello(client, fake):

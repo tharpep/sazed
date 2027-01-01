@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, model_validator
 from app.devices import live, service, store
 from app.notes import client as notes
 from app.notes.saved import file_then_look, first_saved
+from app.routers.stored import StoredBody
 
 router = APIRouter()
 token_router = APIRouter()
@@ -31,7 +32,7 @@ NOTES_REFUSED = frozenset({400, 409, 413, 422})
 LINK_ENDS = ("<", ">", "![")
 
 
-class RegisterIn(BaseModel):
+class RegisterIn(StoredBody):
     name: str = Field(..., min_length=1, max_length=80)
     kind: service.Kind
     platform: str = Field("", max_length=service.TEXT_MAX)
@@ -55,7 +56,7 @@ async def approve(device_id: uuid.UUID) -> dict[str, Any]:
     return found
 
 
-class SendIn(BaseModel):
+class SendIn(StoredBody):
     kind: service.SendKind
     url: str | None = Field(None, max_length=service.URL_MAX)
     text: str | None = Field(None, max_length=service.SEND_TEXT_MAX)

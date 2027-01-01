@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.board import actions, command, dispatch, live, looks, plan_map, plans, projects, service
 from app.dependencies import ShapeV2
+from app.routers.stored import StoredBody
 
 router = APIRouter()
 
@@ -18,7 +19,7 @@ ProjectState = Literal["active", "paused", "done", "dropped"]
 WorkstreamState = Literal["open", "done", "dropped"]
 
 
-class ProjectCreate(BaseModel):
+class ProjectCreate(StoredBody):
     slug: str = Field(..., pattern=r"^[a-z0-9][a-z0-9-]{1,40}$")
     title: str = Field(..., min_length=2, max_length=120)
     summary: str = Field("", max_length=400)
@@ -28,7 +29,7 @@ class ProjectCreate(BaseModel):
     plan: str | None = Field(None, max_length=200)
 
 
-class ProjectUpdate(BaseModel):
+class ProjectUpdate(StoredBody):
     title: str | None = Field(None, min_length=2, max_length=120)
     summary: str | None = Field(None, max_length=400)
     state: ProjectState | None = None
@@ -39,7 +40,7 @@ class ProjectUpdate(BaseModel):
     note_seen: datetime | None = None
 
 
-class WorkstreamCreate(BaseModel):
+class WorkstreamCreate(StoredBody):
     title: str = Field(..., min_length=2, max_length=120)
     summary: str = Field("", max_length=400)
     position: int | None = Field(None, ge=1, le=999)
@@ -47,7 +48,7 @@ class WorkstreamCreate(BaseModel):
     depends_on: list[uuid.UUID] = Field(default_factory=list, max_length=20)
 
 
-class WorkstreamUpdate(BaseModel):
+class WorkstreamUpdate(StoredBody):
     title: str | None = Field(None, min_length=2, max_length=120)
     summary: str | None = Field(None, max_length=400)
     position: int | None = Field(None, ge=1, le=999)
@@ -170,7 +171,7 @@ PlanState = Literal["draft", "active", "done", "superseded"]
 Author = Field(..., pattern=r"^(pryce|agent:[\w.:-]{1,60}|dispatch:[\w.:-]{1,60})$")
 
 
-class PlanCreate(BaseModel):
+class PlanCreate(StoredBody):
     slug: str = Field(..., pattern=r"^[a-z0-9][a-z0-9-]{1,60}$")
     title: str = Field(..., min_length=2, max_length=160)
     body: str = Field(..., min_length=1, max_length=200_000)
@@ -181,21 +182,21 @@ class PlanCreate(BaseModel):
     state: PlanState = "draft"
 
 
-class PlanSave(BaseModel):
+class PlanSave(StoredBody):
     body: str = Field(..., min_length=1, max_length=200_000)
     author: str = Author
     reason: str = Field(..., min_length=3, max_length=300)
     expected_version: int | None = Field(None, ge=1)
 
 
-class MapPatch(BaseModel):
+class MapPatch(StoredBody):
     ops: list[dict[str, Any]] = Field(..., max_length=100)
     author: str = Author
     reason: str = Field(..., min_length=3, max_length=300)
     expected_version: int | None = Field(None, ge=1)
 
 
-class PlanUpdate(BaseModel):
+class PlanUpdate(StoredBody):
     title: str | None = Field(None, min_length=2, max_length=160)
     state: PlanState | None = None
     project: str | None = Field(None, max_length=60)
