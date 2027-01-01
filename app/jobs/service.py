@@ -147,7 +147,7 @@ def recent_steps(events: list[dict[str, Any]], limit: int = 5) -> list[str]:
 def step_trail(events: list[dict[str, Any]]) -> list[list[Any]]:
     """The timeline as [tool, count, failed] for each run of one tool; a step has no failure."""
     tools = (step["text"].partition(": ")[0] for step in step_timeline(events))
-    return [[tool, len(list(run)), False] for tool, run in groupby(tools)]
+    return [[tool, len(list(run)), 0] for tool, run in groupby(tools)]
 
 
 class JobError(ValueError):

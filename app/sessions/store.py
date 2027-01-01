@@ -155,7 +155,8 @@ async def trails(session_ids: list[str]) -> list[dict[str, Any]]:
     """The kept main-thread tool calls, one row per run of one tool, oldest first."""
     rows = await get_pool().fetch(
         """
-        SELECT session_id, tool, COUNT(*)::int AS count, bool_or(error) AS failed
+        SELECT session_id, tool, COUNT(*)::int AS count,
+               COUNT(*) FILTER (WHERE error)::int AS failed
         FROM (
             SELECT session_id, tool, error,
                    row_number() OVER (PARTITION BY session_id ORDER BY ts, seq) AS n,
