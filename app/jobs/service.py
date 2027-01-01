@@ -586,7 +586,7 @@ async def create_follow_up(
 
 def _until(epoch: Any) -> str:
     """'in about 2h 15m' for a reset time in epoch seconds."""
-    if not isinstance(epoch, int | float):
+    if not isinstance(epoch, (int, float)):
         return "after the plan resets"
     minutes = max(0, int((epoch - datetime.now(UTC).timestamp()) // 60))
     hours, minutes = divmod(minutes, 60)
@@ -761,7 +761,9 @@ async def _notify(job: dict[str, Any]) -> bool:
         status = job["status"].replace("_", " ")
         reason = job.get("error") or "no details"
         body = f"{job['title']}: {reason}"
-        return await notify_simple("run_failed", f"{label} {status}", body, refs, subjects=subjects)
+        return await notify_simple(
+            "run_failed", f"{label} {status}", body, refs, subjects=subjects
+        )
 
 
 def session_note(job: dict[str, Any]) -> str:

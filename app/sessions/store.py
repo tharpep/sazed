@@ -1,4 +1,4 @@
-"""SQL for Claude Code sessions, their steps and open reports (migrations 039 to 067)."""
+"""SQL for Claude Code sessions, their steps and open reports (039, 041, 057, 061, 067)."""
 
 from collections.abc import Callable
 from datetime import datetime
