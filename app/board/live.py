@@ -361,6 +361,7 @@ def assemble(
     computers: list[dict[str, Any]] | None = None,
     ended: dict[str, datetime] | None = None,
     job_last: dict[str, datetime | None] | None = None,
+    trails: dict[str, list[list[Any]]] | None = None,
 ) -> dict[str, Any]:
     failed = frozenset(degraded or [])
     running, paused, last_event = _running(
@@ -389,6 +390,8 @@ def assemble(
         ended=ended,
         job_last=job_last,
         job_projects=job_projects,
+        plans=getattr(command, "session_plans", {}),
+        trails=getattr(command, "job_trails", {}) | (trails or {}),
     )
     finished = open_units.recent(
         recent or [],
@@ -484,6 +487,8 @@ async def summary() -> dict[str, Any]:
         "recent_sessions": _read("recent", sessions.ended_since(RECENT_HOURS), [], failed, gate),
         "recent_dispatch": _read("recent", dispatch.finished_since(RECENT_HOURS), [], failed, gate),
     }
+    if helped:
+        reads["trails"] = _read("session_events", sessions.trails(helped), [], failed, gate)
     if starts:
         reads["dispatch_steps"] = _read(
             "dispatch_steps", dispatch.steps_since(starts), {}, failed, gate
@@ -496,7 +501,11 @@ async def summary() -> dict[str, Any]:
         job_last = {str(job_id): None for job_id in job_ids}
     else:
         job_last = {str(row["job_id"]): row["at"] for row in found["job_last"]}
+    trails: dict[str, list[list[Any]]] = defaultdict(list)
+    for row in found.get("trails", []):
+        trails[row["session_id"]].append([row["tool"], row["count"], row["failed"]])
     return assemble(
+        trails=dict(trails),
         job_last=job_last,
         recent=_recent_rows(
             found["recent_jobs"],

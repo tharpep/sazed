@@ -69,9 +69,11 @@ def plan_parts(board: sessions.BoardRead) -> dict[str, Any]:
 
 
 class Summary(dict):
-    """The Home summary, with the hand cards, which the live feed lists and Home does not."""
+    """The Home summary, with what the live feed reads from it and Home does not."""
 
     by_hand: list[dict[str, Any]]
+    session_plans: dict[str, Any]
+    job_trails: dict[str, list[list[Any]]]
 
 
 async def summary() -> Summary:
@@ -83,8 +85,10 @@ async def summary() -> Summary:
         c["question"] = asked.get(c["job_id"])
     now = datetime.now(UTC)
     working = []
+    job_trails = {}
     for job in await store.working_jobs():
         events = await jobs.get_recent_events(job["id"], 500)
+        job_trails[str(job["id"])] = jobs_service.step_trail(events)
         working.append(working_view(job, jobs_service.recent_steps(events, limit=10_000), now))
     dispatch_working, dispatch_needs = await dispatch.command_parts(now)
     working += dispatch_working
@@ -97,4 +101,6 @@ async def summary() -> Summary:
         **plan_parts(board),
     )
     found.by_hand = [c for c in board.cards if waits.kind(c) == "hand"]
+    found.session_plans = {s["session_id"]: s.get("plan") for s in board.sessions}
+    found.job_trails = job_trails
     return found

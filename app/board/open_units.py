@@ -259,6 +259,8 @@ def build(
     ended: dict[str, datetime] | None = None,
     job_last: dict[str, datetime | None] | None = None,
     job_projects: dict[str, str | None] | None = None,
+    plans: dict[str, Any] | None = None,
+    trails: dict[str, list[list[Any]]] | None = None,
 ) -> list[dict[str, Any]]:
     """The `open` rows by state; `job_last` is each job's newest event, None when unreadable."""
     views = {s["session_id"]: s for s in command["sessions"]}
@@ -287,6 +289,10 @@ def build(
                     now,
                     failed,
                 )
+                | {
+                    "plan": sessions.unfinished_plan((plans or {}).get(session_id)),
+                    "trail": (trails or {}).get(session_id) or None,
+                }
             )
     for w in work_units(command, job_events, dispatch_steps, automation_runs, now, failed):
         last = w["last_step"]
@@ -306,6 +312,8 @@ def build(
                 "pulse": w["pulse"] if w["has_activity_data"] else None,
                 "computer": None,
                 "project": (job_projects or {}).get(w["id"]),
+                "plan": None,
+                "trail": ((trails or {}).get(w["id"]) or None) if w["kind"] == "job" else None,
             }
         )
     rows.sort(key=_rank)
