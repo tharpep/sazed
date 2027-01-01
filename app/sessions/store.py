@@ -1,13 +1,15 @@
-"""SQL for Claude Code sessions, their steps and open reports (migrations 039, 041, 057, 061)."""
+"""SQL for Claude Code sessions, their steps and open reports (039, 041, 057, 061, 067)."""
 
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
+from app.activity import live
 from app.board.autolink import UNMATCHED_BRANCHES
 from app.db import get_pool
 
 STEPS_PER_AGENT = 80
+MAIN_STEPS = 1000
 
 _SESSION_COLUMNS = (
     "session_id",
@@ -35,6 +37,9 @@ _SESSION_COLUMNS = (
     "question_seq",
     "cleared_ts",
     "cleared_seq",
+    "plan",
+    "plan_ts",
+    "plan_seq",
 )
 
 _META = ("host", "cwd", "repo", "branch", "card_id", "role")
@@ -73,11 +78,13 @@ _UPSERT = f"""
         {", ".join(_take(("state", "ended_at", "state_ts", "state_seq"), "state"))},
         {", ".join(_take(("doing", "doing_source", "doing_ts", "doing_seq"), "doing"))},
         {", ".join(_take(_QUESTION_COLUMNS, "question"))},
-        {", ".join(_take(("cleared_ts", "cleared_seq"), "cleared"))}
+        {", ".join(_take(("cleared_ts", "cleared_seq"), "cleared"))},
+        {", ".join(_take(("plan", "plan_ts", "plan_seq"), "plan"))}
 """
 
 _STORED = """
-    SELECT session_id, question_agent, question_ts, question_seq, state_ts, state_seq, working_since
+    SELECT session_id, question_agent, question_ts, question_seq, state_ts, state_seq,
+           working_since, plan, plan_ts, plan_seq
     FROM agent_sessions
     WHERE session_id = ANY($1::text[])
     ORDER BY session_id
@@ -119,9 +126,8 @@ async def ingest(
     build: Callable[[dict[str, dict[str, Any]]], list[dict[str, Any]]],
     events: list[dict[str, Any]],
 ) -> int:
-    """Lock each session's row, build its upsert from the stored open question (which agent may
-    clear it) and stretch of work, insert the new events and prune every agent they touched.
-    Returns how many events were new."""
+    """Lock each session's row, build its upsert from what is stored, insert the new events, prune
+    every agent they touched and announce the sessions. Returns how many events were new."""
     async with get_pool().acquire() as conn, conn.transaction():
         ids = sorted({e["session_id"] for e in events})
         stored = {r["session_id"]: dict(r) for r in await conn.fetch(_STORED, ids)}
@@ -129,14 +135,41 @@ async def ingest(
         # opposite orders cannot deadlock.
         sessions = sorted(build(stored), key=lambda s: s["session_id"])
         await conn.executemany(_UPSERT, [tuple(s[c] for c in _SESSION_COLUMNS) for s in sessions])
-        columns = [[e[c] for e in events] for c in _EVENT_COLUMNS]
+        steps = [e for e in events if e["kind"] != "plan"]
+        columns = [[e[c] for e in steps] for c in _EVENT_COLUMNS]
         inserted = await conn.fetch(_INSERT_EVENTS, *columns)
         touched = {(r["session_id"], r["agent_id"]) for r in inserted}
         if touched:
             await conn.executemany(
-                _PRUNE, [(sid, agent, STEPS_PER_AGENT) for sid, agent in sorted(touched)]
+                _PRUNE,
+                [
+                    (sid, agent, STEPS_PER_AGENT if agent else MAIN_STEPS)
+                    for sid, agent in sorted(touched)
+                ],
             )
+        await live.notify_sessions(conn, ids)
     return len(inserted)
+
+
+async def trails(session_ids: list[str]) -> list[dict[str, Any]]:
+    """The kept main-thread tool calls, one row per run of one tool, oldest first."""
+    rows = await get_pool().fetch(
+        """
+        SELECT session_id, tool, COUNT(*)::int AS count,
+               COUNT(*) FILTER (WHERE error)::int AS failed
+        FROM (
+            SELECT session_id, tool, error,
+                   row_number() OVER (PARTITION BY session_id ORDER BY ts, seq) AS n,
+                   row_number() OVER (PARTITION BY session_id, tool ORDER BY ts, seq) AS k
+            FROM agent_session_events
+            WHERE session_id = ANY($1::text[]) AND agent_id = '' AND kind = 'tool'
+        ) calls
+        GROUP BY session_id, tool, n - k
+        ORDER BY session_id, MIN(n)
+        """,
+        session_ids,
+    )
+    return [dict(r) for r in rows]
 
 
 async def recent(hours: int) -> list[dict[str, Any]]:

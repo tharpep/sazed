@@ -235,7 +235,7 @@ async def test_helpers_gives_each_subagent_heard_since_with_its_start_stop_and_l
 
 async def test_helpers_first_ts_is_the_oldest_kept_step_once_the_start_is_pruned(db):
     now = time.time()
-    kept = sessions.STEPS_PER_AGENT
+    kept = 80
     agent = {"session_id": "s1", "agent_id": "long", "agent_type": "Explore"}
     start = agent | {"seq": 1, "ts": now - 1000, "kind": "agent_start"}
     tools = [

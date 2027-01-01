@@ -4,6 +4,7 @@ import json
 import uuid
 from typing import Any
 
+from app.activity import live
 from app.db import get_pool
 
 _COLUMNS = (
@@ -108,6 +109,22 @@ _UPSERT_OPEN = """
 """
 
 
+_OPEN_NOW = """
+    SELECT session_id, device_id, name, status, waiting_for, started_at, open
+    FROM open_sessions
+    WHERE session_id = ANY($1::text[])
+"""
+
+
+def _changes(stored: Any, device_id: uuid.UUID, row: dict[str, Any]) -> bool:
+    """Whether the upsert of `row` changes more than when the session was last listed."""
+    if stored is None or not stored["open"] or stored["device_id"] != device_id:
+        return True
+    if row["name"] is not None and row["name"] != stored["name"]:
+        return True
+    return any(row[c] != stored[c] for c in ("status", "waiting_for", "started_at"))
+
+
 async def set_open_sessions(
     device_id: uuid.UUID, conn_id: uuid.UUID, rows: list[dict[str, Any]]
 ) -> bool:
@@ -122,6 +139,8 @@ async def set_open_sessions(
         )
         if found is None:
             return False
+        stored = {r["session_id"]: r for r in await conn.fetch(_OPEN_NOW, [r["id"] for r in rows])}
+        changed = [r["id"] for r in rows if _changes(stored.get(r["id"]), device_id, r)]
         await conn.executemany(
             _UPSERT_OPEN,
             [
@@ -136,12 +155,16 @@ async def set_open_sessions(
                 for r in rows
             ],
         )
-        await conn.execute(
+        closed = await conn.fetch(
             "UPDATE open_sessions SET open = FALSE, closed_at = NOW()"
-            " WHERE device_id = $1 AND open AND session_id <> ALL($2::text[])",
+            " WHERE device_id = $1 AND open AND session_id <> ALL($2::text[])"
+            " RETURNING session_id",
             device_id,
             [r["id"] for r in rows],
         )
+        changed += sorted(r["session_id"] for r in closed)
+        if changed:
+            await live.notify_sessions(conn, changed)
     return True
 
 

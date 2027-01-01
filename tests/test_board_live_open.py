@@ -1,17 +1,24 @@
 """`open` and `computers` on GET /board/live, and what a closed report adds to `recent`."""
 
-from datetime import datetime, timedelta
+import json
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi.encoders import jsonable_encoder
 
-from app.board import live
+from app.board import dispatch, live
+from app.jobs import store as jobs
+from app.sessions import store as sessions
 from tests.open_rows import ago, helper, report
 from tests.test_board_live import NOW, assemble, command, session
 from tests.test_board_live_summary import JOB_A, JOB_B, Stores, clock, ended_session
 from tests.test_board_live_summary import job as live_job
 from tests.test_board_live_summary import session as live_session
+from tests.waits_world import World
 
 NEW_KEYS = {"open", "computers"}
+RECENT_SESSIONS = sessions.recent
 
 
 @pytest.fixture
@@ -249,3 +256,227 @@ async def test_a_failed_last_event_read_is_named_job_events(stores):
 
     assert payload["degraded"] == ["job_events"]
     assert open_ids(payload) == [JOB_A]
+
+
+class Board(World):
+    """The real `live.summary()` and Home summary over a pool holding sessions and jobs."""
+
+    def __init__(self, monkeypatch) -> None:
+        super().__init__(monkeypatch)
+        self.sessions: list[dict] = []
+        self.step_reads: list[tuple] = []
+        self.steps_down = False
+        monkeypatch.setattr(sessions, "recent", RECENT_SESSIONS)
+        monkeypatch.setattr(sessions, "events_since", AsyncMock(return_value=[]))
+        monkeypatch.setattr(sessions, "helpers", AsyncMock(return_value=[]))
+
+    async def fetch(self, sql, *args):
+        words = " ".join(sql.split())
+        if "FROM agent_session_events" in words:
+            self.step_reads.append(args)
+            if self.steps_down:
+                raise RuntimeError("the steps are down")
+            return []
+        if words.startswith("SELECT") and "FROM agent_sessions" in words:
+            if "last_heard_at" in words and "JOIN" not in words:
+                return [dict(s) for s in self.sessions]
+        return await super().fetch(sql, *args)
+
+    def session(self, session_id, plan=None, *, state="running") -> None:
+        now = datetime.now(UTC)
+        empty = (
+            "card_id role ended_at doing doing_source doing_ts doing_seq question "
+            "question_agent question_ts question_seq cleared_ts cleared_seq"
+        )
+        self.sessions.append(
+            dict.fromkeys(empty.split())
+            | {
+                "session_id": session_id,
+                "host": "desk",
+                "cwd": "/work/garden",
+                "repo": "garden",
+                "branch": "feature/walk",
+                "started_at": now - timedelta(minutes=5),
+                "working_since": now - timedelta(minutes=5),
+                "last_heard_at": now,
+                "state": state,
+                "state_ts": now.timestamp(),
+                "state_seq": 0,
+                "plan": None if plan is None else json.dumps(plan),
+                "plan_ts": None if plan is None else now.timestamp(),
+                "plan_seq": None if plan is None else 0,
+            }
+        )
+
+
+@pytest.fixture
+def board(monkeypatch) -> Board:
+    return Board(monkeypatch)
+
+
+def part(title, status, began_at=None) -> dict:
+    return {"title": title, "status": status, "began_at": began_at}
+
+
+async def open_rows() -> dict[str, dict]:
+    payload = jsonable_encoder(await live.summary())
+    assert payload["degraded"] == []
+    return {u["id"]: u for u in payload["open"]}
+
+
+def seconds(value: str | None) -> float | None:
+    return None if value is None else datetime.fromisoformat(value).timestamp()
+
+
+@pytest.mark.parametrize("state", ["running", "idle"])
+async def test_a_session_with_an_unfinished_plan_carries_its_parts(board, state):
+    began = datetime.now(UTC).timestamp() - 90
+    plan = [
+        part("Dig", "completed", began),
+        part("Plant", "in_progress", began + 30),
+        part("Water", "pending"),
+    ]
+    board.session("s1", plan, state=state)
+
+    row = (await open_rows())["s1"]
+
+    assert [set(p) for p in row["plan"]] == [{"title", "status", "began_at"}] * 3
+    assert [(p["title"], p["status"], seconds(p["began_at"])) for p in row["plan"]] == [
+        ("Dig", "completed", pytest.approx(began)),
+        ("Plant", "in_progress", pytest.approx(began + 30)),
+        ("Water", "pending", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        pytest.param([part("Dig", "completed"), part("Plant", "completed")], id="all-completed"),
+        pytest.param([], id="cleared"),
+        pytest.param(None, id="never-planned"),
+    ],
+)
+async def test_a_session_with_nothing_left_to_do_has_no_plan_on_its_live_row(board, plan):
+    board.session("s1", plan)
+
+    row = (await open_rows())["s1"]
+
+    assert (row["plan"], row["trail"]) == (None, None)
+
+
+async def test_a_session_its_computer_speaks_for_keeps_the_plan_its_hooks_sent(board, monkeypatch):
+    board.session("s1", [part("Dig", "pending")])
+    now = datetime.now(UTC)
+    reports = [report("s1", now=now), report("s2", now=now)]
+    monkeypatch.setattr(sessions, "open_reports", AsyncMock(return_value=reports))
+
+    rows = await open_rows()
+
+    assert (rows["s1"]["computer"], [p["title"] for p in rows["s1"]["plan"]]) == ("PC", ["Dig"])
+    assert (rows["s2"]["plan"], rows["s2"]["trail"]) == (None, None)
+
+
+async def test_dispatch_and_automation_rows_have_no_plan_and_no_trail(board, monkeypatch):
+    now = datetime.now(UTC)
+    plan = {"plan": "plan-a", "project": None, "repo": None, "tasks": [{"id": "t1"}]}
+    row = {"plan": "plan-a", "task": "t1", "state": "running", "line": "Digging", "meta": {}}
+    rows = [row | {"ts": now.timestamp() - 60, "received_at": now}]
+    for name, value in (
+        ("plan_rows", [plan]),
+        ("rows_for", rows),
+        ("steps_since", {}),
+        ("heartbeats", {}),
+        ("finished_since", []),
+    ):
+        monkeypatch.setattr(dispatch, name, AsyncMock(return_value=value))
+    run = {"id": "run-1", "name": "Nightly sync", "started_at": now}
+    monkeypatch.setattr(live.automations, "running_runs", AsyncMock(return_value=[run]))
+
+    found = await open_rows()
+
+    assert {u["kind"]: (u["plan"], u["trail"]) for u in found.values()} == {
+        "dispatch": (None, None),
+        "automation": (None, None),
+    }
+
+
+def claude_step(name: str) -> dict:
+    block = {"type": "tool_use", "name": name, "input": {"file_path": "notes.txt"}}
+    event = {"type": "assistant", "message": {"content": [block]}}
+    return {"at": datetime.now(UTC), "event": event}
+
+
+def agy_step(name: str, index: int, state: str) -> dict:
+    update = {
+        "step_type": "tool",
+        "step_index": index,
+        "state": state,
+        "tool_info": {"name": name, "parameters": {"query": "soil"}},
+    }
+    return {"at": datetime.now(UTC), "event": {"step_update": update}}
+
+
+async def test_a_jobs_trail_is_its_timeline_grouped_by_tool(board, monkeypatch):
+    unit = board.loose_job("sweep", status="running")
+    events = [
+        claude_step("Read"),
+        claude_step("Read"),
+        {"at": datetime.now(UTC), "event": {"type": "system"}},
+        claude_step("Bash"),
+        agy_step("search_web", 2, "ACTIVE"),
+        agy_step("search_web", 2, "DONE"),
+        claude_step("Read"),
+    ]
+    monkeypatch.setattr(jobs, "get_recent_events", AsyncMock(return_value=events))
+
+    row = (await open_rows())[unit.removeprefix("job:")]
+
+    assert row["trail"] == [
+        ["Read", 2, 0],
+        ["Bash", 1, 0],
+        ["search_web", 1, 0],
+        ["Read", 1, 0],
+    ]
+    assert row["plan"] is None
+
+
+async def test_a_job_with_no_step_has_no_trail(board):
+    unit = board.loose_job("sweep", status="running")
+
+    row = (await open_rows())[unit.removeprefix("job:")]
+
+    assert (row["plan"], row["trail"]) == (None, None)
+
+
+async def test_the_sessions_trails_are_read_once_for_all_of_them(board):
+    for session_id in ("s1", "s2", "s3"):
+        board.session(session_id)
+
+    rows = await open_rows()
+
+    assert [rows[s]["trail"] for s in ("s1", "s2", "s3")] == [None, None, None]
+    [args] = board.step_reads
+    assert any(isinstance(a, list) and {"s1", "s2", "s3"} <= set(a) for a in args)
+
+
+async def test_a_failed_trail_read_leaves_the_trail_null_and_is_named_degraded(board):
+    board.session("s1", [part("Dig", "pending")])
+    board.steps_down = True
+
+    payload = jsonable_encoder(await live.summary())
+
+    [row] = payload["open"]
+    assert row["trail"] is None
+    assert [p["title"] for p in row["plan"]] == ["Dig"]
+    assert row["pulse"] is not None
+    assert payload["degraded"] == ["trails"]
+
+
+async def test_the_trail_of_a_closed_report_is_not_read(board, monkeypatch):
+    now = datetime.now(UTC)
+    reports = [report("s1", now=now), report("s2", now=now) | {"open": False}]
+    monkeypatch.setattr(sessions, "open_reports", AsyncMock(return_value=reports))
+
+    await open_rows()
+
+    assert [args[0] for args in board.step_reads] == [["s1"]]

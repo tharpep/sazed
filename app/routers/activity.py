@@ -57,8 +57,8 @@ def _sse(event: str, data: Any) -> str:
 
 @router.get("/stream")
 async def stream(request: Request, after_id: int | None = Query(None)):
-    """Server-sent events: `activity` (new timeline rows), `step` (job steps), and a comment
-    heartbeat. With after_id, rows the page missed while disconnected come first."""
+    """Server-sent events: `activity` (new timeline rows), `step` (job steps), `session` (ids of
+    changed sessions) and a comment heartbeat. With after_id, missed rows come first."""
     q = live.subscribe()
 
     async def events():

@@ -9,6 +9,7 @@ import logging
 import re
 import uuid
 from datetime import UTC, datetime
+from itertools import groupby
 from typing import Any
 
 import httpx
@@ -141,6 +142,12 @@ def recent_steps(events: list[dict[str, Any]], limit: int = 5) -> list[str]:
     Claude Code streams assistant messages with tool_use blocks; agy streams step_update events
     with step_type "tool" (one per state change, so they're keyed by step index)."""
     return [step["text"] for step in step_timeline(events)][-limit:]
+
+
+def step_trail(events: list[dict[str, Any]]) -> list[list[Any]]:
+    """The timeline as [tool, count, failed] for each run of one tool; a step has no failure."""
+    tools = (step["text"].partition(": ")[0] for step in step_timeline(events))
+    return [[tool, len(list(run)), 0] for tool, run in groupby(tools)]
 
 
 class JobError(ValueError):

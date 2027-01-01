@@ -5,6 +5,7 @@ its agent. Links to cards, "not heard from" and the open question are worked out
 card renamed or a branch relinked never leaves a stale link behind.
 """
 
+import json
 import math
 import uuid
 from dataclasses import dataclass, field
@@ -19,11 +20,23 @@ from app.config import settings
 from app.sessions import store
 
 TEXT_MAX = 300
+PART_TITLE_MAX = 120
+PARTS_MAX = 30
 
 Kind = Literal[
-    "start", "prompt", "tool", "agent_start", "agent_stop", "doing", "question", "stop", "end"
+    "start",
+    "prompt",
+    "tool",
+    "agent_start",
+    "agent_stop",
+    "doing",
+    "question",
+    "stop",
+    "end",
+    "plan",
 ]
 DoingSource = Literal["task", "commit", "pr"]
+PartStatus = Literal["pending", "in_progress", "completed"]
 
 # Work from any agent means the session is running, even after the main thread's stop (a
 # background subagent). Only the main thread's start or stop means it waits on Pryce; a
@@ -74,6 +87,15 @@ def _known_role(value: Any) -> str | None:
 Role = Annotated[str | None, BeforeValidator(_known_role)]
 
 
+class PlanPart(BaseModel):
+    title: Annotated[str, _cut(PART_TITLE_MAX)]
+    status: PartStatus
+
+
+def _first_parts(value: Any) -> Any:
+    return value[:PARTS_MAX] if isinstance(value, list) else value
+
+
 class EventIn(BaseModel):
     session_id: Annotated[str, _cut(None)] = Field(..., min_length=1, max_length=200)
     ts: float = Field(..., gt=0, lt=TS_MAX)
@@ -92,6 +114,7 @@ class EventIn(BaseModel):
     branch: Short = None
     card_id: str | None = None
     role: Role = None
+    plan: Annotated[list[PlanPart] | None, BeforeValidator(_first_parts)] = None
 
     @model_validator(mode="after")
     def _check(self) -> "EventIn":
@@ -103,6 +126,11 @@ class EventIn(BaseModel):
             raise ValueError("a doing event needs text and doing_source")
         if self.kind in ("agent_start", "agent_stop") and not self.agent_id:
             raise ValueError(f"an {self.kind} event needs agent_id")
+        if self.kind == "plan":
+            if self.plan is None:
+                raise ValueError("a plan event needs plan")
+            if not all(part.title.strip() for part in self.plan):
+                raise ValueError("a plan part needs a title")
         if self.kind == "prompt":
             # Prompt text never leaves the machine; a hook that sends it anyway is not stored.
             self.text = ""
@@ -171,13 +199,79 @@ def _working_since(changes: list[EventIn], stored: dict[str, Any] | None) -> dat
     return since
 
 
+def _parts(stored: str | list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    return json.loads(stored) if isinstance(stored, str) else stored or []
+
+
+def _folded(parts: list[PlanPart], old: list[dict[str, Any]], ts: float) -> list[dict[str, Any]]:
+    """The new parts, each started one keeping the began_at the old plan has for its title."""
+    claimed = {
+        i: i for i, part in enumerate(parts) if i < len(old) and old[i]["title"] == part.title
+    }
+    used = set(claimed)
+    for i, part in enumerate(parts):
+        if i in claimed or part.status == "pending":
+            continue
+        for j, before in enumerate(old):
+            if j not in used and before["title"] == part.title:
+                claimed[i] = j
+                used.add(j)
+                break
+    result = []
+    for i, part in enumerate(parts):
+        began = None
+        if part.status != "pending":
+            began = old[claimed[i]]["began_at"] if i in claimed else None
+            if began is None and part.status == "in_progress":
+                began = ts
+        result.append({"title": part.title, "status": part.status, "began_at": began})
+    return result
+
+
+def _planned(batch: list[EventIn], stored: dict[str, Any] | None) -> dict[str, Any]:
+    """The plan columns after the main thread's plan events newer than the stored one."""
+    at, parts = (-1.0, -1), []
+    if stored and stored.get("plan_ts") is not None:
+        at, parts = (stored["plan_ts"], stored["plan_seq"]), _parts(stored["plan"])
+    newest = None
+    events = [e for e in batch if e.kind == "plan" and not e.agent_id]
+    for e in sorted(events, key=lambda e: (e.ts, e.seq)):
+        if (e.ts, e.seq) > at:
+            at, parts, newest = (e.ts, e.seq), _folded(e.plan, parts, e.ts), e
+    return {
+        "plan": json.dumps(parts) if newest else None,
+        "plan_ts": newest.ts if newest else None,
+        "plan_seq": newest.seq if newest else None,
+    }
+
+
+def plan_view(stored: str | list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """The stored parts with began_at as an ISO time, or None with no plan."""
+    return [
+        part
+        | {
+            "began_at": None
+            if part["began_at"] is None
+            else datetime.fromtimestamp(part["began_at"], UTC).isoformat()
+        }
+        for part in _parts(stored)
+    ] or None
+
+
+def unfinished_plan(stored: str | list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """The plan while a part of it is not completed, else None."""
+    parts = plan_view(stored)
+    return parts if parts and any(p["status"] != "completed" for p in parts) else None
+
+
 def reduce(
     events: list[EventIn], stored: dict[str, dict[str, Any]] | None = None
 ) -> list[dict[str, Any]]:
     """One session row per session in the batch, holding the batch's newest value of each
     newest-wins column with the (ts, seq) that set it; the upsert keeps whichever is newer.
     `stored` holds each session's stored question, so a clear from the agent that asked it
-    counts even when the question came in an earlier batch, and its stored stretch of work."""
+    counts even when the question came in an earlier batch, its stored stretch of work and
+    its stored plan."""
     by_session: dict[str, list[EventIn]] = {}
     for e in events:
         by_session.setdefault(e.session_id, []).append(e)
@@ -225,6 +319,7 @@ def reduce(
                 "question_seq": question.seq if question else None,
                 "cleared_ts": cleared.ts if cleared else None,
                 "cleared_seq": cleared.seq if cleared else None,
+                **_planned(batch, (stored or {}).get(session_id)),
             }
         )
     return rows
@@ -415,8 +510,7 @@ def _newest_ts(steps: list[dict[str, Any]], kind: str) -> float | None:
 
 
 def agents(events: list[dict[str, Any]], session_state: str) -> list[dict[str, Any]]:
-    """The main thread first, then subagents in the order they were first heard. Each holds its
-    kept steps (the newest 80), oldest first."""
+    """The main thread first, then subagents as first heard, each with its kept steps in order."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for e in sorted(events, key=lambda e: (e["ts"], e["seq"])):
         groups.setdefault(e["agent_id"], []).append(e)
@@ -485,8 +579,10 @@ async def detail(session_id: str, cards: list[dict[str, Any]]) -> dict[str, Any]
     found = view(session, linked, {c["id"]: c for c in cards}, projects, now)
     return {
         **found,
+        "plan": plan_view(session.get("plan")),
         "agents": agents(await store.events(session_id), session["state"]),
         "steps_per_agent": store.STEPS_PER_AGENT,
+        "main_steps": store.MAIN_STEPS,
         **_thresholds(),
         "now": now,
     }
