@@ -366,6 +366,9 @@ async def test_a_held_put_waits_for_pryce_and_files_nothing(
 
     assert memory_record.holds == [held.value.approval_id]
     assert memory_record.approvals[held.value.approval_id]["payload"]["tool"] == PUT
+    with pytest.raises(service.FilingHeld):
+        await service.file_note(SOURCE)
+    assert (len(model.calls), len(memory_record.approvals)) == (1, 1)
     assert vault.posted("/vault/lists/put") == []
     assert vault.posted("/vault/file") == []
 

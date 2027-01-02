@@ -13,6 +13,7 @@ import pytest
 from app import abilities
 from app.abilities import classification
 from app.agent import carry, conversation, tools, writer
+from app.agent.context import FILER_ONLY_TOOLS
 from app.agents import approvals
 from app.learning import store
 from app.record import store as record_store
@@ -314,7 +315,7 @@ class MemoryRecord:
             if (
                 a["kind"] == "held_action"
                 and a["status"] == "pending"
-                and payload["tool"] == record_store.FILING_TOOL
+                and payload["tool"] in FILER_ONLY_TOOLS
                 and payload["args"].get("path") == path
             ):
                 return approval_id
