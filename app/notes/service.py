@@ -1,5 +1,6 @@
 """Filing real notes: one captured note, and the sweep over the inbox."""
 
+import asyncio
 import json
 import logging
 import re
@@ -11,6 +12,7 @@ from app.agent.context import FILER, FILING_TOOL, PUT_TOOL
 from app.agent.tools import execute_tool
 from app.config import settings
 from app.lists import placing
+from app.lists.model import is_down
 from app.notes.client import NotesError, list_notes, read_note, topics
 from app.notes.filer import file_text, tag_topic
 from app.notes.filing import FILER_VERSION, FilerError, FilerUsage, Filing, NothingToFile
@@ -30,6 +32,7 @@ TEXT_TRIES_AFTER_IMAGES = 2
 # Notes whose images the model could not read: path -> (note version, failed text-only calls).
 # In process only, so a restart reads each image once more; a new version clears the entry.
 _images_unread: dict[str, tuple[str, int]] = {}
+_filing: dict[tuple[str, bool], asyncio.Task] = {}
 
 
 class ModelNeeded(Exception):
@@ -77,6 +80,8 @@ async def _put_on_list(path: str, placed: placing.Placed) -> dict | None:
     except FilingHeld:
         raise
     except Exception as exc:
+        if isinstance(exc, NotesError) and exc.status >= 500:
+            raise
         logger.warning("Notes filer: %s did not go on its list: %r", path, exc)
         return None
 
@@ -92,6 +97,16 @@ def _usage(usage: FilerUsage | None) -> dict | None:
 
 
 async def file_note(path: str, allow_model: bool = True) -> dict:
+    """File one inbox note; a second call for it while the first runs shares its answer."""
+    running = _filing.get((path, allow_model))
+    if running is None:
+        running = asyncio.create_task(_file_note(path, allow_model))
+        _filing[(path, allow_model)] = running
+        running.add_done_callback(lambda _: _filing.pop((path, allow_model), None))
+    return await asyncio.shield(running)
+
+
+async def _file_note(path: str, allow_model: bool) -> dict:
     if not path.startswith(f"{INBOX}/"):
         raise ValueError("only an inbox note can be filed")
     held = await record_store.held_filing(path)
@@ -142,7 +157,7 @@ async def file_note(path: str, allow_model: bool = True) -> dict:
         )
     except (FilerError, anthropic.APIError) as exc:
         unread = _images_unread.get(path)
-        down = isinstance(exc, anthropic.APIError) and model_is_down(exc)
+        down = isinstance(exc, anthropic.APIError) and is_down(exc)
         if unread is not None and not down:
             _images_unread[path] = (version, unread[1] + 1)
         raise
@@ -160,12 +175,6 @@ async def file_note(path: str, allow_model: bool = True) -> dict:
         "filer": filing.filer,
         "usage": _usage(usage),
     }
-
-
-def model_is_down(exc: anthropic.APIError) -> bool:
-    if isinstance(exc, anthropic.APIConnectionError | anthropic.RateLimitError):
-        return True
-    return isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500
 
 
 async def _undone_versions(paths: list[str]) -> dict[str, str]:
@@ -201,7 +210,7 @@ async def sweep_once(limit: int | None = None) -> dict:
         try:
             result = await file_note(path, allow_model=not model_down)
         except anthropic.APIError as exc:
-            if not model_is_down(exc):
+            if not is_down(exc):
                 logger.warning("Notes sweep: the model refused %s: %s", path, exc)
                 failed += 1
                 continue

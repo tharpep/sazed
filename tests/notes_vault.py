@@ -11,6 +11,7 @@ import httpx
 
 from app.agent import tools
 from app.config import settings
+from app.lists import facts as list_facts
 from app.notes import client as notes_client
 from app.notes import service
 from app.notes.filing import FilerUsage, Filing
@@ -162,6 +163,10 @@ def install(monkeypatch, fake: FakeVault | None = None) -> FakeVault:
     monkeypatch.setattr(service, "file_text", file_text)
     monkeypatch.setattr(service, "project_topics", no_projects)
     monkeypatch.setattr(service, "_images_unread", {})
+    monkeypatch.setattr(service, "_filing", {})
+    monkeypatch.setattr(list_facts, "_tries", {})
+    monkeypatch.setattr(list_facts, "_handed", {})
+    monkeypatch.setattr(list_facts, "_unopened", set())
     tools.clear_tool_cache()
     return fake
 
@@ -169,6 +174,7 @@ def install(monkeypatch, fake: FakeVault | None = None) -> FakeVault:
 ONE_LINK = re.compile(r"(?:\[[^\]]*\]\()?(https?://[^\s()]+)\)?")
 TICK_STEPS = [{"name": "To do"}, {"name": "Ticked", "out": True}]
 WORDS_PER_NOTE = 20
+FACTS_PER_PAGE = 12
 MODEL_USAGE = FilerUsage(300, 40, 0.002)
 
 
@@ -199,6 +205,7 @@ class ListVault(StatefulVault):
         self.opens: dict[str, dict | Exception | int] = {}
         self.records: dict[str, dict] = {}
         self.off_lists: set[str] = set()
+        self.marks: dict[str, dict] = {}
         self.archived: dict[tuple[str, str], tuple[str, str]] = {}
         self.refused: dict[tuple[str, str], int] = {}
         self.refused_facts: set[str] = set()
@@ -336,6 +343,7 @@ class ListVault(StatefulVault):
             "version": version_of(text),
             "list": found is not None,
             "off_lists": path in self.off_lists,
+            **self.marks.get(path, {}),
             "links": self._links_in(text),
         }
         if found is not None:
@@ -386,6 +394,8 @@ class ListVault(StatefulVault):
             return httpx.Response(500, json={"detail": "refused"})
         if url not in self.records:
             return httpx.Response(403, json={"detail": f"no record for {url}"})
+        if len(body["facts"]) > FACTS_PER_PAGE:
+            return httpx.Response(422, json={"detail": "at most 12 facts"})
         self.records[url]["facts"].update(body["facts"])
         return httpx.Response(200, json={"facts": len(body["facts"])})
 

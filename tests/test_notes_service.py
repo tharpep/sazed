@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from app.config import settings
+from app.lists.model import is_down
 from app.notes import filer, service
 from app.notes.client import NotesError
 from app.notes.filer import file_text, tag_topic
@@ -214,7 +215,7 @@ def status_error(status: int) -> anthropic.APIStatusError:
     ],
 )
 def test_only_connection_errors_429_and_5xx_mean_the_model_is_down(error, down):
-    assert service.model_is_down(error) is down
+    assert is_down(error) is down
 
 
 async def test_a_rejected_note_does_not_stall_the_sweep(notes, monkeypatch):

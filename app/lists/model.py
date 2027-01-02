@@ -2,11 +2,20 @@
 
 import json
 
+import anthropic
+
 from app.agent.client import get_client, model_params, schedule_llm_log
 from app.agent.json_utils import strip_json_fence
 from app.config import settings
 from app.notes.filing import FilerError, FilerUsage
 from app.pricing import estimate_cost_usd
+
+
+def is_down(exc: anthropic.APIError) -> bool:
+    """Whether the model could not be reached, rather than refusing what it was sent."""
+    if isinstance(exc, anthropic.APIConnectionError | anthropic.RateLimitError):
+        return True
+    return isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500
 
 
 async def ask(

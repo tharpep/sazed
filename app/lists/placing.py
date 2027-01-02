@@ -59,9 +59,11 @@ class Placed:
 
 def _link_of(note: dict) -> str | None:
     """The link of a note that is one link and nothing else, and may still go on a list."""
+    if any(note.get(mark) for mark in ("list", "off_lists", "pinned", "back_on")):
+        return None
     text = str(note.get("text") or "").strip()
     found = _ONE_LINK.fullmatch(text)
-    if found is None or note.get("off_lists") or tag_topic(text, {}) is not None:
+    if found is None or tag_topic(text, {}) is not None:
         return None
     return found[1] or found[2]
 

@@ -331,9 +331,42 @@ async def test_a_page_record_that_cannot_be_kept_does_not_stop_the_placing(vault
     assert result["topic"] is None
 
 
-async def test_a_refused_put_files_the_note_as_today(vault, model):
+@pytest.mark.parametrize(
+    "mark", [{"pinned": True}, {"back_on": "2027-02-01"}, {"list": {"done": 0, "total": 1}}]
+)
+async def test_a_note_with_a_place_of_its_own_is_not_put_on_a_list(vault, model, mark):
+    vault.add_list("Places to rent")
+    vault.marks[SOURCE] = mark
+
+    await service.file_note(SOURCE)
+
+    assert vault.posted("/vault/lists/put") == []
+    assert model.named("list_place") == []
+
+
+async def test_a_put_that_may_have_landed_is_not_filed_as_well(vault, model):
     model.answers["list_place"] = answer(vault.add_list("Places to rent"))
     vault.refused[("POST", "/vault/lists/put")] = 503
+
+    with pytest.raises(NotesError):
+        await service.file_note(SOURCE)
+
+    assert vault.posted("/vault/file") == []
+
+
+async def test_two_calls_for_one_note_file_it_once(vault, model):
+    model.answers["list_place"] = answer(vault.add_list("Places to rent"))
+
+    first, second = await asyncio.gather(service.file_note(SOURCE), service.file_note(SOURCE))
+
+    assert first == second
+    assert len(vault.posted("/vault/lists/put")) == 1
+    assert len(model.named("list_place")) == 1
+
+
+async def test_a_refused_put_files_the_note_as_today(vault, model):
+    model.answers["list_place"] = answer(vault.add_list("Places to rent"))
+    vault.refused[("POST", "/vault/lists/put")] = 409
 
     result = await service.file_note(SOURCE)
 

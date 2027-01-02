@@ -135,6 +135,15 @@ async def test_a_list_that_is_not_due_is_left_alone(vault, model, make):
     assert vault.posted("/vault/lists/keeps") == []
 
 
+async def test_a_list_a_person_set_up_is_left_alone(vault, model):
+    home = two_pages(vault)
+    vault.list_named(home)["steps"] = [{"name": "To see"}, {"name": "Gone", "out": True}]
+
+    assert await set_up() is False
+
+    assert model.calls == []
+
+
 @pytest.mark.parametrize("failing", ["the model", "the write"])
 async def test_a_list_is_tried_once_while_its_pages_stay_the_same(vault, model, failing):
     home = two_pages(vault)
