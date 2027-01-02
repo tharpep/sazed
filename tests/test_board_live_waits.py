@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.board import dispatch, live
+from app.board.command import summary as command_summary
 from tests.test_board_live import assemble, command, session
 from tests.waits_world import DAY, HOUR, World, stop, uid
 
@@ -317,3 +318,15 @@ def test_a_wait_with_no_current_step_still_needs_you(kind):
     assert ring(kind, step_status=None)["state"] == "needs_you"
     assert ring(kind, step_status="blocked")["state"] == "needs_you"
     assert ring(kind, step_status=None)["step"] is None
+
+
+async def test_a_waiting_job_reads_with_its_choices(world):
+    world.asking("pick", world.project("garden"), "Which?", choices=("Merge", "Squash"))
+    world.asking("open", world.project("shed"), "Why?")
+    world.answer("broke", world.project("barn"))
+    needs = (await command_summary())["needs"]
+    assert {n["question"]: n["choices"] for n in needs} == {
+        "Which?": ["Merge", "Squash"],
+        "Why?": [],
+        None: [],
+    }

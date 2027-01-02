@@ -52,7 +52,10 @@ def _report(job: dict[str, Any], steps: list[str] | None = None) -> str:
     if job["status"] == "succeeded":
         out["result"] = (job.get("result") or "")[:_RESULT_LIMIT]
     elif job["status"] == "needs_input":
-        out["question"] = (job.get("meta") or {}).get("question")
+        meta = job.get("meta") or {}
+        out["question"] = meta.get("question")
+        if meta.get("choices"):
+            out["choices"] = meta["choices"]
         out["next"] = "Answer with continue_job (Pryce's answer, or yours if memory has it)."
     elif job["status"] == "paused":
         meta = job.get("meta") or {}

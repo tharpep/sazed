@@ -144,11 +144,8 @@ async def finish(job_id: uuid.UUID, body: FinishRequest):
     result, meta, status = body.result, dict(body.meta), body.status
     # A change job's reply ends with a JSON block, so a question written just before the block
     # still counts as the last line.
-    question = (
-        service.needs_input_question(change_result.without_trailing_block(result or ""))
-        if status == "succeeded"
-        else None
-    )
+    reply = change_result.without_trailing_block(result or "")
+    question = service.needs_input_question(reply) if status == "succeeded" else None
     if question and (asker := await store.get_job(job_id)) and asker["kind"] == "dispatch":
         # Nobody can answer a whole plan; its tasks ask through their own waiting rows.
         question = None
@@ -156,6 +153,7 @@ async def finish(job_id: uuid.UUID, body: FinishRequest):
         # The agent stopped to ask Pryce something: pause the job (session kept) rather than
         # finish it, and open no PR for a change it didn't complete.
         status, meta["question"] = "needs_input", question
+        meta["choices"] = service.needs_input_choices(reply)
     elif status == "succeeded":
         current = await store.get_job(job_id)
         if current and current["profile"] == "change" and current["status"] == "running":

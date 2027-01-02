@@ -219,9 +219,9 @@ class World:
     def answer(self, key, step=None, **cols) -> str:
         return self.worked(key, step, status="failed", **cols)
 
-    def asking(self, key, step=None, question="Merge or squash?") -> str:
+    def asking(self, key, step=None, question="Merge or squash?", choices=()) -> str:
         card_id = self.worked(key, step, status="needs_input")
-        self.questions[str(uid(f"job:{key}"))] = question
+        self.questions[str(uid(f"job:{key}"))] = {"question": question, "choices": list(choices)}
         return card_id
 
     def hand(self, key, step=None, **cols) -> str:

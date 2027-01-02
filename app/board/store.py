@@ -200,12 +200,23 @@ async def working_jobs() -> list[dict[str, Any]]:
     return [_job(r) for r in rows]
 
 
-async def questions(job_ids: list[Any]) -> dict[str, str]:
+async def questions(job_ids: list[Any]) -> dict[str, dict[str, Any]]:
+    """What each job asks, with the answers it offers."""
     rows = await get_pool().fetch(
-        "SELECT id, meta->>'question' AS question FROM jobs WHERE id = ANY($1::uuid[])",
+        """
+        SELECT id, meta->>'question' AS question, meta->'choices' AS choices
+        FROM jobs WHERE id = ANY($1::uuid[])
+        """,
         job_ids,
     )
-    return {str(r["id"]): r["question"] for r in rows if r["question"]}
+    return {
+        str(r["id"]): {
+            "question": r["question"],
+            "choices": json.loads(r["choices"]) if r["choices"] else [],
+        }
+        for r in rows
+        if r["question"]
+    }
 
 
 async def finished_since(hours: int) -> list[dict[str, Any]]:
