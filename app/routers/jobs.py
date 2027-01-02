@@ -46,7 +46,9 @@ async def get_job(job_id: uuid.UUID, events: bool = Query(True)):
     job["recent_steps"] = service.recent_steps(recent)
     job["timeline"] = service.step_timeline(recent)[-TIMELINE_STEPS:]
     asking = job["status"] == "needs_input"
-    job["question"] = (job.get("meta") or {}).get("question") if asking else None
+    meta = job.get("meta") or {}
+    job["question"] = meta.get("question") if asking else None
+    job["choices"] = (meta.get("choices") or []) if asking else []
     # A queued Claude job behind Pryce's plan limit says so, instead of looking stuck.
     held = job["status"] == "queued" and job["agent"] == "claude"
     job["held_until"] = await store.plan_limit_until() if held else None

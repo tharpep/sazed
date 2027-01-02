@@ -90,22 +90,39 @@ If you checked facts online, end with a "Sources:" list."""
 
 
 # Appended to every job prompt Sazed writes (plans/11 phase 1, job controls). A reply whose last
-# line matches becomes a needs_input job: paused, session kept, resumed by continue_job.
+# line matches becomes a needs_input job: paused, session kept, resumed by continue_job. The worker
+# looks for the same last line (sazed_worker/report.py), so the choices go above it.
 _ASK_RULE = (
     "\n\nIf you can't continue without a fact or a decision only Pryce can give, stop and make "
-    "the last line of your reply exactly: NEEDS_INPUT: <one short question>. Don't guess at "
-    "anything that matters."
+    "the last line of your reply exactly: NEEDS_INPUT: <one short question>. When you know the two "
+    "to four likely answers, put them on the line just above it, each in a few words that make "
+    "sense alone: CHOICES: <answer> | <answer>. He can tap one or write his own, so leave that "
+    "line out when the answer is open. Don't guess at anything that matters."
 )
 _NEEDS_INPUT_RE = re.compile(r"^NEEDS_INPUT:\s*(\S.*?)\s*$")
+_CHOICES_RE = re.compile(r"^CHOICES:\s*(\S.*?)\s*$")
+CHOICE_CHARS = 80
+
+
+def _last_lines(result: str | None) -> list[str]:
+    """The reply's last two lines with words, without markdown emphasis."""
+    lines = [line.strip() for line in (result or "").splitlines() if line.strip()]
+    return [line.strip("*`_ ") for line in lines[-2:]]
 
 
 def needs_input_question(result: str | None) -> str | None:
     """The question a worker asked, if its reply ends with a NEEDS_INPUT line."""
-    lines = [line.strip() for line in (result or "").splitlines() if line.strip()]
-    if not lines:
-        return None
-    match = _NEEDS_INPUT_RE.match(lines[-1].strip("*`_ "))  # tolerate markdown emphasis
+    match = _NEEDS_INPUT_RE.match(next(iter(_last_lines(result)[-1:]), ""))
     return match.group(1)[:500] if match else None
+
+
+def needs_input_choices(result: str | None) -> list[str]:
+    """The two to four answers offered above the question; empty when they don't fit on buttons."""
+    *above, _ = _last_lines(result) or [""]
+    match = _CHOICES_RE.match(above[0]) if above else None
+    found = dict.fromkeys(c.strip("*`_ ") for c in match.group(1).split("|")) if match else {}
+    fits = 2 <= len(found) <= 4 and all(2 <= len(c) <= CHOICE_CHARS for c in found)
+    return list(found) if fits else []
 
 
 def _short(value: Any, limit: int = 60) -> str:
@@ -761,9 +778,7 @@ async def _notify(job: dict[str, Any]) -> bool:
         status = job["status"].replace("_", " ")
         reason = job.get("error") or "no details"
         body = f"{job['title']}: {reason}"
-        return await notify_simple(
-            "run_failed", f"{label} {status}", body, refs, subjects=subjects
-        )
+        return await notify_simple("run_failed", f"{label} {status}", body, refs, subjects=subjects)
 
 
 def session_note(job: dict[str, Any]) -> str:

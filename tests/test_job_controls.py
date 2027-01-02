@@ -10,6 +10,7 @@ import pytest
 from app.automations import runner
 from app.jobs import service, store
 from app.jobs import tools as job_tools
+from app.routers import jobs as jobs_router
 from app.routers import worker
 from tests.test_job_profile_seeds import fake_registry
 
@@ -71,6 +72,34 @@ def test_no_question_unless_the_reply_ends_with_one(result):
     assert service.needs_input_question(result) is None
 
 
+@pytest.mark.parametrize(
+    ("above", "choices"),
+    [
+        ("CHOICES: Keep both | Drop the old one", ["Keep both", "Drop the old one"]),
+        (
+            "**CHOICES: One year | Two years | Three years**\n",
+            ["One year", "Two years", "Three years"],
+        ),
+        ("CHOICES: `main` | `release`", ["main", "release"]),
+        ("Found two.", []),
+        ("CHOICES: only one", []),
+        ("CHOICES: same | same", []),
+        ("CHOICES: aa | bb | cc | dd | ee", []),
+        ("CHOICES: M | L", []),
+        (f"CHOICES: short | {'x' * 81}", []),
+        ("CHOICES: aa | bb\nAnother line.", []),
+    ],
+)
+def test_choices_come_from_the_line_above_the_question(above, choices):
+    reply = f"Notes.\n{above}\nNEEDS_INPUT: Which one?"
+    assert service.needs_input_choices(reply) == choices
+    assert service.needs_input_question(reply) == "Which one?"
+
+
+def test_a_question_alone_has_no_choices():
+    assert service.needs_input_choices("NEEDS_INPUT: Which one?") == []
+
+
 async def test_job_prompts_tell_the_worker_how_to_ask(monkeypatch):
     created = []
 
@@ -93,6 +122,7 @@ async def test_job_prompts_tell_the_worker_how_to_ask(monkeypatch):
 
     for job in created:
         assert "NEEDS_INPUT: <one short question>" in job["prompt"]
+        assert "CHOICES: <answer> | <answer>" in job["prompt"]
     runs = [
         (
             j["agent"],
@@ -157,6 +187,29 @@ async def test_a_question_pauses_the_job_and_opens_no_pr(finish_calls):
     assert finish_calls["finish"][0]["session"] == "s-1"
     assert finish_calls["pr"] == []
     assert finish_calls["finished"] == ["needs_input"]
+
+
+async def test_a_question_keeps_its_choices(finish_calls):
+    reply = "Half done.\nCHOICES: Keep it | Drop it\nNEEDS_INPUT: Keep the old API too?"
+    await worker.finish(JOB_ID, worker.FinishRequest(status="succeeded", result=reply))
+    meta = finish_calls["finish"][0]["meta"]
+    assert (meta["question"], meta["choices"]) == ("Keep the old API too?", ["Keep it", "Drop it"])
+
+
+@pytest.mark.parametrize(
+    ("status", "meta", "choices"),
+    [
+        ("needs_input", {"question": "Size?", "choices": ["Small", "Large"]}, ["Small", "Large"]),
+        ("needs_input", {"question": "Size?"}, []),
+        ("cancelled", {"question": "Size?", "choices": ["Small", "Large"]}, []),
+    ],
+)
+async def test_a_job_reads_with_its_choices_while_it_asks(monkeypatch, status, meta, choices):
+    monkeypatch.setattr(
+        jobs_router.store, "get_job", AsyncMock(return_value=_job(status=status, meta=meta))
+    )
+    monkeypatch.setattr(jobs_router.store, "get_recent_events", AsyncMock(return_value=[]))
+    assert (await jobs_router.get_job(JOB_ID, events=False))["choices"] == choices
 
 
 async def test_a_plain_success_still_opens_the_pr(finish_calls):
@@ -277,7 +330,13 @@ def test_reports_mark_worker_output_as_data():
 def test_a_paused_job_reports_its_question():
     report = json.loads(job_tools._report(_job(status="needs_input", meta={"question": "Size?"})))
     assert report["question"] == "Size?"
-    assert "result" not in report
+    assert "result" not in report and "choices" not in report
+
+
+def test_a_paused_job_reports_its_choices():
+    meta = {"question": "Size?", "choices": ["Small", "Large"]}
+    report = json.loads(job_tools._report(_job(status="needs_input", meta=meta)))
+    assert report["choices"] == ["Small", "Large"]
 
 
 @pytest.mark.parametrize(

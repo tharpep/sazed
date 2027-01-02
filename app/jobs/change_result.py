@@ -22,7 +22,7 @@ from it, so put everything Pryce needs there:
  "manual_steps": ["what Pryce must do by hand: config, secrets, migrations, installs"],
  "inert": "how the change stays harmless until those are done, or \\"\\" if it works once merged"}}
 Use [] for an empty list. If the task can't or shouldn't be done, change nothing and say why in
-summary. If you stop to ask (below), reply with only the question line: no JSON block."""
+summary. If you stop to ask (below), reply with only the question and any choices: no JSON block."""
 
 # The follow-up prompt is Pryce's or ci_watch's instruction; the session already has the format.
 FOLLOW_UP_RULE = "\n\nWhen done, end your reply with the ```json block in the same format."

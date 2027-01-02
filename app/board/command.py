@@ -82,7 +82,7 @@ async def summary() -> Summary:
     asking = [uuid.UUID(c["job_id"]) for c in needs if c["job_status"] == "needs_input"]
     asked = await store.questions(asking) if asking else {}
     for c in needs:
-        c["question"] = asked.get(c["job_id"])
+        c |= asked.get(c["job_id"]) or {"question": None, "choices": []}
     now = datetime.now(UTC)
     working = []
     job_trails = {}
