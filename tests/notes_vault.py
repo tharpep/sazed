@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import httpx
 
@@ -165,6 +166,8 @@ def install(monkeypatch, fake: FakeVault | None = None) -> FakeVault:
     monkeypatch.setattr(service, "_images_unread", {})
     monkeypatch.setattr(service, "_filing", {})
     monkeypatch.setattr(service, "_put_failed", {})
+    monkeypatch.setattr(service, "_taken", {})
+    monkeypatch.setattr(service, "_starting", asyncio.Lock())
     monkeypatch.setattr(list_facts, "_tries", {})
     monkeypatch.setattr(list_facts, "_handed", {})
     monkeypatch.setattr(list_facts, "_unopened", set())
@@ -211,6 +214,9 @@ class ListVault(StatefulVault):
         self.refused: dict[tuple[str, str], int] = {}
         self.refused_facts: set[str] = set()
         self.due: list[dict] = []
+        self.started: dict[str, dict[str, str]] = {}
+        self.times: dict[str, str] = {}
+        self.asks: list[dict] = []
 
     def saved_page(self, url: str, **page) -> None:
         self.opens[url] = web_page(**page)
@@ -358,7 +364,7 @@ class ListVault(StatefulVault):
         body = json.loads(request.content) if request.method == "POST" else {}
         if route == ("GET", "/vault/lists"):
             lists = [self.shown(found["id"]) for found in reversed(self.lists)]
-            return httpx.Response(200, json={"lists": lists, "asks": [], "reading": []})
+            return httpx.Response(200, json={"lists": lists, "asks": self.asks, "reading": []})
         if route == ("GET", "/vault/links/due"):
             return httpx.Response(200, json={"links": self.due, "total": len(self.due)})
         handlers = {
@@ -367,6 +373,8 @@ class ListVault(StatefulVault):
             "/vault/links/facts": self._put_facts,
             "/vault/lists/put": self._put_on_list,
             "/vault/lists/off": self._take_off,
+            "/vault/lists/start": self._start,
+            "/vault/lists/stop": self._stop,
             "/vault/lists/keeps": self._keeps,
         }
         if request.method == "POST" and request.url.path in handlers:
@@ -441,6 +449,45 @@ class ListVault(StatefulVault):
         self.notes[path] = text
         self.off_lists.add(path)
         return httpx.Response(200, json={"list": found["id"], "note": path})
+
+    def _start(self, body: dict) -> httpx.Response:
+        paths = [body["path"], *body["others"]]
+        if any(path not in self.notes for path in paths):
+            return httpx.Response(403, json={"detail": "no such note"})
+        if not 3 <= len(paths) <= 12 or any(path in self.off_lists for path in paths):
+            return httpx.Response(400, json={"detail": "these links cannot start a list"})
+        list_id = self.add_list(body["name"], [self.notes[path] for path in paths])
+        self.started[list_id] = {path: self.notes.pop(path) for path in paths}
+        reply = {"list": list_id, "path": self.list_named(list_id)["path"], "from": body["path"]}
+        return httpx.Response(200, json={**reply, "count": len(paths)})
+
+    def _stop(self, body: dict) -> httpx.Response:
+        held = self.started.pop(body["list"], None)
+        if held is None:
+            return httpx.Response(409, json={"detail": "the list was changed since"})
+        self.lists = [one for one in self.lists if one["id"] != body["list"]]
+        self.notes.update(held)
+        self.off_lists.update(held)
+        notes = list(held)
+        reply = {"list": body["list"], "note": notes[0], "notes": notes}
+        return httpx.Response(200, json=reply)
+
+    def _listing(self, folder: str) -> httpx.Response:
+        cards = [
+            {
+                "path": path,
+                "folder": path.split("/")[0],
+                "time": self.times.get(path, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")),
+                "excerpt": text,
+                "version": version_of(text),
+                "filed": {"by": "sazed"} if path.startswith("notes/") else None,
+                "off_lists": path in self.off_lists,
+                **self.marks.get(path, {}),
+                "links": self._links_in(text),
+            }
+            for path, text in sorted(self.notes.items())
+        ]
+        return httpx.Response(200, json={"notes": cards, "total": len(cards)})
 
     def _keeps(self, body: dict) -> httpx.Response:
         found = next((one for one in self.lists if one["id"] == body["list"]), None)

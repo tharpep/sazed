@@ -16,6 +16,8 @@ from app.agent.context import (
     FILER_ONLY_TOOLS,
     FILING_TOOL,
     PUT_TOOL,
+    START_TOOL,
+    STOP_TOOL,
     TAKE_OFF_TOOL,
     UNDO_ONLY_TOOLS,
     UNDO_TOOL,
@@ -196,12 +198,16 @@ async def close_row(
             (target, version), effect = restored, f"unfiled note {restored[0]}"
         elif status == "done" and tool == PUT_TOOL and (listed := _answered(result_summary)):
             target, effect = listed, "put a link on a list"
+        elif status == "done" and tool == START_TOOL and (begun := _answered(result_summary)):
+            target, effect = begun, "started a list from saved links"
         elif (
             status == "done"
             and tool == TAKE_OFF_TOOL
             and (back := _answered(result_summary, "note"))
         ):
             target, effect = back, "took a link off a list"
+        elif status == "done" and tool == STOP_TOOL and (back := _answered(result_summary, "note")):
+            target, effect = back, "took back a list it started"
         undo = _inverse(tool, row["args"], result_summary) if status == "done" else None
         if target is not None or undo is not None:
             await get_pool().execute(

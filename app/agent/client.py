@@ -31,6 +31,7 @@ LLM_PURPOSES = (
     "card_name",
     "comment_answer",
     "list_place",
+    "list_start",
     "list_setup",
     "list_facts",
     "list_fact",

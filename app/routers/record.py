@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app import spend_alert
-from app.agent.context import TAKE_OFF_TOOL, UNDO_ONLY_TOOLS, ToolContext
+from app.agent.context import STOP_TOOL, TAKE_OFF_TOOL, UNDO_ONLY_TOOLS, ToolContext
 from app.agent.tools import execute_tool, is_already_undone
 from app.record import digest, store
 
@@ -73,6 +73,12 @@ def _refusal(content: str, tool: str) -> HTTPException | None:
     status, detail = int(found[1]), found[2]
     if status == 400:
         return HTTPException(422, detail)
+    if tool == STOP_TOOL and status == 403:
+        return HTTPException(409, "the list was already taken back or is gone")
+    if tool == STOP_TOOL and status == 409 and "is taken now" in detail:
+        return HTTPException(409, "a new note has the name of one that would come back")
+    if tool == STOP_TOOL and status == 409:
+        return HTTPException(409, "the list changed since, so it stays")
     if status == 403 or (status == 409 and "re-filed" in detail):
         return HTTPException(409, _MOVED)
     if status == 409 and "changed since" in detail:
