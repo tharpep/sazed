@@ -138,8 +138,10 @@ async def _start_list(path: str, note: dict, since: float) -> dict | None:
                 put = await _onto_list(START_TOOL, path, version, body)
                 if put is not None:
                     answer = _on_a_list(path, put, start)
-                    _taken.clear()
-                    _taken.update(dict.fromkeys((path, *start.others), (time.monotonic(), answer)))
+                    now = time.monotonic()
+                    for old in [p for p, (at, _) in _taken.items() if now - at > TAKEN_SECONDS]:
+                        del _taken[old]
+                    _taken.update(dict.fromkeys((path, *start.others), (now, answer)))
                     return answer
             return None
     placed = await placing.place(note)
