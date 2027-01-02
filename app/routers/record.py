@@ -73,7 +73,11 @@ def _refusal(content: str, tool: str) -> HTTPException | None:
     status, detail = int(found[1]), found[2]
     if status == 400:
         return HTTPException(422, detail)
-    if status in (403, 409) and tool == STOP_TOOL:
+    if tool == STOP_TOOL and status == 403:
+        return HTTPException(409, "the list was already taken back or is gone")
+    if tool == STOP_TOOL and status == 409 and "is taken now" in detail:
+        return HTTPException(409, "a new note has the name of one that would come back")
+    if tool == STOP_TOOL and status == 409:
         return HTTPException(409, "the list changed since, so it stays")
     if status == 403 or (status == 409 and "re-filed" in detail):
         return HTTPException(409, _MOVED)

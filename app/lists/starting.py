@@ -1,5 +1,6 @@
 """Noticing that a few saved links are one kind of thing, and naming the list they would make."""
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -10,12 +11,14 @@ from app.agent.tools import wrap_untrusted
 from app.lists import model, placing
 from app.notes import client
 from app.notes.filing import FilerUsage
+from app.record import store as record_store
 
 logger = logging.getLogger(__name__)
 
 FEWEST, MOST = 3, 12
 RECENT = timedelta(days=30)
 MAX_EARLIER = 30
+LONGEST = 45.0
 _READ = 100
 _LINE_CHARS = 200
 _NAME_CHARS = 60
@@ -65,9 +68,18 @@ class Start:
 
 def _url(card: dict) -> str | None:
     """The link of a saved note that Sazed may still move onto a list."""
+    if card.get("images") or len(card.get("links") or []) != 1:
+        return None
     if card["folder"] != "inbox" and (card.get("filed") or {}).get("by") != "sazed":
         return None
     return placing.link_of({**card, "text": card.get("excerpt")})
+
+
+async def _undone(cards: list[dict]) -> set[str]:
+    """The inbox notes Pryce put back by undoing their filing, unchanged since."""
+    inbox = {card["path"]: card.get("version") for card in cards if card["folder"] == "inbox"}
+    versions = await record_store.undone_notes(list(inbox))
+    return {path for path, version in versions.items() if version == inbox[path]}
 
 
 def _data(label: str, value: object) -> str:
@@ -84,13 +96,13 @@ def _shown(url: str, page: dict) -> dict:
     }
 
 
-def _earlier(path: str, url: str, cards: list[dict], asking: set[str]) -> dict[str, dict]:
+def _earlier(path: str, url: str, cards: list[dict], kept: set[str]) -> dict[str, dict]:
     """The recent single links that could join the new one: each path to what its page says."""
     oldest = (datetime.now(UTC) - RECENT).strftime("%Y-%m-%dT%H:%M:%SZ")
     found: dict[str, dict] = {}
     seen = {url}
     for card in cards:
-        if card["path"] == path or card["path"] in asking or card["time"] < oldest:
+        if card["path"] == path or card["path"] in kept or card["time"] < oldest:
             continue
         other = _url(card)
         if other is None or other in seen:
@@ -111,7 +123,8 @@ async def _spot(path: str, note: dict) -> Start | None:
         return None
     cards = (await client.list_notes(folder=["inbox", "notes"], limit=_READ))["notes"]
     found = await client.lists()
-    earlier = _earlier(path, url, cards, {ask["note"] for ask in found["asks"]})
+    kept = {ask["note"] for ask in found["asks"]} | await _undone(cards)
+    earlier = _earlier(path, url, cards, kept)
     if len(earlier) < FEWEST - 1:
         return None
     page = await _page(url, next((card for card in cards if card["path"] == path), None))
@@ -140,7 +153,8 @@ async def _spot(path: str, note: dict) -> Start | None:
 async def spot(path: str, note: dict) -> Start | None:
     """The list this note's link would start with earlier ones; None for no list or any failure."""
     try:
-        return await _spot(path, note)
+        async with asyncio.timeout(LONGEST):
+            return await _spot(path, note)
     except Exception as exc:
         logger.warning("No list was started, the note is filed as usual: %r", exc)
         return None

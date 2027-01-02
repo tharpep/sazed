@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from dataclasses import replace
 
 import anthropic
@@ -35,7 +36,9 @@ _images_unread: dict[str, tuple[str, int]] = {}
 _filing: dict[tuple[str, bool], asyncio.Task] = {}
 _put_failed: dict[str, str] = {}
 _starting = asyncio.Lock()
-_taken: dict[str, dict] = {}
+_taken: dict[str, tuple[float, dict]] = {}
+TAKEN_SECONDS = 120
+STARTS = 2
 
 
 class ModelNeeded(Exception):
@@ -114,29 +117,37 @@ def _on_a_list(path: str, put: dict, by: placing.Placed | starting.Start) -> dic
     }
 
 
-async def _start_list(path: str, note: dict, known: int) -> dict | None:
+def _taken_by(path: str) -> dict | None:
+    """The answer for a link that a list just started took with it."""
+    at, answer = _taken.get(path, (0.0, {}))
+    return {**answer, "from": path} if answer and time.monotonic() - at < TAKEN_SECONDS else None
+
+
+async def _start_list(path: str, note: dict, since: float) -> dict | None:
     """One link at a time starts a list, so links saved together end up on the same one."""
     version = note.get("version", "")
     async with _starting:
-        if path in _taken and not await _is_there(path):
-            return {**_taken[path], "from": path}
-        if len(_taken) != known:
-            placed = await placing.place(note)
-            if placed is None or not placed.sure:
-                return None
-            body = {"list": placed.list_id, "reason": placed.reason}
-            put = await _onto_list(PUT_TOOL, path, version, body)
-            return None if put is None else _on_a_list(path, put, placed)
-        start = await starting.spot(path, note)
-        if start is None:
+        if (answer := _taken_by(path)) is not None and not await _is_there(path):
+            return answer
+        if all(at < since for at, _ in _taken.values()):
+            for _ in range(STARTS):
+                start = await starting.spot(path, note)
+                if start is None:
+                    return None
+                body = {"others": list(start.others), "name": start.name, "reason": start.reason}
+                put = await _onto_list(START_TOOL, path, version, body)
+                if put is not None:
+                    answer = _on_a_list(path, put, start)
+                    _taken.clear()
+                    _taken.update(dict.fromkeys((path, *start.others), (time.monotonic(), answer)))
+                    return answer
             return None
-        body = {"others": list(start.others), "name": start.name, "reason": start.reason}
-        put = await _onto_list(START_TOOL, path, version, body)
-        if put is None:
-            return None
-        answer = _on_a_list(path, put, start)
-        _taken.update(dict.fromkeys((path, *start.others), answer))
-        return answer
+    placed = await placing.place(note)
+    if placed is None or not placed.sure:
+        return None
+    body = {"list": placed.list_id, "reason": placed.reason}
+    put = await _onto_list(PUT_TOOL, path, version, body)
+    return None if put is None else _on_a_list(path, put, placed)
 
 
 async def _is_there(path: str) -> bool:
@@ -165,9 +176,9 @@ async def _file_note(path: str, allow_model: bool) -> dict:
     held = await record_store.held_filing(path)
     if held is not None:
         raise FilingHeld(held)
-    known = len(_taken)
-    if path in _taken and not await _is_there(path):
-        return {**_taken[path], "from": path}
+    since = time.monotonic()
+    if (taken := _taken_by(path)) is not None and not await _is_there(path):
+        return taken
     note = await read_note(path)
     names, _ = await topics()
     if not allow_model and tag_topic(note["text"], names) is None:
@@ -190,8 +201,10 @@ async def _file_note(path: str, allow_model: bool) -> dict:
             return _on_a_list(path, put, placed)
     elif placed is not None:
         maybe = (placed.list_id, *placed.maybe)
-    elif may_place and (answer := await _start_list(path, note, known)) is not None:
-        return answer
+    elif may_place and placing.link_of(note) is not None:
+        answer = await _start_list(path, note, since)
+        if answer is not None:
+            return answer
 
     def images_unread() -> None:
         _images_unread[path] = (version, 0)
@@ -210,7 +223,13 @@ async def _file_note(path: str, allow_model: bool) -> dict:
         if unread is not None and not down:
             _images_unread[path] = (version, unread[1] + 1)
         raise
-    stored = await file_under(path, replace(filing, maybe_lists=maybe))
+    try:
+        stored = await file_under(path, replace(filing, maybe_lists=maybe))
+    except NotesError as exc:
+        taken = _taken_by(path) if exc.status in (403, 404) else None
+        if taken is None:
+            raise
+        return taken
     _put_failed.pop(path, None)
     _images_unread.pop(path, None)
     return {

@@ -49,6 +49,11 @@ def vault(monkeypatch):
         fake.opens[url] = web_page(title=title, line=f"{title} to rent")
     for url in (OAK, ELM):
         fake.records[url] = {**fake.opens[url], "facts": {}}
+
+    async def none_undone(paths):
+        return {}
+
+    monkeypatch.setattr(record_store, "undone_notes", none_undone)
     return fake
 
 
@@ -165,6 +170,7 @@ def _old(vault):
         _mark(filed=None),
         lambda vault: vault.off_lists.add(TWO),
         lambda vault: vault.asks.append({"note": TWO}),
+        _mark(images=["attachments/a.png"]),
         lambda vault: vault.notes.update({TWO: f"{OAK} looks nice"}),
         lambda vault: vault.notes.update({TWO: ELM}),
         _old,
@@ -177,6 +183,7 @@ def _old(vault):
         "never-filed",
         "taken-off",
         "asking",
+        "photo",
         "words",
         "same-page",
         "old",
@@ -269,6 +276,86 @@ async def test_links_saved_together_end_up_on_one_list(vault, model):
     assert len(vault.posted("/vault/lists/start")) == 1
 
 
+async def test_links_saved_one_after_another_end_up_on_one_list(vault, model, monkeypatch):
+    """The third link starts the list while the first two are still being filed."""
+    first, second, third = "inbox/b.md", "inbox/c.md", SOURCE
+    vault.notes = {first: f"{MAPLE}-b", second: f"{MAPLE}-c"}
+    go = asyncio.Event()
+    quick = service.file_text
+
+    async def slow(*args, **kwargs):
+        await go.wait()
+        return await quick(*args, **kwargs)
+
+    monkeypatch.setattr(service, "file_text", slow)
+    filing = [asyncio.create_task(service.file_note(path)) for path in (first, second)]
+    for _ in range(200):
+        await asyncio.sleep(0)
+    vault.notes[third] = MAPLE
+
+    started = await service.file_note(third)
+    go.set()
+    answers = await asyncio.gather(*filing)
+
+    assert [(a["list"], a["from"]) for a in answers] == [
+        (started["list"], first),
+        (started["list"], second),
+    ]
+    assert vault.notes == {}
+
+
+async def test_a_start_that_lost_one_link_to_a_topic_looks_once_more(vault, model):
+    vault.notes["notes/Home/ash.md"] = f"{MAPLE}-ash"
+    sent = []
+
+    def start(asked):
+        sent.append(asked)
+        if len(sent) == 1:
+            vault.notes["notes/Home/moved.md"] = vault.notes.pop(ONE)
+            return answer(same=[1, 2])
+        return answer(same=[1, 2, 3])
+
+    model.answers["list_start"] = start
+
+    result = await service.file_note(SOURCE)
+
+    [made] = vault.lists
+    assert (result["list"], len(made["items"]), len(sent)) == (made["id"], 4, 2)
+
+
+async def test_a_plain_note_does_not_wait_for_a_start(vault, model):
+    async with service._starting:
+        vault.notes["inbox/plain.md"] = "buy milk"
+        result = await asyncio.wait_for(service.file_note("inbox/plain.md"), 1)
+
+    assert result["topic"] == "Homelab"
+
+
+async def test_a_look_that_takes_too_long_files_the_note_as_today(vault, model, monkeypatch):
+    monkeypatch.setattr(starting, "LONGEST", 0.01)
+
+    async def never(*args):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(starting.model, "ask", never)
+
+    filed_as_today(vault, await service.file_note(SOURCE))
+
+
+async def test_a_note_whose_filing_was_undone_does_not_count(vault, model, monkeypatch):
+    vault.notes["inbox/b.md"] = vault.notes.pop(TWO)
+    vault.marks["inbox/b.md"] = {"version": "v1"}
+
+    async def undone(paths):
+        return {"inbox/b.md": "v1"}
+
+    monkeypatch.setattr(record_store, "undone_notes", undone)
+
+    result = await service.file_note(SOURCE)
+
+    assert (result["topic"], result["list"], model.calls) == ("Homelab", None, [])
+
+
 async def test_a_link_already_taken_by_a_list_says_which(vault, model):
     vault.notes["inbox/b.md"] = vault.notes.pop(TWO)
     first = await service.file_note(SOURCE)
@@ -318,10 +405,17 @@ def test_starting_is_reversible_and_drilled_and_only_the_filer_may_do_it(monkeyp
         assert tools.check_call(STOP, {"list": "0" * 12}, ctx).verdict == "block"
 
 
-@pytest.mark.parametrize("status", [403, 409])
-def test_a_list_that_cannot_be_taken_back_says_it_stays(status):
-    refused = _refusal(f"Error {status}: the list was changed since", STOP)
-    assert (refused.status_code, refused.detail) == (409, "the list changed since, so it stays")
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        ("Error 409: the list was changed since Sazed started it", "the list changed since"),
+        ("Error 409: inbox/a.md is taken now", "a new note has the name"),
+        ("Error 403: no list 0123456789ab", "already taken back or is gone"),
+    ],
+)
+def test_a_list_that_cannot_be_taken_back_says_why(error, said):
+    refused = _refusal(error, STOP)
+    assert refused.status_code == 409 and said in refused.detail
 
 
 @pytest.mark.real_record

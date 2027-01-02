@@ -479,6 +479,7 @@ class ListVault(StatefulVault):
                 "folder": path.split("/")[0],
                 "time": self.times.get(path, datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")),
                 "excerpt": text,
+                "version": version_of(text),
                 "filed": {"by": "sazed"} if path.startswith("notes/") else None,
                 "off_lists": path in self.off_lists,
                 **self.marks.get(path, {}),
