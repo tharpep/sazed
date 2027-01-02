@@ -1,4 +1,4 @@
-"""Background sweep: file inbox notes and open due links every settings.notes_sweep_seconds."""
+"""Background sweep: file notes, open due links and keep lists every notes_sweep_seconds."""
 
 import asyncio
 import logging
