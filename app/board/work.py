@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.backlog import store as backlog
-from app.board import autolink, comments, events, plans, projects
+from app.board import autolink, comments, events, plans, projects, results
 from app.board import service as board_service
 from app.db import get_pool
 from app.jobs import store as jobs
@@ -329,8 +329,10 @@ async def finish(
     project_note: str | None,
     note_seen: datetime | None,
     session: str | None,
+    changed: str | None = None,
+    checks: list[str] | None = None,
 ) -> dict[str, Any]:
-    """The card and the project's note change in one transaction, or neither does."""
+    """The card, its result and the project's note change in one transaction, or none does."""
     item = await _item(card)
     slug = await _home(item)
     if slug is None and project_note is not None:
@@ -345,6 +347,8 @@ async def finish(
         fields = _changes(row, outcome, link, note)
         if fields:
             await backlog.write_item(conn, card, **fields)
+        if changed:
+            await results.write(conn, card, changed, checks or [])
         if project_note is not None:
             at = await projects.write_note(conn, slug, project_note)
             project |= {"latest_update": project_note, "latest_update_at": at}
@@ -359,4 +363,5 @@ async def finish(
         "card": {"id": card_id} | {k: shown[k] for k in ("title", "stage", "next")},
         "project": project,
         "replaced": replaced,
+        "result": await results.get(card),
     }

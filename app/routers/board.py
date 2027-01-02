@@ -9,7 +9,18 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app.board import actions, command, dispatch, live, looks, plan_map, plans, projects, service
+from app.board import (
+    actions,
+    command,
+    dispatch,
+    live,
+    looks,
+    plan_map,
+    plans,
+    projects,
+    results,
+    service,
+)
 from app.dependencies import ShapeV2
 
 router = APIRouter()
@@ -317,4 +328,6 @@ async def get_card(card_id: str):
     card = await service.card(card_id)
     if card is None:
         raise HTTPException(404, "Card not found")
+    kind, _, raw_id = card_id.partition(":")
+    card["result"] = await results.get(uuid.UUID(raw_id)) if kind == "item" else None
     return card

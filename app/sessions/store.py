@@ -215,11 +215,12 @@ async def events_since(session_ids: list[str], since: float) -> list[dict[str, A
 
 
 async def ended_since(hours: int) -> list[dict[str, Any]]:
-    """Each session that ended in the last `hours`, newest first, with the title of its card: the
-    one it names, else the only open card on its branch, else the only card there."""
+    """Each session that ended in the last `hours`, newest first, with its card and that card's
+    title: the one it names, else the only open card on its branch, else the only card there."""
     rows = await get_pool().fetch(
         """
         SELECT a.session_id, a.repo, a.branch, a.ended_at,
+               COALESCE(named.id, matched.id::uuid) AS card_id,
                COALESCE(named.title, matched.title) AS card_title,
                CASE WHEN named.id IS NULL THEN matched.short
                     WHEN named.short_for = named.title THEN named.short END AS card_short
@@ -227,12 +228,15 @@ async def ended_since(hours: int) -> list[dict[str, Any]]:
         LEFT JOIN backlog_items named ON named.id = a.card_id
         LEFT JOIN LATERAL (
             SELECT CASE WHEN COUNT(*) FILTER (WHERE b.open) = 1
+                        THEN MIN(b.id::text) FILTER (WHERE b.open)
+                        WHEN COUNT(*) = 1 THEN MIN(b.id::text) END AS id,
+                   CASE WHEN COUNT(*) FILTER (WHERE b.open) = 1
                         THEN MIN(b.title) FILTER (WHERE b.open)
                         WHEN COUNT(*) = 1 THEN MIN(b.title) END AS title,
                    CASE WHEN COUNT(*) FILTER (WHERE b.open) = 1
                         THEN MIN(b.short) FILTER (WHERE b.open)
                         WHEN COUNT(*) = 1 THEN MIN(b.short) END AS short
-            FROM (SELECT title, session_branch,
+            FROM (SELECT id, title, session_branch,
                          CASE WHEN short_for = title THEN short END AS short,
                          status NOT IN ('done', 'dismissed', 'stale', 'parked') AS open
                   FROM backlog_items) b

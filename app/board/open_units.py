@@ -77,6 +77,13 @@ def _card_short(name: str | None, view: dict[str, Any] | None) -> dict[str, str]
     return {} if name or view is None else names.ref_short(_open_card(view))
 
 
+def _card_ref(name: str | None, view: dict[str, Any] | None) -> dict[str, str]:
+    """`card` for a finished session row, only when a card is what titles it."""
+    card = None if name or view is None else _open_card(view)
+    kind, _, raw_id = (card or {}).get("id", "").partition(":")
+    return {"card": raw_id} if kind == "item" else {}
+
+
 def session_title(name: str | None, view: dict[str, Any] | None) -> str | None:
     """The reported name, else the open card's title, else repo and branch; None with none."""
     if name or view is None:
@@ -340,6 +347,7 @@ def recent(
             if report and report["name"]:
                 row = {**row, "title": report["name"]}
                 row.pop("short", None)
+                row.pop("card", None)
         kept.append(row)
     held = {row["id"] for row in kept if row["kind"] == "session"}
     for session_id, report in reported.items():
@@ -352,6 +360,7 @@ def recent(
         if title := session_title(report["name"], view):
             kept.append(
                 _card_short(report["name"], view)
+                | _card_ref(report["name"], view)
                 | {
                     "kind": "session",
                     "id": session_id,

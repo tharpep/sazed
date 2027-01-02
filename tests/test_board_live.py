@@ -1554,6 +1554,9 @@ def test_recent_entries_have_the_documented_keys_with_an_iso_finish_time():
         "outcome": "done",
         "finished_at": ago(90).isoformat(),
         "project": "board",
+        "card": None,
+        "pr": None,
+        "result": None,
     }
     assert iso(entry["finished_at"]) == ago(90)
 

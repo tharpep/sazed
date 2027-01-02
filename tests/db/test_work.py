@@ -843,7 +843,7 @@ async def test_shipped_closes_the_card(db, http):
     response = await finish(http, own, "shipped")
     assert response.status_code == 200, response.text
     got = response.json()
-    assert set(got) == {"card", "project", "replaced"}
+    assert set(got) == {"card", "project", "replaced", "result"}
     assert set(got["card"]) == {"id", "title", "stage", "next"}
     assert (got["card"]["id"], got["card"]["title"]) == (own, "Fill the pond")
     assert got["card"]["stage"] == "done"
