@@ -33,6 +33,7 @@ TEXT_TRIES_AFTER_IMAGES = 2
 # In process only, so a restart reads each image once more; a new version clears the entry.
 _images_unread: dict[str, tuple[str, int]] = {}
 _filing: dict[tuple[str, bool], asyncio.Task] = {}
+_put_failed: dict[str, str] = {}
 
 
 class ModelNeeded(Exception):
@@ -72,7 +73,7 @@ async def file_under(path: str, filing: Filing) -> dict:
     return await _filer_call(FILING_TOOL, body)
 
 
-async def _put_on_list(path: str, placed: placing.Placed) -> dict | None:
+async def _put_on_list(path: str, version: str, placed: placing.Placed) -> dict | None:
     """The put's answer, or None when it failed and the note should be filed instead."""
     body = {"path": path, "list": placed.list_id, "reason": placed.reason}
     try:
@@ -81,6 +82,7 @@ async def _put_on_list(path: str, placed: placing.Placed) -> dict | None:
         raise
     except Exception as exc:
         if isinstance(exc, NotesError) and exc.status >= 500:
+            _put_failed[path] = version
             raise
         logger.warning("Notes filer: %s did not go on its list: %r", path, exc)
         return None
@@ -124,10 +126,11 @@ async def _file_note(path: str, allow_model: bool) -> dict:
     if seen is not None and seen[1] >= TEXT_TRIES_AFTER_IMAGES:
         raise NothingToFile("its images and its text could not be filed")
 
-    placed = await placing.place(note) if allow_model else None
+    may_place = allow_model and _put_failed.pop(path, None) != version
+    placed = await placing.place(note) if may_place else None
     maybe: tuple[str, ...] = ()
     if placed is not None and placed.sure:
-        put = await _put_on_list(path, placed)
+        put = await _put_on_list(path, version, placed)
         if put is not None:
             return {
                 "path": put["path"],

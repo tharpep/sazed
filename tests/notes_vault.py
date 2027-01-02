@@ -164,6 +164,7 @@ def install(monkeypatch, fake: FakeVault | None = None) -> FakeVault:
     monkeypatch.setattr(service, "project_topics", no_projects)
     monkeypatch.setattr(service, "_images_unread", {})
     monkeypatch.setattr(service, "_filing", {})
+    monkeypatch.setattr(service, "_put_failed", {})
     monkeypatch.setattr(list_facts, "_tries", {})
     monkeypatch.setattr(list_facts, "_handed", {})
     monkeypatch.setattr(list_facts, "_unopened", set())

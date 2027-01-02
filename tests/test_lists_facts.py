@@ -257,6 +257,28 @@ async def test_a_model_that_is_down_uses_up_no_try(vault, model):
     assert written(vault) == {URL: READ}
 
 
+async def test_a_model_that_refuses_the_account_leaves_no_blanks(vault, model):
+    saved(vault, URL)
+    vault.add_list("Places to rent", [URL], facts=FACTS)
+    response = httpx.Response(401, request=httpx.Request("POST", "http://anthropic"))
+    model.answers["list_facts"] = anthropic.AuthenticationError("no", response=response, body=None)
+
+    for _ in range(5):
+        await read()
+
+    assert vault.posted("/vault/links/facts") == []
+
+
+async def test_a_link_taken_off_and_added_again_is_read_again(vault, model):
+    saved(vault, URL)
+    vault.add_list("Places to rent", [URL], facts=FACTS)
+    await read()
+    vault.records[URL]["facts"] = {}
+
+    assert await read() == 1
+    assert written(vault) == {URL: READ}
+
+
 async def test_a_write_that_keeps_failing_is_not_paid_for_for_ever(vault, model):
     saved(vault, URL)
     vault.refused_facts.add(URL)
@@ -282,15 +304,15 @@ async def test_a_page_opened_again_is_read_again(vault, model):
     assert written(vault) == {URL: READ}
 
 
-async def test_two_lists_that_keep_one_fact_as_two_kinds_ask_once_each(vault, model):
+async def test_two_lists_that_keep_one_fact_as_two_kinds_stop_asking(vault, model):
     saved(vault, URL)
     vault.add_list("Places to rent", [URL], facts=[a_fact("Pets", "yes")])
     vault.add_list("Places for a dog", [URL], facts=[a_fact("Pets", "words")])
 
-    for _ in range(6):
+    for _ in range(9):
         await read()
 
-    assert len(model.calls) == 2
+    assert len(model.calls) == 6
 
 
 async def test_a_page_on_two_lists_is_asked_twelve_facts_at_a_time(vault, model):

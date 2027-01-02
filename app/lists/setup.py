@@ -155,7 +155,7 @@ async def _set_up(one: dict) -> bool:
     _tried[one["id"]] = pages
     answer, _ = await model.ask("list_setup", SYSTEM, content, SCHEMA, _MAX_TOKENS)
     keeps = _keeps(answer)
-    if not keeps:
+    if not keeps.get("facts"):
         return False
     await client.list_keeps(one["id"], **keeps)
     return True

@@ -353,6 +353,11 @@ async def test_a_put_that_may_have_landed_is_not_filed_as_well(vault, model):
 
     assert vault.posted("/vault/file") == []
 
+    result = await service.file_note(SOURCE)
+
+    assert (result["topic"], result["list"]) == ("Homelab", None)
+    assert len(model.named("list_place")) == 1
+
 
 async def test_two_calls_for_one_note_file_it_once(vault, model):
     model.answers["list_place"] = answer(vault.add_list("Places to rent"))

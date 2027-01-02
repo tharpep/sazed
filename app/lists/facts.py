@@ -12,6 +12,7 @@ import anthropic
 from app.agent.tools import wrap_untrusted
 from app.lists import model
 from app.notes import client
+from app.notes.filing import FilerError
 
 logger = logging.getLogger(__name__)
 
@@ -140,10 +141,10 @@ def page_text(page: dict, chars: int) -> str:
     )
 
 
-def _count(url: str, facts: dict[str, dict], tries: int) -> None:
+def _count(url: str, facts: dict[str, dict]) -> None:
     for key, fact in facts.items():
         asked = (url, key, fact["kind"])
-        _tries[asked] = _tries.get(asked, 0) + tries
+        _tries[asked] = _tries.get(asked, 0) + 1
 
 
 def _question(page: dict, facts: dict[str, dict]) -> tuple[str, dict]:
@@ -184,7 +185,6 @@ async def _read_page(
     url: str, page: dict | None, facts: dict[str, dict], turn: asyncio.Semaphore
 ) -> bool:
     async with turn:
-        values = None
         try:
             page = page or _handed.get(url) or await _reopened(url)
             if page is None:
@@ -201,12 +201,12 @@ async def _read_page(
             await client.put_facts(url, values)
         except Exception as exc:
             if not (isinstance(exc, anthropic.APIError) and model.is_down(exc)):
-                _count(url, facts, 1)
-                if page is not None and values is None:
+                _count(url, facts)
+                if isinstance(exc, FilerError):
                     await _give_up(url, facts)
             logger.warning("A saved page's facts wait for the next look", exc_info=True)
             return False
-        _count(url, facts, MOST_TRIES)
+        _count(url, facts)
         return True
 
 
