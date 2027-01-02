@@ -50,3 +50,10 @@ async def test_a_question_is_answered_while_its_follow_up_stands(pool, status, a
     assert await store.is_answered(asked) is False
     await _job(pool, status, asked)
     assert await store.is_answered(asked) is answered
+
+
+async def test_a_question_stays_answered_when_its_follow_up_was_redirected(pool):
+    asked = await _job(pool, "needs_input", question="Which?")
+    redirected = await _job(pool, "cancelled", asked)
+    await _job(pool, "running", redirected)
+    assert await store.is_answered(asked) is True

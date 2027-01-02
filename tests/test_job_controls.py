@@ -52,6 +52,7 @@ def _job(**overrides):
         ),
         ("Notes\n\n**NEEDS_INPUT: Which store?**\n", "Which store?"),
         ("`NEEDS_INPUT: Size M or L?`", "Size M or L?"),
+        ("**NEEDS_INPUT:** Which store?", "Which store?"),
     ],
 )
 def test_question_on_the_last_line_is_detected(result, question):
@@ -82,6 +83,8 @@ def test_no_question_unless_the_reply_ends_with_one(result):
         ),
         ("CHOICES: `main` | `release`", ["main", "release"]),
         ("**CHOICES:** Keep | Drop", ["Keep", "Drop"]),
+        ("**CHOICES:** **Keep** | **Drop**", ["Keep", "Drop"]),
+        ("CHOICES: `a` and `b` | `c`.", ["`a` and `b`", "`c`."]),
         ("CHOICES: __init__.py | *.ts | any_", ["__init__.py", "*.ts", "any_"]),
         ("Found two.", []),
         ("CHOICES: only one", []),

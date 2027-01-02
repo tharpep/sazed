@@ -449,12 +449,14 @@ async def update_outcome(
 
 
 async def is_answered(job_id: uuid.UUID) -> bool:
-    """A job carries on from this one, and has not failed or been stopped."""
+    """A job carries on from this one: it stands, or was itself carried on after a stop."""
     return await get_pool().fetchval(
         """
         SELECT EXISTS (
-            SELECT 1 FROM jobs
-            WHERE parent_id = $1 AND status NOT IN ('failed', 'timed_out', 'cancelled')
+            SELECT 1 FROM jobs f
+            WHERE f.parent_id = $1
+              AND (f.status NOT IN ('failed', 'timed_out', 'cancelled')
+                   OR EXISTS (SELECT 1 FROM jobs n WHERE n.parent_id = f.id))
         )
         """,
         job_id,

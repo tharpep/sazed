@@ -102,9 +102,9 @@ _ASK_RULE = (
     "He can tap an answer or write his own, so leave CHOICES out when the answer is open. Don't "
     "guess at anything that matters."
 )
-_NEEDS_INPUT_RE = re.compile(r"^NEEDS_INPUT:\s*(\S.*?)\s*$")
+_NEEDS_INPUT_RE = re.compile(r"^NEEDS_INPUT:(?:\*\*)?\s*(\S.*?)\s*$")
 _CHOICES_RE = re.compile(r"^(?:\*\*)?CHOICES:(?:\*\*)?\s*(\S.*)$")
-_WRAPPED_RE = re.compile(r"^(\*\*|`)(.+)\1$")
+_WRAPPED_RE = re.compile(r"^(\*\*|`)((?:(?!\1).)+)\1$")
 CHOICE_CHARS = 80
 
 
