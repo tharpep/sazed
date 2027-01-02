@@ -81,6 +81,8 @@ def test_no_question_unless_the_reply_ends_with_one(result):
             ["One year", "Two years", "Three years"],
         ),
         ("CHOICES: `main` | `release`", ["main", "release"]),
+        ("**CHOICES:** Keep | Drop", ["Keep", "Drop"]),
+        ("CHOICES: __init__.py | *.ts | any_", ["__init__.py", "*.ts", "any_"]),
         ("Found two.", []),
         ("CHOICES: only one", []),
         ("CHOICES: same | same", []),
@@ -94,6 +96,23 @@ def test_choices_come_from_the_line_above_the_question(above, choices):
     reply = f"Notes.\n{above}\nNEEDS_INPUT: Which one?"
     assert service.needs_input_choices(reply) == choices
     assert service.needs_input_question(reply) == "Which one?"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Notes.\nNEEDS_INPUT: Which one?\nCHOICES: Keep | Drop",
+        "Notes.\n```\nCHOICES: Keep | Drop\nNEEDS_INPUT: Which one?\n```",
+    ],
+    ids=["swapped", "fenced"],
+)
+def test_a_question_survives_a_slip_in_its_two_lines(reply):
+    assert service.needs_input_question(reply) == "Which one?"
+    assert service.needs_input_choices(reply) == ["Keep", "Drop"]
+
+
+def test_choices_without_a_question_ask_nothing():
+    assert service.needs_input_question("Notes.\nCHOICES: Keep | Drop") is None
 
 
 def test_a_question_alone_has_no_choices():
@@ -122,7 +141,7 @@ async def test_job_prompts_tell_the_worker_how_to_ask(monkeypatch):
 
     for job in created:
         assert "NEEDS_INPUT: <one short question>" in job["prompt"]
-        assert "CHOICES: <answer> | <answer>" in job["prompt"]
+        assert "\nCHOICES: <answer> | <answer>\nNEEDS_INPUT: " in job["prompt"]
     runs = [
         (
             j["agent"],
@@ -249,6 +268,7 @@ async def test_paused_and_stopped_jobs_can_be_continued(monkeypatch, status):
     monkeypatch.setattr(service.store, "get_job", fake_get_job)
     monkeypatch.setattr(service.store, "create_job", fake_create_job)
     monkeypatch.setattr(service, "_check_cap", no_cap)
+    monkeypatch.setattr(service.store, "is_answered", AsyncMock(return_value=False))
 
     job = await service.create_follow_up(JOB_ID, "Budget is $150.", requested_by="mcp")
     assert job["parent_id"] == JOB_ID
@@ -268,9 +288,20 @@ async def test_other_jobs_cannot_be_continued(monkeypatch, status, session):
         await service.create_follow_up(JOB_ID, "go on", requested_by="mcp")
 
 
+async def test_an_answered_question_takes_no_second_answer(monkeypatch):
+    monkeypatch.setattr(
+        service.store, "get_job", AsyncMock(return_value=_job(status="needs_input"))
+    )
+    monkeypatch.setattr(service.store, "is_answered", AsyncMock(return_value=True))
+    monkeypatch.setattr(service.store, "create_job", AsyncMock())
+    with pytest.raises(service.JobError, match="already answered"):
+        await service.create_follow_up(JOB_ID, "Budget is $150.", requested_by="console")
+    service.store.create_job.assert_not_awaited()
+
+
 async def test_a_job_on_a_retired_model_cannot_be_continued(monkeypatch):
     async def fake_get_job(job_id):
-        return _job(status="needs_input", model="gemini-3.8-flash-high")
+        return _job(status="succeeded", model="gemini-3.8-flash-high")
 
     monkeypatch.setattr(service.store, "get_job", fake_get_job)
     with pytest.raises(service.JobError, match="not allowed for agy"):

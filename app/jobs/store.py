@@ -448,6 +448,19 @@ async def update_outcome(
     return _row(rec) if rec else None
 
 
+async def is_answered(job_id: uuid.UUID) -> bool:
+    """A job carries on from this one, and has not failed or been stopped."""
+    return await get_pool().fetchval(
+        """
+        SELECT EXISTS (
+            SELECT 1 FROM jobs
+            WHERE parent_id = $1 AND status NOT IN ('failed', 'timed_out', 'cancelled')
+        )
+        """,
+        job_id,
+    )
+
+
 async def settle_ancestors(job_id: uuid.UUID, ci_state: str) -> None:
     """A fix-up's result is also its parents' result: they'd otherwise say "fixing" for good."""
     await get_pool().execute(

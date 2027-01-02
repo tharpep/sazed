@@ -95,32 +95,42 @@ If you checked facts online, end with a "Sources:" list."""
 _ASK_RULE = (
     "\n\nIf you can't continue without a fact or a decision only Pryce can give, stop and make "
     "the last line of your reply exactly: NEEDS_INPUT: <one short question>. When you know the two "
-    "to four likely answers, put them on the line just above it, each in a few words that make "
-    "sense alone: CHOICES: <answer> | <answer>. He can tap one or write his own, so leave that "
-    "line out when the answer is open. Don't guess at anything that matters."
+    "to four likely answers, offer them in a few words each that make sense alone, and end with "
+    "these two lines in this order:\n"
+    "CHOICES: <answer> | <answer>\n"
+    "NEEDS_INPUT: <one short question>\n"
+    "He can tap an answer or write his own, so leave CHOICES out when the answer is open. Don't "
+    "guess at anything that matters."
 )
 _NEEDS_INPUT_RE = re.compile(r"^NEEDS_INPUT:\s*(\S.*?)\s*$")
-_CHOICES_RE = re.compile(r"^CHOICES:\s*(\S.*?)\s*$")
+_CHOICES_RE = re.compile(r"^(?:\*\*)?CHOICES:(?:\*\*)?\s*(\S.*)$")
+_WRAPPED_RE = re.compile(r"^(\*\*|`)(.+)\1$")
 CHOICE_CHARS = 80
 
 
-def _last_lines(result: str | None) -> list[str]:
-    """The reply's last two lines with words, without markdown emphasis."""
-    lines = [line.strip() for line in (result or "").splitlines() if line.strip()]
-    return [line.strip("*`_ ") for line in lines[-2:]]
+def _unwrapped(text: str) -> str:
+    match = _WRAPPED_RE.match(text.strip())
+    return match.group(2).strip() if match else text.strip()
+
+
+def _asked(result: str | None) -> tuple[str, str]:
+    """The reply's last line with words, and the CHOICES line beside it in either order."""
+    lines = [line for line in (result or "").splitlines() if line.strip("*`_ \t")][-2:]
+    lines = ["", ""][len(lines) :] + lines
+    above, last = lines
+    return (above, last) if _CHOICES_RE.match(_unwrapped(last)) else (last, above)
 
 
 def needs_input_question(result: str | None) -> str | None:
     """The question a worker asked, if its reply ends with a NEEDS_INPUT line."""
-    match = _NEEDS_INPUT_RE.match(next(iter(_last_lines(result)[-1:]), ""))
+    match = _NEEDS_INPUT_RE.match(_asked(result)[0].strip("*`_ \t"))  # tolerate emphasis
     return match.group(1)[:500] if match else None
 
 
 def needs_input_choices(result: str | None) -> list[str]:
-    """The two to four answers offered above the question; empty when they don't fit on buttons."""
-    *above, _ = _last_lines(result) or [""]
-    match = _CHOICES_RE.match(above[0]) if above else None
-    found = dict.fromkeys(c.strip("*`_ ") for c in match.group(1).split("|")) if match else {}
+    """The two to four answers offered with the question; empty when they don't fit on buttons."""
+    match = _CHOICES_RE.match(_unwrapped(_asked(result)[1]))
+    found = dict.fromkeys(map(_unwrapped, match.group(1).split("|"))) if match else {}
     fits = 2 <= len(found) <= 4 and all(2 <= len(c) <= CHOICE_CHARS for c in found)
     return list(found) if fits else []
 
@@ -575,6 +585,8 @@ async def create_follow_up(
             "only a finished, paused (needs_input) or stopped job with an agent session can be "
             "continued"
         )
+    if parent["status"] == "needs_input" and await store.is_answered(parent_id):
+        raise JobError("its question was already answered")
     _check_model(parent["agent"], parent["model"])
     await _check_cap(parent["agent"], requested_by)
     params = dict(parent.get("params") or {}) | (extra_params or {})
