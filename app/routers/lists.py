@@ -1,4 +1,4 @@
-"""What the console asks of Sazed about lists: a new fact, another look and pasted words."""
+"""What the console asks of Sazed about lists: a look, a new fact and pasted words."""
 
 import logging
 
@@ -74,6 +74,13 @@ async def _link(list_id: str, item_id: str) -> dict:
     if item is None or not item.get("url"):
         raise HTTPException(404, "No such link on the list")
     return item
+
+
+@router.post("/look", status_code=202)
+async def look() -> dict:
+    """Open the links just added to a list, then read their facts."""
+    links.look_soon()
+    return {"ok": True}
 
 
 @router.post("/{list_id}/facts")

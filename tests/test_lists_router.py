@@ -248,3 +248,15 @@ async def test_the_app_mounts_the_list_routes_behind_the_key(vault, model, monke
     assert refused.status_code in (401, 403)
     assert allowed.status_code == 404
     assert allowed.json()["detail"] != "Not Found"
+
+
+async def test_a_look_opens_a_link_just_added_and_reads_its_facts(vault, model, http):
+    vault.saved_page(URL, words="Rent $1,450 a month.")
+    del vault.records[URL]
+    vault.due = [{"url": URL, "picture": False}]
+    vault.add_list("Homes", [URL], facts=[RENT])
+
+    resp = await http.post("/notes/lists/look")
+
+    assert resp.status_code == 202
+    await until(lambda: "rent" in facts_written(vault))
