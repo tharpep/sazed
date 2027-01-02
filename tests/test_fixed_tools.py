@@ -13,7 +13,12 @@ from tests.test_conversational_cards import FakeClient, _response
 
 SID_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 SID_B = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
-FILER_ONLY_TOOLS = {"vault_file_note", "vault_unfile_note"}
+FILER_ONLY_TOOLS = {
+    "vault_file_note",
+    "vault_unfile_note",
+    "vault_put_on_list",
+    "vault_take_off_list",
+}
 
 
 class RecordingPool:

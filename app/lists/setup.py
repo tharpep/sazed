@@ -29,7 +29,9 @@ Return:
 - "one" and "many": what one item of this list is called, and several, in lower case.
 - "facts": 3 to 7 facts that someone comparing these would want and that most of the pages state.
   "label" is short. "kind" is money, number, words, date or yes. "unit" is what follows the
-  figure, or empty. "better" is low or high when one direction is plainly better, else empty.
+  figure, or empty, and "one" is that unit for a single one, such as bed for beds. "no" is what to
+  say when a yes fact is false, such as Out of stock, or empty. "better" is low or high when one
+  direction is plainly better, else empty.
   "event" is true for at most one date fact: a date to go or be somewhere.
 - "steps": 2 to 5 stages an item goes through, in order. "out" is true for a stage that ends it,
   and always for the last."""
@@ -54,7 +56,9 @@ SCHEMA = _object(
     many=_TEXT,
     facts={
         "type": "array",
-        "items": _object(label=_TEXT, kind=KIND, unit=_TEXT, better=BETTER, event=_FLAG),
+        "items": _object(
+            label=_TEXT, kind=KIND, unit=_TEXT, one=_TEXT, no=_TEXT, better=BETTER, event=_FLAG
+        ),
     },
     steps={"type": "array", "items": _object(name=_TEXT, out=_FLAG)},
 )
