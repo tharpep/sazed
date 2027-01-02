@@ -34,8 +34,10 @@ Return:
   say when a yes fact is false, such as Out of stock, or empty. "better" is low or high when one
   direction is plainly better, else empty.
   "event" is true for at most one date fact: a date to go or be somewhere.
-- "steps": 2 to 5 stages an item goes through, in order. "out" is true for a stage that ends it,
-  and always for the last."""
+- "steps": 2 to 5 stages of what the person does with one item, in order: To see, Visit set and
+  Ruled out for a place to rent, To buy and Bought for shopping, To watch and Watched for a film.
+  What a page says about itself, such as listed or in stock, is a fact and not a step. "out" is
+  true for a stage that ends it, and always for the last."""
 
 _TEXT = {"type": "string"}
 _FLAG = {"type": "boolean"}
