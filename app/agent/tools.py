@@ -20,7 +20,8 @@ from app import abilities
 from app.agent.client import CACHE_1H
 from app.agent.context import (
     FILER_ONLY_TOOLS,
-    FILING_TOOL,
+    PUT_TOOL,
+    TAKE_OFF_TOOL,
     UNDO_ONLY_TOOLS,
     UNDO_TOOL,
     ToolContext,
@@ -3028,6 +3029,11 @@ TOOLS: list[ToolDef] = [
                 "kind": {"type": "string", "description": "The note's kind, or an empty string."},
                 "filer": {"type": "string", "description": "Which filer chose the topic."},
                 "image_text": {"type": "string", "description": "Text read from its images."},
+                "maybe_lists": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Ids of lists the note might belong to.",
+                },
             },
             "required": ["path", "topic", "reason", "kind", "filer", "image_text"],
         },
@@ -3050,6 +3056,41 @@ TOOLS: list[ToolDef] = [
         },
         method="POST",
         endpoint="/vault/unfile",
+    ),
+    ToolDef(
+        name=PUT_TOOL,
+        description=(
+            "Put one inbox link on a list and archive its note. The notes filer calls this once "
+            "it has chosen the list; do not call it yourself."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "The inbox note's path."},
+                "list": {"type": "string", "description": "The list's id."},
+                "reason": {"type": "string", "description": "Why it belongs there."},
+            },
+            "required": ["path", "list", "reason"],
+        },
+        method="POST",
+        endpoint="/vault/lists/put",
+    ),
+    ToolDef(
+        name=TAKE_OFF_TOOL,
+        description=(
+            "Take a link the filer put on a list back to the inbox. Only an undo of a recorded "
+            "put calls this; do not call it yourself."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "list": {"type": "string", "description": "The list's id."},
+                "item": {"type": "string", "description": "The item the put returned."},
+            },
+            "required": ["list", "item"],
+        },
+        method="POST",
+        endpoint="/vault/lists/off",
     ),
     # ── Board and plans (internal: app/board/tools.py), read-only ────────────
     ToolDef(
@@ -3454,7 +3495,7 @@ async def _send_gateway_request(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-SENT_ONCE_TOOLS = frozenset({FILING_TOOL, UNDO_TOOL})
+SENT_ONCE_TOOLS = FILER_ONLY_TOOLS | UNDO_ONLY_TOOLS
 _DEFAULT_TOOL_TIMEOUT_SECONDS = 30.0
 _TOOL_TIMEOUT_OVERRIDES: dict[str, float] = {
     "aggregate_search": 90.0,  # fans out to HN/news/RSS concurrently

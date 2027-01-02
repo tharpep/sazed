@@ -7,12 +7,13 @@ from dataclasses import replace
 
 import anthropic
 
-from app.agent.context import FILER, FILING_TOOL
+from app.agent.context import FILER, FILING_TOOL, PUT_TOOL
 from app.agent.tools import execute_tool
 from app.config import settings
+from app.lists import placing
 from app.notes.client import NotesError, list_notes, read_note, topics
 from app.notes.filer import file_text, tag_topic
-from app.notes.filing import FilerError, Filing, NothingToFile
+from app.notes.filing import FILER_VERSION, FilerError, FilerUsage, Filing, NothingToFile
 from app.notes.projects import project_topics
 from app.policy import snapshot
 from app.record import store as record_store
@@ -41,6 +42,18 @@ class FilingHeld(Exception):
         self.approval_id = approval_id
 
 
+async def _filer_call(tool: str, body: dict) -> dict:
+    result = await execute_tool(tool, body, replace(FILER, policy=snapshot()))
+    if result.status == "success":
+        return json.loads(result.content)
+    if result.status == "held":
+        raise FilingHeld(result.approval_id)
+    if _TRANSPORT_ERROR.fullmatch(result.content):
+        raise NotesError(503, "The notes service could not be reached")
+    failed = _GATEWAY_ERROR.fullmatch(result.content)
+    raise NotesError(int(failed[1]), failed[2]) if failed else NotesError(502, result.content)
+
+
 async def file_under(path: str, filing: Filing) -> dict:
     """File one inbox note through the tool check, so the change record sees it."""
     body = {
@@ -51,15 +64,31 @@ async def file_under(path: str, filing: Filing) -> dict:
         "filer": filing.filer,
         "image_text": filing.image_text,
     }
-    result = await execute_tool(FILING_TOOL, body, replace(FILER, policy=snapshot()))
-    if result.status == "success":
-        return json.loads(result.content)
-    if result.status == "held":
-        raise FilingHeld(result.approval_id)
-    if _TRANSPORT_ERROR.fullmatch(result.content):
-        raise NotesError(503, "The notes service could not be reached")
-    failed = _GATEWAY_ERROR.fullmatch(result.content)
-    raise NotesError(int(failed[1]), failed[2]) if failed else NotesError(502, result.content)
+    if filing.maybe_lists:
+        body["maybe_lists"] = list(filing.maybe_lists)
+    return await _filer_call(FILING_TOOL, body)
+
+
+async def _put_on_list(path: str, placed: placing.Placed) -> dict | None:
+    """The put's answer, or None when it failed and the note should be filed instead."""
+    body = {"path": path, "list": placed.list_id, "reason": placed.reason}
+    try:
+        return await _filer_call(PUT_TOOL, body)
+    except FilingHeld:
+        raise
+    except Exception as exc:
+        logger.warning("Notes filer: %s did not go on its list: %r", path, exc)
+        return None
+
+
+def _usage(usage: FilerUsage | None) -> dict | None:
+    if usage is None:
+        return None
+    return {
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "cost_usd": usage.cost_usd,
+    }
 
 
 async def file_note(path: str, allow_model: bool = True) -> dict:
@@ -80,6 +109,26 @@ async def file_note(path: str, allow_model: bool = True) -> dict:
     if seen is not None and seen[1] >= TEXT_TRIES_AFTER_IMAGES:
         raise NothingToFile("its images and its text could not be filed")
 
+    placed = await placing.place(note) if allow_model else None
+    maybe: tuple[str, ...] = ()
+    if placed is not None and placed.sure:
+        put = await _put_on_list(path, placed)
+        if put is not None:
+            return {
+                "path": put["path"],
+                "from": path,
+                "list": put["list"],
+                "topic": None,
+                "new_topic": False,
+                "kind": "link",
+                "reason": placed.reason,
+                "by_tag": False,
+                "filer": FILER_VERSION,
+                "usage": _usage(placed.usage),
+            }
+    elif placed is not None:
+        maybe = (placed.list_id, *placed.maybe)
+
     def images_unread() -> None:
         _images_unread[path] = (version, 0)
 
@@ -97,26 +146,19 @@ async def file_note(path: str, allow_model: bool = True) -> dict:
         if unread is not None and not down:
             _images_unread[path] = (version, unread[1] + 1)
         raise
-    stored = await file_under(path, filing)
+    stored = await file_under(path, replace(filing, maybe_lists=maybe))
     _images_unread.pop(path, None)
     return {
         "path": stored["path"],
         "from": path,
+        "list": None,
         "topic": stored["topic"],
         "new_topic": filing.new_topic,
         "kind": filing.kind,
         "reason": filing.reason,
         "by_tag": filing.by_tag,
         "filer": filing.filer,
-        "usage": (
-            {
-                "input_tokens": usage.input_tokens,
-                "output_tokens": usage.output_tokens,
-                "cost_usd": usage.cost_usd,
-            }
-            if usage
-            else None
-        ),
+        "usage": _usage(usage),
     }
 
 

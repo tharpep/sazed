@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import Any
 
-from app.agent.context import FILING_TOOL, UNDO_TOOL
+from app.agent.context import FILING_TOOL, PUT_TOOL, TAKE_OFF_TOOL, UNDO_TOOL
 
 Inverse = dict[str, Any]
 Recipe = Callable[[dict[str, Any], dict[str, Any]], Inverse | None]
@@ -16,4 +16,11 @@ def _unfile(args: dict[str, Any], result: dict[str, Any]) -> Inverse | None:
     return {"tool": UNDO_TOOL, "args": {"path": path, "version": version}}
 
 
-RECIPES: dict[str, Recipe] = {FILING_TOOL: _unfile}
+def _take_off(args: dict[str, Any], result: dict[str, Any]) -> Inverse | None:
+    list_id, item = result.get("list"), result.get("item")
+    if not isinstance(list_id, str) or not isinstance(item, str):
+        return None
+    return {"tool": TAKE_OFF_TOOL, "args": {"list": list_id, "item": item}}
+
+
+RECIPES: dict[str, Recipe] = {FILING_TOOL: _unfile, PUT_TOOL: _take_off}

@@ -12,7 +12,15 @@ from asyncpg import Record
 
 from app.abilities import CLASSIFICATIONS, TAINTING_CALLS, Classification
 from app.abilities.undo import RECIPES
-from app.agent.context import FILING_TOOL, UNDO_ONLY_TOOLS, UNDO_TOOL, ToolContext
+from app.agent.context import (
+    FILER_ONLY_TOOLS,
+    FILING_TOOL,
+    PUT_TOOL,
+    TAKE_OFF_TOOL,
+    UNDO_ONLY_TOOLS,
+    UNDO_TOOL,
+    ToolContext,
+)
 from app.db import get_pool
 from app.policy import Decision, snapshot
 
@@ -62,12 +70,12 @@ def level(ctx: ToolContext) -> str:
     return "strict" if (ctx.policy or snapshot()).autonomy_line_strict else "standard"
 
 
-def _filed_path(result_summary: str | None) -> str | None:
+def _answered(result_summary: str | None, key: str = "path") -> str | None:
     try:
-        path = json.loads(result_summary or "").get("path")
+        value = json.loads(result_summary or "").get(key)
     except (ValueError, AttributeError):
         return None
-    return path if isinstance(path, str) else None
+    return value if isinstance(value, str) else None
 
 
 def _restored(result_summary: str | None) -> tuple[str, str] | None:
@@ -182,10 +190,18 @@ async def close_row(
         )
         tool = row["tool"]
         target = version = effect = None
-        if status == "done" and tool == FILING_TOOL and (filed := _filed_path(result_summary)):
+        if status == "done" and tool == FILING_TOOL and (filed := _answered(result_summary)):
             target, effect = filed, f"filed note {filed}"
         elif status == "done" and tool == UNDO_TOOL and (restored := _restored(result_summary)):
             (target, version), effect = restored, f"unfiled note {restored[0]}"
+        elif status == "done" and tool == PUT_TOOL and (listed := _answered(result_summary)):
+            target, effect = listed, "put a link on a list"
+        elif (
+            status == "done"
+            and tool == TAKE_OFF_TOOL
+            and (back := _answered(result_summary, "note"))
+        ):
+            target, effect = back, "took a link off a list"
         undo = _inverse(tool, row["args"], result_summary) if status == "done" else None
         if target is not None or undo is not None:
             await get_pool().execute(
@@ -213,9 +229,8 @@ async def sweep_interrupted(timeout_s: int) -> int:
 
 
 def _same_call(tool: str, payload: dict[str, Any]) -> tuple[str, str]:
-    """The payload expression and the value that make two holds one call: a filing is one per
-    note path, any other tool one per args hash."""
-    if tool == FILING_TOOL:
+    """The payload key that makes two holds one call: the note path for the filer's tools."""
+    if tool in FILER_ONLY_TOOLS:
         return "payload->'args'->>'path'", str(payload["args"].get("path"))
     return "payload->>'args_hash'", payload["args_hash"]
 
@@ -323,9 +338,9 @@ async def held_filing(path: str) -> str | None:
     """The pending, unexpired held approval for filing this note path, if there is one."""
     approval_id = await get_pool().fetchval(
         "SELECT id FROM approvals WHERE kind = 'held_action' AND status = 'pending'"
-        " AND expires_at > now() AND payload->>'tool' = $1::text"
+        " AND expires_at > now() AND payload->>'tool' = ANY($1::text[])"
         " AND payload->'args'->>'path' = $2::text ORDER BY created_at LIMIT 1",
-        FILING_TOOL,
+        sorted(FILER_ONLY_TOOLS),
         path,
     )
     return None if approval_id is None else str(approval_id)
