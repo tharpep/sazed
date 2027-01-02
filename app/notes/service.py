@@ -8,10 +8,10 @@ from dataclasses import replace
 
 import anthropic
 
-from app.agent.context import FILER, FILING_TOOL, PUT_TOOL
+from app.agent.context import FILER, FILING_TOOL, PUT_TOOL, START_TOOL
 from app.agent.tools import execute_tool
 from app.config import settings
-from app.lists import placing
+from app.lists import placing, starting
 from app.lists.model import is_down
 from app.notes.client import NotesError, list_notes, read_note, topics
 from app.notes.filer import file_text, tag_topic
@@ -34,6 +34,8 @@ TEXT_TRIES_AFTER_IMAGES = 2
 _images_unread: dict[str, tuple[str, int]] = {}
 _filing: dict[tuple[str, bool], asyncio.Task] = {}
 _put_failed: dict[str, str] = {}
+_starting = asyncio.Lock()
+_taken: dict[str, dict] = {}
 
 
 class ModelNeeded(Exception):
@@ -73,18 +75,17 @@ async def file_under(path: str, filing: Filing) -> dict:
     return await _filer_call(FILING_TOOL, body)
 
 
-async def _put_on_list(path: str, version: str, placed: placing.Placed) -> dict | None:
-    """The put's answer, or None when it failed and the note should be filed instead."""
-    body = {"path": path, "list": placed.list_id, "reason": placed.reason}
+async def _onto_list(tool: str, path: str, version: str, body: dict) -> dict | None:
+    """The call's answer, or None when it failed and the note should be filed instead."""
     try:
-        return await _filer_call(PUT_TOOL, body)
+        return await _filer_call(tool, {"path": path, **body})
     except FilingHeld:
         raise
     except Exception as exc:
         if isinstance(exc, NotesError) and exc.status >= 500:
             _put_failed[path] = version
             raise
-        logger.warning("Notes filer: %s did not go on its list: %r", path, exc)
+        logger.warning("Notes filer: %s did not go on a list: %r", path, exc)
         return None
 
 
@@ -96,6 +97,56 @@ def _usage(usage: FilerUsage | None) -> dict | None:
         "output_tokens": usage.output_tokens,
         "cost_usd": usage.cost_usd,
     }
+
+
+def _on_a_list(path: str, put: dict, by: placing.Placed | starting.Start) -> dict:
+    return {
+        "path": put["path"],
+        "from": path,
+        "list": put["list"],
+        "topic": None,
+        "new_topic": False,
+        "kind": "link",
+        "reason": by.reason,
+        "by_tag": False,
+        "filer": FILER_VERSION,
+        "usage": _usage(by.usage),
+    }
+
+
+async def _start_list(path: str, note: dict, known: int) -> dict | None:
+    """One link at a time starts a list, so links saved together end up on the same one."""
+    version = note.get("version", "")
+    async with _starting:
+        if path in _taken and not await _is_there(path):
+            return {**_taken[path], "from": path}
+        if len(_taken) != known:
+            placed = await placing.place(note)
+            if placed is None or not placed.sure:
+                return None
+            body = {"list": placed.list_id, "reason": placed.reason}
+            put = await _onto_list(PUT_TOOL, path, version, body)
+            return None if put is None else _on_a_list(path, put, placed)
+        start = await starting.spot(path, note)
+        if start is None:
+            return None
+        body = {"others": list(start.others), "name": start.name, "reason": start.reason}
+        put = await _onto_list(START_TOOL, path, version, body)
+        if put is None:
+            return None
+        answer = _on_a_list(path, put, start)
+        _taken.update(dict.fromkeys((path, *start.others), answer))
+        return answer
+
+
+async def _is_there(path: str) -> bool:
+    try:
+        await read_note(path)
+    except NotesError as exc:
+        if exc.status in (403, 404):
+            return False
+        raise
+    return True
 
 
 async def file_note(path: str, allow_model: bool = True) -> dict:
@@ -114,6 +165,9 @@ async def _file_note(path: str, allow_model: bool) -> dict:
     held = await record_store.held_filing(path)
     if held is not None:
         raise FilingHeld(held)
+    known = len(_taken)
+    if path in _taken and not await _is_there(path):
+        return {**_taken[path], "from": path}
     note = await read_note(path)
     names, _ = await topics()
     if not allow_model and tag_topic(note["text"], names) is None:
@@ -130,22 +184,14 @@ async def _file_note(path: str, allow_model: bool) -> dict:
     placed = await placing.place(note) if may_place else None
     maybe: tuple[str, ...] = ()
     if placed is not None and placed.sure:
-        put = await _put_on_list(path, version, placed)
+        body = {"list": placed.list_id, "reason": placed.reason}
+        put = await _onto_list(PUT_TOOL, path, version, body)
         if put is not None:
-            return {
-                "path": put["path"],
-                "from": path,
-                "list": put["list"],
-                "topic": None,
-                "new_topic": False,
-                "kind": "link",
-                "reason": placed.reason,
-                "by_tag": False,
-                "filer": FILER_VERSION,
-                "usage": _usage(placed.usage),
-            }
+            return _on_a_list(path, put, placed)
     elif placed is not None:
         maybe = (placed.list_id, *placed.maybe)
+    elif may_place and (answer := await _start_list(path, note, known)) is not None:
+        return answer
 
     def images_unread() -> None:
         _images_unread[path] = (version, 0)

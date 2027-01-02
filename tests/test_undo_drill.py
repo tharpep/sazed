@@ -74,3 +74,34 @@ async def test_put_on_list_round_trip(pool, monkeypatch):
     assert (put["status"], undone["status"]) == ("done", "done")
     assert undone["undo_of"] == put["id"]
     assert undone["actor"] == "console"
+
+
+async def test_started_list_round_trip(pool, monkeypatch):
+    """A list started from three links and then Undo leave no list and every note back."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    monkeypatch.setattr(settings, "api_key", "")
+    saved = {
+        notes_vault.SOURCE: "https://homes.example/maple",
+        "notes/Home/oak.md": "https://homes.example/oak",
+        "notes/Home/elm.md": "https://homes.example/elm",
+    }
+    vault = notes_vault.install(monkeypatch, notes_vault.ListVault(saved))
+    reason = "Because all are places to rent."
+    answer = {"kind": "flat", "same": [1, 2], "start": True, "name": "Flats", "reason": reason}
+    notes_vault.install_model(monkeypatch, list_start=answer)
+    await service.file_note(notes_vault.SOURCE)
+    assert (vault.notes, [one["name"] for one in vault.lists]) == ({}, ["Flats"])
+    begun = await pool.fetchrow("SELECT * FROM change_record WHERE tool = 'vault_start_list'")
+    assert begun["effect"] == "started a list from saved links"
+
+    api = FastAPI()
+    api.include_router(record_router.router, prefix="/record")
+    transport = httpx.ASGITransport(app=api, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        resp = await http.post(f"/record/lines/record:{begun['id']}/undo")
+
+    assert resp.status_code == 200
+    assert (vault.notes, vault.lists, vault.off_lists) == (saved, [], set(saved))
+    [undone] = await pool.fetch("SELECT * FROM change_record WHERE tool = 'vault_take_back_list'")
+    assert (begun["status"], undone["status"]) == ("done", "done")
+    assert (undone["undo_of"], undone["actor"]) == (begun["id"], "console")

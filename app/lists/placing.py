@@ -57,7 +57,7 @@ class Placed:
     usage: FilerUsage
 
 
-def _link_of(note: dict) -> str | None:
+def link_of(note: dict) -> str | None:
     """The link of a note that is one link and nothing else, and may still go on a list."""
     if any(note.get(mark) for mark in ("list", "off_lists", "pinned", "back_on")):
         return None
@@ -68,7 +68,7 @@ def _link_of(note: dict) -> str | None:
     return found[1] or found[2]
 
 
-async def _look(url: str) -> dict:
+async def look(url: str) -> dict:
     """Open the page and keep what it says; what could not be read is left empty."""
     try:
         try:
@@ -117,14 +117,14 @@ def _content(url: str, page: dict, lists: list[dict]) -> str:
 
 
 async def _place(note: dict) -> Placed | None:
-    url = _link_of(note)
+    url = link_of(note)
     if url is None:
         return None
     lists = [found for found in (await client.lists())["lists"] if not found.get("away")]
     lists = lists[:MAX_LISTS]
     if not lists:
         return None
-    page = await _look(url)
+    page = await look(url)
     answer, usage = await model.ask(
         "list_place", SYSTEM, _content(url, page, lists), SCHEMA, _MAX_TOKENS
     )

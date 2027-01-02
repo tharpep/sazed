@@ -18,6 +18,8 @@ FILER_ONLY_TOOLS = {
     "vault_unfile_note",
     "vault_put_on_list",
     "vault_take_off_list",
+    "vault_start_list",
+    "vault_take_back_list",
 }
 
 

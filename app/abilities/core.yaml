@@ -11,3 +11,8 @@ tools:
     undo: vault_take_off_list
     drill: tests/test_undo_drill.py::test_put_on_list_round_trip
   vault_take_off_list: {class: reversible}
+  vault_start_list:
+    class: reversible
+    undo: vault_take_back_list
+    drill: tests/test_undo_drill.py::test_started_list_round_trip
+  vault_take_back_list: {class: reversible}

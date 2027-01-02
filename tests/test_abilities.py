@@ -395,7 +395,7 @@ def test_every_undo_names_a_tool_and_has_a_recipe_and_every_recipe_has_an_entry(
     assert _undo_without_recipe(entries, recipe_tools) == set()
     assert _missing_drills(entries, ROOT) == set()
     assert _recipe_without_entry(entries, recipe_tools) == set()
-    assert recipe_tools == {"vault_file_note", "vault_put_on_list"}
+    assert recipe_tools == {"vault_file_note", "vault_put_on_list", "vault_start_list"}
 
 
 def test_the_guard_catches_an_undo_that_names_no_tool(tmp_path):

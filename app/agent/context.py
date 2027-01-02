@@ -21,10 +21,12 @@ class ToolContext:
 
 FILING_TOOL = "vault_file_note"
 PUT_TOOL = "vault_put_on_list"
-FILER_ONLY_TOOLS = frozenset({FILING_TOOL, PUT_TOOL})
+START_TOOL = "vault_start_list"
+FILER_ONLY_TOOLS = frozenset({FILING_TOOL, PUT_TOOL, START_TOOL})
 UNDO_TOOL = "vault_unfile_note"
 TAKE_OFF_TOOL = "vault_take_off_list"
-UNDO_ONLY_TOOLS = frozenset({UNDO_TOOL, TAKE_OFF_TOOL})
+STOP_TOOL = "vault_take_back_list"
+UNDO_ONLY_TOOLS = frozenset({UNDO_TOOL, TAKE_OFF_TOOL, STOP_TOOL})
 FILER = ToolContext(actor="automation", session_id=None, run_id="notes-filer", interactive=False)
 
 

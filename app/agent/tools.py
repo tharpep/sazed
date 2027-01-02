@@ -21,6 +21,8 @@ from app.agent.client import CACHE_1H
 from app.agent.context import (
     FILER_ONLY_TOOLS,
     PUT_TOOL,
+    START_TOOL,
+    STOP_TOOL,
     TAKE_OFF_TOOL,
     UNDO_ONLY_TOOLS,
     UNDO_TOOL,
@@ -3091,6 +3093,43 @@ TOOLS: list[ToolDef] = [
         },
         method="POST",
         endpoint="/vault/lists/off",
+    ),
+    ToolDef(
+        name=START_TOOL,
+        description=(
+            "Start a list from an inbox link and earlier saved links of its kind, and archive "
+            "their notes. The notes filer calls this; do not call it yourself."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "The inbox note's path."},
+                "others": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "The earlier notes' paths.",
+                },
+                "name": {"type": "string", "description": "The new list's name."},
+                "reason": {"type": "string", "description": "Why they belong together."},
+            },
+            "required": ["path", "others", "name", "reason"],
+        },
+        method="POST",
+        endpoint="/vault/lists/start",
+    ),
+    ToolDef(
+        name=STOP_TOOL,
+        description=(
+            "Take back a list the filer started, so its links are notes again. Only an undo of a "
+            "recorded start calls this; do not call it yourself."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {"list": {"type": "string", "description": "The list's id."}},
+            "required": ["list"],
+        },
+        method="POST",
+        endpoint="/vault/lists/stop",
     ),
     # ── Board and plans (internal: app/board/tools.py), read-only ────────────
     ToolDef(
