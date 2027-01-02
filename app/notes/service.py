@@ -126,7 +126,7 @@ async def _file_note(path: str, allow_model: bool) -> dict:
     if seen is not None and seen[1] >= TEXT_TRIES_AFTER_IMAGES:
         raise NothingToFile("its images and its text could not be filed")
 
-    may_place = allow_model and _put_failed.pop(path, None) != version
+    may_place = allow_model and _put_failed.get(path) != version
     placed = await placing.place(note) if may_place else None
     maybe: tuple[str, ...] = ()
     if placed is not None and placed.sure:
@@ -165,6 +165,7 @@ async def _file_note(path: str, allow_model: bool) -> dict:
             _images_unread[path] = (version, unread[1] + 1)
         raise
     stored = await file_under(path, replace(filing, maybe_lists=maybe))
+    _put_failed.pop(path, None)
     _images_unread.pop(path, None)
     return {
         "path": stored["path"],
