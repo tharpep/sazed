@@ -3,7 +3,7 @@
 import re
 import uuid
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import httpx
@@ -97,6 +97,8 @@ async def test_checks_need_a_changed_in_the_same_call(http, finished, extra):
         pytest.param({"changed": CHANGED, "checks": [""]}, "check", id="empty-check"),
         pytest.param({"changed": CHANGED, "checks": ["ok", "   "]}, "check", id="blank-check"),
         pytest.param({"changed": CHANGED, "checks": ["x" * 161]}, "check", id="check-161"),
+        pytest.param({"changed": "a\x00b"}, "changed", id="changed-nul"),
+        pytest.param({"changed": CHANGED, "checks": ["a\x00b"]}, "check", id="check-nul"),
     ],
 )
 async def test_a_result_outside_its_limits_is_refused_by_name(http, finished, result, named):
@@ -387,3 +389,19 @@ async def test_the_live_board_reads_results_once_and_never_the_picture_bytes(sto
     [sql] = pool.read
     rest = re.sub(r"(\w+\.)?\b(before|after)\s+is\s+not\s+null(\s+as\s+\w+)?", "", sql, flags=re.I)
     assert not re.search(r"\b(before|after)\b|\.\*|select\s+\*", rest, flags=re.I), sql
+
+
+def test_a_card_gets_its_own_row_when_the_row_carrying_it_is_cut():
+    now = datetime(2027, 1, 1, 12, tzinfo=UTC)
+
+    def entry(name: str, hours: float, card: str | None = None) -> dict:
+        return {"id": name, "card": card, "finished_at": now - timedelta(hours=hours)}
+
+    others = [entry(f"run-{n}", n) for n in range(1, 8)]
+    own = entry("card", 0.5, "x")
+
+    kept = live._recent([*others, entry("job", 7.5, "x")], [own], now)
+    cut = live._recent([*others, entry("run-8", 8), entry("job", 20, "x")], [own], now)
+
+    assert [r["id"] for r in kept] == [*(f"run-{n}" for n in range(1, 8)), "job"]
+    assert [r["id"] for r in cut] == ["card", *(f"run-{n}" for n in range(1, 8))]

@@ -106,6 +106,7 @@ async def test_migration_068_makes_the_table_and_applies_twice(db, database_dsn)
         "checks": ("jsonb", "NO"),
         "before": ("bytea", "YES"),
         "after": ("bytea", "YES"),
+        "written_at": ("timestamp with time zone", "YES"),
         "updated_at": ("timestamp with time zone", "NO"),
     }
 
@@ -354,7 +355,7 @@ async def recent(http) -> list[dict]:
 
 async def aged(db, card_id: str, **delta) -> None:
     await db.execute(
-        "UPDATE card_results SET updated_at = $2 WHERE item_id = $1",
+        "UPDATE card_results SET written_at = $2, updated_at = $2 WHERE item_id = $1",
         key(card_id),
         datetime.now(UTC) - timedelta(**delta),
     )
@@ -443,6 +444,24 @@ async def test_only_a_result_with_changed_from_the_last_day_is_a_card_row(db, ht
     await aged(db, outside, hours=25)
 
     assert [e["id"] for e in await recent(http)] == [str(key(inside))]
+
+
+async def test_a_late_picture_does_not_make_old_work_new(db, http):
+    found = await gate(db)
+    await done(http, found, changed=CHANGED)
+    await aged(db, found, hours=25)
+    result = await pictured(http, found, "after", PNG)
+
+    assert await recent(http) == []
+    assert moment(result["at"]) < datetime.now(UTC) - timedelta(hours=24)
+
+
+async def test_a_dropped_card_is_no_card_row(db, http):
+    found = await gate(db)
+    await done(http, found, "in_review", pr=PR_URL, changed=CHANGED)
+    await done(http, found, "dropped", note="Not needed.")
+
+    assert await recent(http) == []
 
 
 async def test_a_job_row_carries_its_card_and_no_card_row_repeats_it(db, http):

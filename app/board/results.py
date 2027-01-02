@@ -14,22 +14,21 @@ When = Literal["before", "after"]
 
 _COLUMNS = (
     "r.item_id, r.changed, r.checks, r.before IS NOT NULL AS has_before, "
-    "r.after IS NOT NULL AS has_after, r.updated_at"
+    "r.after IS NOT NULL AS has_after, r.written_at, r.updated_at"
 )
 
 
 def shown(row: Mapping[str, Any]) -> dict[str, Any]:
     """The `result` every read answers with."""
     checks = row["checks"]
-    at = row["updated_at"]
-    version = int(at.timestamp() * 1000)
+    version = int(row["updated_at"].timestamp() * 1000)
     path = f"/work/{row['item_id']}/pictures"
     return {
         "changed": row["changed"],
         "checks": json.loads(checks) if isinstance(checks, str) else checks,
         "before": f"{path}/before?v={version}" if row["has_before"] else None,
         "after": f"{path}/after?v={version}" if row["has_after"] else None,
-        "at": at.isoformat(),
+        "at": (row["written_at"] or row["updated_at"]).isoformat(),
     }
 
 
@@ -37,9 +36,11 @@ async def write(conn: asyncpg.Connection, card: uuid.UUID, changed: str, checks:
     """The card's sentence and checks, in the caller's transaction; pictures stay."""
     await conn.execute(
         """
-        INSERT INTO card_results (item_id, changed, checks) VALUES ($1, $2, $3::jsonb)
+        INSERT INTO card_results (item_id, changed, checks, written_at)
+        VALUES ($1, $2, $3::jsonb, NOW())
         ON CONFLICT (item_id) DO UPDATE SET
-            changed = EXCLUDED.changed, checks = EXCLUDED.checks, updated_at = NOW()
+            changed = EXCLUDED.changed, checks = EXCLUDED.checks,
+            written_at = NOW(), updated_at = NOW()
         """,
         card,
         changed,
@@ -60,7 +61,7 @@ async def put_picture(card: uuid.UUID, when: When, data: bytes) -> dict[str, Any
     row = await get_pool().fetchrow(
         f"""
         INSERT INTO card_results AS r (item_id, {column})
-        SELECT id, $2::bytea FROM backlog_items WHERE id = $1
+        SELECT id, $2::bytea FROM backlog_items WHERE id = $1 FOR KEY SHARE
         ON CONFLICT (item_id) DO UPDATE SET {column} = EXCLUDED.{column}, updated_at = NOW()
         RETURNING {_COLUMNS}
         """,
@@ -80,14 +81,14 @@ async def listed(card_ids: list[str], hours: int) -> list[dict[str, Any]]:
     rows = await get_pool().fetch(
         f"""
         SELECT {_COLUMNS}, b.title, b.short, b.short_for, p.slug AS project,
-               (r.changed IS NOT NULL
-                AND r.updated_at > NOW() - make_interval(hours => $2)) AS fresh
+               COALESCE(r.written_at > NOW() - make_interval(hours => $2)
+                        AND b.status <> 'dismissed', FALSE) AS fresh
         FROM card_results r
         JOIN backlog_items b ON b.id = r.item_id
         LEFT JOIN workstreams w ON w.id = b.workstream_id
         LEFT JOIN projects p ON p.id = w.project_id
         WHERE r.item_id = ANY($1::uuid[])
-           OR (r.changed IS NOT NULL AND r.updated_at > NOW() - make_interval(hours => $2))
+           OR (r.written_at > NOW() - make_interval(hours => $2) AND b.status <> 'dismissed')
         """,
         card_ids,
         hours,
@@ -98,7 +99,7 @@ async def listed(card_ids: list[str], hours: int) -> list[dict[str, Any]]:
             "title": r["title"],
             "short": names.shown(r),
             "project": r["project"],
-            "written_at": r["updated_at"],
+            "written_at": r["written_at"],
             "fresh": r["fresh"],
             "result": shown(r),
         }

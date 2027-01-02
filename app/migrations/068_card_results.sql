@@ -5,5 +5,6 @@ CREATE TABLE IF NOT EXISTS card_results (
     checks      JSONB NOT NULL DEFAULT '[]'::jsonb,
     before      BYTEA,
     after       BYTEA,
+    written_at  TIMESTAMPTZ,
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

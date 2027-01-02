@@ -22,6 +22,7 @@ from app.routers.board import stale_note
 router = APIRouter()
 
 PICTURE_LIMIT = 2 * 1024 * 1024
+NO_NUL = r"^[^\x00]*$"
 
 
 def _bare(value: object) -> object:
@@ -44,7 +45,9 @@ def _image_type(data: bytes) -> str | None:
 
 
 CardId = Annotated[uuid.UUID, BeforeValidator(_bare)]
-Check = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
+Check = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160, pattern=NO_NUL)
+]
 
 
 class StartRequest(BaseModel):
@@ -72,7 +75,7 @@ class FinishRequest(BaseModel):
     note_seen: datetime | None = None
     session: str | None = Field(None, min_length=1, max_length=80)
     changed: Annotated[str | None, BeforeValidator(_stripped)] = Field(
-        None, max_length=300, description="One sentence on what changed"
+        None, max_length=300, pattern=NO_NUL, description="One sentence on what changed"
     )
     checks: list[Check] | None = Field(None, max_length=3, description="What to check")
 
