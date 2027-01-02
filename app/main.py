@@ -52,6 +52,7 @@ from app.routers import (
     journal,
     kb,
     learning,
+    lists,
     memory,
     merging,
     notes,
@@ -199,6 +200,9 @@ app.include_router(
 )
 app.include_router(
     notes.router, prefix="/notes", tags=["notes"], dependencies=[Depends(verify_api_key)]
+)
+app.include_router(
+    lists.router, prefix="/notes/lists", tags=["lists"], dependencies=[Depends(verify_api_key)]
 )
 app.include_router(
     phone.router, prefix="/phone", tags=["phone"], dependencies=[Depends(verify_api_key)]

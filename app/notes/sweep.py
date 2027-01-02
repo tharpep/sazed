@@ -4,7 +4,7 @@ import asyncio
 import logging
 
 from app.config import settings
-from app.notes.links import sweep_links
+from app.notes.links import sweep_links, sweep_lists
 from app.notes.service import sweep_once
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,7 @@ async def _loop() -> None:
                 logger.info("Notes sweep: %s saved links opened", opened)
         except Exception:
             logger.exception("Opening saved links failed")
+        await sweep_lists()
 
 
 async def start() -> None:
