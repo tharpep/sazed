@@ -23,6 +23,7 @@ class Filing:
     by_tag: bool
     filer: str = FILER_VERSION
     image_text: str = ""
+    maybe_lists: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

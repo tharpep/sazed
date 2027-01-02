@@ -30,6 +30,10 @@ LLM_PURPOSES = (
     "note_file",
     "card_name",
     "comment_answer",
+    "list_place",
+    "list_setup",
+    "list_facts",
+    "list_fact",
 )
 
 # Tools and the system prompt are identical across a session's messages, which can be minutes

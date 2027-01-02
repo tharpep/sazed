@@ -40,3 +40,37 @@ async def test_filing_round_trip(pool, monkeypatch):
     assert (filing["status"], undone["status"]) == ("done", "done")
     assert undone["undo_of"] == filing["id"]
     assert undone["actor"] == "console"
+
+
+async def test_put_on_list_round_trip(pool, monkeypatch):
+    """A link put on a list and then Undo leave the list without it and the inbox bytes back."""
+    monkeypatch.setattr(settings, "autonomy_line_strict", False)
+    monkeypatch.setattr(settings, "api_key", "")
+    url = "https://homes.example/maple"
+    vault = notes_vault.install(monkeypatch, notes_vault.ListVault({notes_vault.SOURCE: url}))
+    home = vault.add_list("Places to rent", ["oat milk"])
+    notes_vault.install_model(
+        monkeypatch,
+        list_place={"list": home, "sure": True, "also": [], "reason": "Because it is a flat."},
+    )
+    before = dict(vault.notes)
+    items = list(vault.list_named(home)["items"])
+    await service.file_note(notes_vault.SOURCE)
+    assert notes_vault.SOURCE not in vault.notes
+    put = await pool.fetchrow("SELECT * FROM change_record WHERE tool = 'vault_put_on_list'")
+    assert put["effect"].startswith("put a link on a list")
+
+    api = FastAPI()
+    api.include_router(record_router.router, prefix="/record")
+    transport = httpx.ASGITransport(app=api, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        resp = await http.post(f"/record/lines/record:{put['id']}/undo")
+
+    assert resp.status_code == 200
+    assert vault.notes == before
+    assert vault.list_named(home)["items"] == items
+    assert vault.off_lists == {notes_vault.SOURCE}
+    [undone] = await pool.fetch("SELECT * FROM change_record WHERE tool = 'vault_take_off_list'")
+    assert (put["status"], undone["status"]) == ("done", "done")
+    assert undone["undo_of"] == put["id"]
+    assert undone["actor"] == "console"

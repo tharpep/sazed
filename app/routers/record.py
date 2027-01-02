@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from app import spend_alert
-from app.agent.context import UNDO_ONLY_TOOLS, ToolContext
+from app.agent.context import TAKE_OFF_TOOL, UNDO_ONLY_TOOLS, ToolContext
 from app.agent.tools import execute_tool, is_already_undone
 from app.record import digest, store
 
@@ -65,8 +65,8 @@ _GATEWAY_REFUSAL = re.compile(r"Error (\d{3}): (.*)", re.DOTALL)
 _MOVED = "the note has moved or is gone"
 
 
-def _refusal(content: str) -> HTTPException | None:
-    """The answer for a vault refusal of an un-file, from the tool's error text."""
+def _refusal(content: str, tool: str) -> HTTPException | None:
+    """The answer for a vault refusal of an undo, from the tool's error text."""
     found = _GATEWAY_REFUSAL.fullmatch(content)
     if found is None:
         return None
@@ -79,6 +79,8 @@ def _refusal(content: str) -> HTTPException | None:
         return HTTPException(409, "the note changed since it was filed")
     if status == 409 and "is taken now" in detail:
         return HTTPException(409, "the inbox name is taken now")
+    if status == 409 and tool == TAKE_OFF_TOOL:
+        return HTTPException(409, "the link can no longer be taken off its list")
     return None
 
 
@@ -123,6 +125,6 @@ async def undo_line(line_id: str) -> dict[str, Any] | JSONResponse:
         return JSONResponse({"approval_id": result.approval_id}, status_code=202)
     if is_already_undone(result):
         raise await _already(row["id"]) or HTTPException(409, "an undo is still running")
-    if (refusal := _refusal(result.content)) is not None:
+    if (refusal := _refusal(result.content, inverse["tool"])) is not None:
         raise refusal
     raise HTTPException(502, "the undo did not finish; check the note before trying again")

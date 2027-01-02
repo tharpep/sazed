@@ -97,6 +97,21 @@ async def put_link(url: str, page: dict) -> dict:
     return await _call("post", "/links", json={"url": url, **page})
 
 
+async def put_facts(url: str, facts: dict[str, dict]) -> dict:
+    """Keep what a saved page says for each asked fact; a null value means it does not say."""
+    return await _call("post", "/links/facts", json={"url": url, "facts": facts})
+
+
+async def lists() -> dict:
+    """Every list with its items, and the saved links that wait for a list."""
+    return await _call("get", "/lists")
+
+
+async def list_keeps(list_id: str, **keeps) -> dict:
+    """Fill in what a list keeps where it has nothing yet, and return the list."""
+    return await _call("post", "/lists/keeps", json={"list": list_id, **keeps})
+
+
 async def topics() -> tuple[dict[str, int], int]:
     body = await _call("get", "/topics")
     return {t["name"]: t["count"] for t in body["topics"]}, body["unfiled"]

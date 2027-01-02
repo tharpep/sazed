@@ -1,5 +1,6 @@
 """Filing real notes: one captured note, and the sweep over the inbox."""
 
+import asyncio
 import json
 import logging
 import re
@@ -7,12 +8,14 @@ from dataclasses import replace
 
 import anthropic
 
-from app.agent.context import FILER, FILING_TOOL
+from app.agent.context import FILER, FILING_TOOL, PUT_TOOL
 from app.agent.tools import execute_tool
 from app.config import settings
+from app.lists import placing
+from app.lists.model import is_down
 from app.notes.client import NotesError, list_notes, read_note, topics
 from app.notes.filer import file_text, tag_topic
-from app.notes.filing import FilerError, Filing, NothingToFile
+from app.notes.filing import FILER_VERSION, FilerError, FilerUsage, Filing, NothingToFile
 from app.notes.projects import project_topics
 from app.policy import snapshot
 from app.record import store as record_store
@@ -29,6 +32,8 @@ TEXT_TRIES_AFTER_IMAGES = 2
 # Notes whose images the model could not read: path -> (note version, failed text-only calls).
 # In process only, so a restart reads each image once more; a new version clears the entry.
 _images_unread: dict[str, tuple[str, int]] = {}
+_filing: dict[tuple[str, bool], asyncio.Task] = {}
+_put_failed: dict[str, str] = {}
 
 
 class ModelNeeded(Exception):
@@ -41,17 +46,8 @@ class FilingHeld(Exception):
         self.approval_id = approval_id
 
 
-async def file_under(path: str, filing: Filing) -> dict:
-    """File one inbox note through the tool check, so the change record sees it."""
-    body = {
-        "path": path,
-        "topic": filing.topic,
-        "reason": filing.reason,
-        "kind": filing.kind or "",
-        "filer": filing.filer,
-        "image_text": filing.image_text,
-    }
-    result = await execute_tool(FILING_TOOL, body, replace(FILER, policy=snapshot()))
+async def _filer_call(tool: str, body: dict) -> dict:
+    result = await execute_tool(tool, body, replace(FILER, policy=snapshot()))
     if result.status == "success":
         return json.loads(result.content)
     if result.status == "held":
@@ -62,7 +58,57 @@ async def file_under(path: str, filing: Filing) -> dict:
     raise NotesError(int(failed[1]), failed[2]) if failed else NotesError(502, result.content)
 
 
+async def file_under(path: str, filing: Filing) -> dict:
+    """File one inbox note through the tool check, so the change record sees it."""
+    body = {
+        "path": path,
+        "topic": filing.topic,
+        "reason": filing.reason,
+        "kind": filing.kind or "",
+        "filer": filing.filer,
+        "image_text": filing.image_text,
+    }
+    if filing.maybe_lists:
+        body["maybe_lists"] = list(filing.maybe_lists)
+    return await _filer_call(FILING_TOOL, body)
+
+
+async def _put_on_list(path: str, version: str, placed: placing.Placed) -> dict | None:
+    """The put's answer, or None when it failed and the note should be filed instead."""
+    body = {"path": path, "list": placed.list_id, "reason": placed.reason}
+    try:
+        return await _filer_call(PUT_TOOL, body)
+    except FilingHeld:
+        raise
+    except Exception as exc:
+        if isinstance(exc, NotesError) and exc.status >= 500:
+            _put_failed[path] = version
+            raise
+        logger.warning("Notes filer: %s did not go on its list: %r", path, exc)
+        return None
+
+
+def _usage(usage: FilerUsage | None) -> dict | None:
+    if usage is None:
+        return None
+    return {
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "cost_usd": usage.cost_usd,
+    }
+
+
 async def file_note(path: str, allow_model: bool = True) -> dict:
+    """File one inbox note; a second call for it while the first runs shares its answer."""
+    running = _filing.get((path, allow_model))
+    if running is None:
+        running = asyncio.create_task(_file_note(path, allow_model))
+        _filing[(path, allow_model)] = running
+        running.add_done_callback(lambda _: _filing.pop((path, allow_model), None))
+    return await asyncio.shield(running)
+
+
+async def _file_note(path: str, allow_model: bool) -> dict:
     if not path.startswith(f"{INBOX}/"):
         raise ValueError("only an inbox note can be filed")
     held = await record_store.held_filing(path)
@@ -80,6 +126,27 @@ async def file_note(path: str, allow_model: bool = True) -> dict:
     if seen is not None and seen[1] >= TEXT_TRIES_AFTER_IMAGES:
         raise NothingToFile("its images and its text could not be filed")
 
+    may_place = allow_model and _put_failed.get(path) != version
+    placed = await placing.place(note) if may_place else None
+    maybe: tuple[str, ...] = ()
+    if placed is not None and placed.sure:
+        put = await _put_on_list(path, version, placed)
+        if put is not None:
+            return {
+                "path": put["path"],
+                "from": path,
+                "list": put["list"],
+                "topic": None,
+                "new_topic": False,
+                "kind": "link",
+                "reason": placed.reason,
+                "by_tag": False,
+                "filer": FILER_VERSION,
+                "usage": _usage(placed.usage),
+            }
+    elif placed is not None:
+        maybe = (placed.list_id, *placed.maybe)
+
     def images_unread() -> None:
         _images_unread[path] = (version, 0)
 
@@ -93,37 +160,25 @@ async def file_note(path: str, allow_model: bool = True) -> dict:
         )
     except (FilerError, anthropic.APIError) as exc:
         unread = _images_unread.get(path)
-        down = isinstance(exc, anthropic.APIError) and model_is_down(exc)
+        down = isinstance(exc, anthropic.APIError) and is_down(exc)
         if unread is not None and not down:
             _images_unread[path] = (version, unread[1] + 1)
         raise
-    stored = await file_under(path, filing)
+    stored = await file_under(path, replace(filing, maybe_lists=maybe))
+    _put_failed.pop(path, None)
     _images_unread.pop(path, None)
     return {
         "path": stored["path"],
         "from": path,
+        "list": None,
         "topic": stored["topic"],
         "new_topic": filing.new_topic,
         "kind": filing.kind,
         "reason": filing.reason,
         "by_tag": filing.by_tag,
         "filer": filing.filer,
-        "usage": (
-            {
-                "input_tokens": usage.input_tokens,
-                "output_tokens": usage.output_tokens,
-                "cost_usd": usage.cost_usd,
-            }
-            if usage
-            else None
-        ),
+        "usage": _usage(usage),
     }
-
-
-def model_is_down(exc: anthropic.APIError) -> bool:
-    if isinstance(exc, anthropic.APIConnectionError | anthropic.RateLimitError):
-        return True
-    return isinstance(exc, anthropic.APIStatusError) and exc.status_code >= 500
 
 
 async def _undone_versions(paths: list[str]) -> dict[str, str]:
@@ -159,7 +214,7 @@ async def sweep_once(limit: int | None = None) -> dict:
         try:
             result = await file_note(path, allow_model=not model_down)
         except anthropic.APIError as exc:
-            if not model_is_down(exc):
+            if not is_down(exc):
                 logger.warning("Notes sweep: the model refused %s: %s", path, exc)
                 failed += 1
                 continue

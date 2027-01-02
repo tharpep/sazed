@@ -6,3 +6,8 @@ tools:
     undo: vault_unfile_note
     drill: tests/test_undo_drill.py::test_filing_round_trip
   vault_unfile_note: {class: reversible}
+  vault_put_on_list:
+    class: reversible
+    undo: vault_take_off_list
+    drill: tests/test_undo_drill.py::test_put_on_list_round_trip
+  vault_take_off_list: {class: reversible}
