@@ -474,6 +474,28 @@ def test_the_recipe_takes_the_item_off_the_list_it_went_on():
     assert RECIPES[PUT](args, {"path": "notes/x.md"}) is None
 
 
+async def test_the_undo_puts_the_note_back_and_it_is_not_placed_again(vault, model, recorded_rows):
+    home = vault.add_list("Places to rent")
+    model.answers["list_place"] = answer(home)
+    await service.file_note(SOURCE)
+    [row] = recorded_rows
+    inverse = RECIPES[PUT](row["args"], json.loads(row["result_summary"]))
+    console = ToolContext(
+        actor="console", session_id=None, run_id="undo:1", interactive=True, undo_of=row["id"]
+    )
+
+    undone = await tools.execute_tool(inverse["tool"], inverse["args"], console)
+    assert undone.status == "success"
+    assert vault.notes == {SOURCE: URL}
+    assert vault.list_named(home)["items"] == []
+
+    again = await service.file_note(SOURCE)
+
+    assert (again["topic"], again["list"]) == ("Homelab", None)
+    assert len(vault.posted("/vault/lists/put")) == 1
+    assert len(model.calls) == 1
+
+
 @pytest.mark.real_record
 async def test_the_record_row_says_a_link_went_on_a_list_and_keeps_its_undo(monkeypatch):
     written = []
