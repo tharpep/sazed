@@ -112,6 +112,7 @@ async def test_file_note_with_the_model(notes):
         "by_tag": False,
         "filer": "6",
         "usage": {"input_tokens": 100, "output_tokens": 20, "cost_usd": 0.001},
+        "list": None,
     }
     assert notes["projects"] == ["Finance"]
 
